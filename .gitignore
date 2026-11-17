@@ -1,0 +1,6 @@
+build/
+third_party/
+*.dol
+*.elf
+*.map
+dist/

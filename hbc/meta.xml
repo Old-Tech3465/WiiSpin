@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Sendspin Wii Player</name>
+  <coder>Theo</coder>
+  <version>1.0</version>
+  <release_date>20261117</release_date>
+  <short_description>Synchronized Sendspin audio player</short_description>
+  <long_description>Streams synchronized audio from a Sendspin server (Music Assistant)
+over Wi-Fi using Noise-encrypted WebSockets. Edit config.txt on the SD card.
+Wiimote: +/- volume, 1 mute, A reconnect, HOME exit.</long_description>
+</app>

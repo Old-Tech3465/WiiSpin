@@ -1,0 +1,513 @@
+/* sendspin.c */
+#include "sendspin.h"
+#include "audio.h"
+#include "crypto.h"
+#include "b64.h"
+#include "cJSON.h"
+#include <stdarg.h>
+
+static void set_status(sendspin_t *ss, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(ss->status, sizeof ss->status, fmt, ap);
+  va_end(ap);
+}
+static void fatal(sendspin_t *ss, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(ss->status, sizeof ss->status, fmt, ap);
+  va_end(ap);
+  ss->fatal = 1;
+}
+static s64 jnum(const cJSON *o, const char *k, s64 def) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  return cJSON_IsNumber(i) ? (s64)i->valuedouble : def;
+}
+static const char *jstr(const cJSON *o, const char *k, const char *def) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  return cJSON_IsString(i) ? i->valuestring : def;
+}
+static s64 rd_be64(const u8 *p) { s64 v = 0; for (int i = 0; i < 8; i++) v = (v << 8) | p[i]; return v; }
+static u32 rd_be32(const u8 *p) { u32 v = 0; for (int i = 0; i < 4; i++) v = (v << 8) | p[i]; return v; }
+
+static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
+  cJSON *env = cJSON_CreateObject();
+  cJSON_AddStringToObject(env, "type", type);
+  cJSON_AddItemToObject(env, "payload", payload);   /* env owns payload now */
+  char *txt = cJSON_PrintUnformatted(env);
+  cJSON_Delete(env);
+  if (!txt) return -1;
+  u8 ct[65536];
+  size_t n = noise_seal(&ss->sess.send, 0, (u8*)txt, strlen(txt), ct);
+  free(txt);
+  return ws_send_binary(&ss->ws, ct, (u32)n);
+}
+static int send_simple(sendspin_t *ss, const char *type) {
+  return send_json(ss, type, cJSON_CreateObject());
+}
+
+static void send_state(sendspin_t *ss, int available) {
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddNumberToObject(p, "volume", ss->volume);
+  cJSON_AddBoolToObject(p, "muted", ss->muted);
+  cJSON_AddNumberToObject(p, "output_delay_ms", ss->output_delay_ms);
+  cJSON_AddNumberToObject(p, "required_lead_time_ms", 250);
+  cJSON_AddNumberToObject(p, "min_buffer_ms", 500);
+  cJSON *cmds = cJSON_AddArrayToObject(p, "supported_commands");
+  cJSON_AddItemToArray(cmds, cJSON_CreateString("volume"));
+  cJSON_AddItemToArray(cmds, cJSON_CreateString("mute"));
+  cJSON_AddItemToArray(cmds, cJSON_CreateString("set_output_delay"));
+  cJSON *st = cJSON_CreateObject();
+  cJSON_AddBoolToObject(st, "available", available);
+  cJSON_AddItemToObject(st, "player", p);
+  send_json(ss, "client/state", st);
+}
+
+static void send_probe(sendspin_t *ss) {
+  if (ss->outstanding_tx >= 0 || !ss->player_active) return;
+  ss->outstanding_tx = now_us();
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddNumberToObject(p, "client_transmitted", (double)ss->outstanding_tx);
+  if (send_json(ss, "client/time", p) < 0) fatal(ss, "Clock probe send failed");
+}
+static void start_burst(sendspin_t *ss) {
+  ss->burst_n = 0; ss->have_best = 0; ss->outstanding_tx = -1;
+  send_probe(ss);
+}
+
+static void apply_volume(sendspin_t *ss, int v, const char *src) {
+  if (v < 0) v = 0; if (v > 100) v = 100;
+  ss->volume = v; ss->id->volume = v;
+  audio_set_gain(v, ss->muted);
+  identity_save(ss->id);
+  set_status(ss, "%s set volume to %d%%", src, v);
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+static void apply_mute(sendspin_t *ss, int m, const char *src) {
+  ss->muted = m ? 1 : 0; ss->id->muted = ss->muted;
+  audio_set_gain(ss->volume, ss->muted);
+  identity_save(ss->id);
+  set_status(ss, "%s %s playback", src, ss->muted ? "muted" : "unmuted");
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void handle_time(sendspin_t *ss, const cJSON *p) {
+  s64 recv_us = now_us();
+  s64 tx = jnum(p, "client_transmitted", -1);
+  if (ss->outstanding_tx < 0 || tx != ss->outstanding_tx) return;
+  s64 sr = jnum(p, "server_received", 0), st = jnum(p, "server_transmitted", 0);
+  s64 rtt = (recv_us - tx) - (st - sr);
+  if (rtt > 0) {
+    s64 off = ((sr - tx) + (st - recv_us)) / 2, err = rtt / 2;
+    if (!ss->have_best || err < ss->best_err) {
+      ss->best_off = off; ss->best_err = err; ss->best_t = recv_us; ss->have_best = 1;
+    }
+  }
+  ss->outstanding_tx = -1;
+  if (++ss->burst_n < 8) { send_probe(ss); return; }
+  if (ss->have_best && tf_update(&ss->tf, ss->best_off, ss->best_err, ss->best_t)) {
+    ss->clock_offset_us = tf_offset_us(&ss->tf);
+    ss->clock_drift_ppm = tf_drift_ppm(&ss->tf);
+    ss->clock_error_us  = tf_error_us(&ss->tf);
+    if (!ss->clock_synced) {
+      ss->clock_synced = 1;
+      ss->state = SS_READY;
+      set_status(ss, "Player ready; clock synchronized");
+    }
+    send_state(ss, 1);
+    ss->next_burst_us = now_us() + 10000000;
+  } else {
+    ss->next_burst_us = now_us() + 200000;   /* retry burst soon */
+  }
+  ss->burst_n = 0; ss->have_best = 0;
+}
+
+static int contains_str(const cJSON *arr, const char *v) {
+  const cJSON *i;
+  cJSON_ArrayForEach(i, arr) if (cJSON_IsString(i) && !strcmp(i->valuestring, v)) return 1;
+  return 0;
+}
+
+static void handle_activate(sendspin_t *ss, const cJSON *p) {
+  cJSON_ArrayForEach(a, acts) {
+    if (!cJSON_IsString(a) || (strcmp(a->valuestring,"pairing") && strcmp(a->valuestring,"playback"))) {
+      cJSON *g = cJSON_CreateObject();
+      cJSON_AddStringToObject(g, "reason", "unauthorized");
+      send_json(ss, "client/goodbye", g);
+      fatal(ss, "Unsupported activity"); return;
+    }
+  }
+  const cJSON *roles = cJSON_GetObjectItem(p, "active_roles");
+  if (ss->first_activation && !cJSON_IsArray(roles)) roles = NULL;
+  ss->first_activation = 0;
+  if (roles) {
+    char *t = cJSON_PrintUnformatted(roles);
+    snprintf(ss->roles, sizeof ss->roles, "%s", t ? t : "[]");
+    free(t);
+  }
+  ss->awaiting_activate = 0;
+
+  int playback_capable = !strcmp(ss->sess.category, "lt") || ss->allow_unpaired;
+  if (!strcmp(ss->sess.category, "lt") && pairing) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Long-term credential cannot pair"); return;
+  }
+  if (strcmp(ss->sess.category, "lt") && playback && !ss->allow_unpaired) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "pairing_required");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Pair this player or enable unpaired access"); return;
+  }
+  if (!playback_capable) snprintf(ss->roles, sizeof ss->roles, "[]");
+  int player = strstr(ss->roles, "player@v1") != NULL;
+
+  const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
+  if (pairing) {
+    int idx = ss->pairing_index++;
+    const char *method = pi ? jstr(pi, "method", "") : "";
+    if (strcmp(method, "pairing_psk") || strcmp(ss->sess.category, "pr")) {
+      cJSON *ab = cJSON_CreateObject(); cJSON_AddStringToObject(ab, "reason", "method_not_supported");
+      send_json(ss, "pair/abort", ab);
+    } else {
+      cJSON *init = cJSON_CreateObject();
+      cJSON_AddNumberToObject(init, "pairing_index", idx);
+      send_json(ss, "client/pair-init", init);
+      rand_bytes(ss->pending_psk, 32);
+      char b64[44]; b64url_encode(ss->pending_psk, 32, b64);
+      cJSON *fin = cJSON_CreateObject();
+      cJSON_AddStringToObject(fin, "long_term_psk", b64);
+      send_json(ss, "client/pair-finalize", fin);
+      ss->pairing_pending = 1;
+      ss->pairing_deadline = now_us() + 120000000;
+      set_status(ss, "Pairing: awaiting server confirmation");
+    }
+  } else if (ss->pairing_pending) {
+    ss->pairing_pending = 0;
+  }
+
+  ss->player_active = player;
+  if (player) {
+    if (!ss->clock_synced) start_burst(ss);
+    if (!ss->clock_synced) set_status(ss, "Player role active; synchronizing clock");
+  } else {
+    audio_end();
+    ss->stream_active = 0;
+    ss->clock_synced = 0;
+    set_status(ss, "Connected; player role not activated");
+  }
+}
+
+static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
+  const cJSON *f = cJSON_GetObjectItem(p, "player");
+  if (!f || strcmp(jstr(f, "codec", ""), "pcm") || jnum(f, "bit_depth", -1) != 16 ||
+      jnum(f, "sample_rate", 0) != 48000) {
+    fatal(ss, "Server picked an unsupported format (need PCM 48kHz/16)"); return;
+  }
+  int ch = (int)jnum(f, "channels", 0);
+  if (ch != 1 && ch != 2) { fatal(ss, "Unsupported channel count"); return; }
+  if (ss->stream_active) { ss->stream_ch = ch; return; }  /* in-place update; chunks carry ch */
+  audio_begin(ch);
+  ss->stream_active = 1; ss->stream_ch = ch; ss->last_ts = -1;
+  set_status(ss, "Playing PCM 16-bit / 48000 Hz / %s", ch == 1 ? "mono" : "stereo");
+}
+
+static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
+  if (len < 12) { fatal(ss, "Audio chunk shorter than header"); return; }
+  s64 ts = rd_be64(p);
+  u32 plen = len - 12;
+  const u8 *pcm = p + 12;
+  if (!ss->stream_active || !ss->clock_synced) { ss->drop_late++; return; }
+  int ch = ss->stream_ch;
+  if (plen == 0 || plen % (2 * ch) || ts < 0 ||
+      (s64)plen * 1000000 / (48000LL * 2 * ch) > 150000) {
+    fatal(ss, "Invalid PCM chunk"); return;
+  }
+  s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  s64 arrival = now_us();
+  if (local <= arrival) { ss->drop_late++; return; }
+  if (local - arrival > 3000000) { ss->drop_ahead++; return; }
+  if (ss->last_ts >= 0 && ts < ss->last_ts) { ss->drop_order++; return; }
+  if (audio_enqueue(local, ts, pcm, plen, ch) < 0) { ss->drop_cap++; return; }
+  ss->last_ts = ts;
+  ss->rx_chunks++;
+}
+
+static void handle_command(sendspin_t *ss, const cJSON *p) {
+  const cJSON *pc = cJSON_GetObjectItem(p, "player");
+  if (!pc) return;
+  const char *cmd = jstr(pc, "command", "");
+  if (!strcmp(cmd, "volume")) apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
+  else if (!strcmp(cmd, "mute")) apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
+  else if (!strcmp(cmd, "set_output_delay")) {
+    int d = (int)jnum(pc, "output_delay_ms", 0);
+    if (d < 0) d = 0; if (d > 5000) d = 5000;
+    if (d != ss->output_delay_ms) {
+      ss->output_delay_ms = d; ss->id->output_delay_ms = d;
+      identity_save(ss->id);
+      if (ss->player_active) send_state(ss, ss->clock_synced);
+    }
+  }
+}
+
+static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
+  cJSON *j = cJSON_ParseWithLength((const char*)buf, len);
+  if (!j) { fatal(ss, "Bad application JSON"); return; }
+  const char *type = jstr(j, "type", "");
+  const cJSON *p = cJSON_GetObjectItem(j, "payload");
+  if (!p) p = cJSON_CreateObject(); /* detached empty fallback; not added to j */
+  cJSON *empty = (p == cJSON_GetObjectItem(j, "payload")) ? NULL : (cJSON*)p;
+
+  if (ss->awaiting_activate && strcmp(type, "server/activate")) {
+    fatal(ss, "Expected server/activate after key rotation"); goto out;
+  }
+
+  if (!strcmp(type, "noise/handshake")) {
+    /* re-handshake: prologue = previous handshake hash; response under OLD keys */
+    noise_psk cands[ID_MAX_PAIRINGS + 2];
+    int n = identity_candidates(ss->id, cands, ARRAY_SIZE(cands));
+    char resp[160]; noise_session ns;
+    if (noise_responder(ss->id->priv, ss->server_pub, ss->sess.h, 32,
+                        jstr(p, "data", ""), cands, n, 0, resp, sizeof resp, &ns) < 0) {
+      fatal(ss, "Re-handshake failed"); goto out;
+    }
+    cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
+    send_json(ss, "noise/handshake", r);
+    ss->sess = ns;                       /* time filter + streams persist (spec) */
+    memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
+    ss->awaiting_activate = 1;
+    set_status(ss, "Transport keys rotated (%s)", ss->category);
+  }
+  else if (!strcmp(type, "server/hello")) {
+    snprintf(ss->server_name, sizeof ss->server_name, "%s", jstr(p, "name", "Sendspin server"));
+    if (!ss->sent_hello) {
+      cJSON *h = cJSON_CreateObject();
+      cJSON_AddStringToObject(h, "name", ss->name);
+      cJSON *di = cJSON_AddObjectToObject(h, "device_info");
+      cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
+      cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
+      cJSON_AddStringToObject(di, "software_version", "1.0");
+      cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
+      cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
+      cJSON *sup = cJSON_AddObjectToObject(h, "player@v1_support");
+      cJSON *fmts = cJSON_AddArrayToObject(sup, "supported_formats");
+      for (int ch = 2; ch >= 1; ch--) {
+        cJSON *f = cJSON_CreateObject();
+        cJSON_AddStringToObject(f, "codec", "pcm");
+        cJSON_AddNumberToObject(f, "channels", ch);
+        cJSON_AddNumberToObject(f, "sample_rate", 48000);
+        cJSON_AddNumberToObject(f, "bit_depth", 16);
+        cJSON_AddItemToArray(fmts, f);
+      }
+      cJSON_AddNumberToObject(sup, "buffer_capacity", AUDIO_BUF_CAPACITY);
+      cJSON *pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
+      cJSON_AddObjectToObject(pm, "pairing_psk");
+      cJSON *ua = cJSON_AddObjectToObject(h, "unpaired_access");
+      cJSON_AddBoolToObject(ua, "enabled", ss->allow_unpaired);
+      send_json(ss, "client/hello", h);
+      ss->sent_hello = 1;
+      set_status(ss, "Securely connected to %s", ss->server_name);
+    }
+  }
+  else if (!strcmp(type, "server/activate")) handle_activate(ss, p);
+  else if (!strcmp(type, "server/time"))     handle_time(ss, p);
+  else if (!strcmp(type, "stream/start"))    handle_stream_start(ss, p);
+  else if (!strcmp(type, "stream/clear")) {
+    const cJSON *ft = cJSON_GetObjectItem(p, "from_timestamp");
+    audio_clear(cJSON_IsNumber(ft) ? (s64)ft->valuedouble : 0, cJSON_IsNumber(ft));
+    ss->last_ts = -1;
+  }
+  else if (!strcmp(type, "stream/end")) {
+    audio_end(); ss->stream_active = 0;
+    set_status(ss, "Stream ended");
+  }
+  else if (!strcmp(type, "server/pair-finalize")) {
+    if (ss->pairing_pending) {
+      identity_pair(ss->id, ss->server_id, ss->pending_psk);
+      identity_save(ss->id);
+      ss->pairing_pending = 0;
+      set_status(ss, "Paired with %s", ss->server_name);
+    }
+  }
+  else if (!strcmp(type, "server/unpair")) {
+    identity_unpair(ss->id, ss->server_id);
+    identity_save(ss->id);
+    set_status(ss, "Server removed the pairing");
+  }
+  else if (!strcmp(type, "server/command")) handle_command(ss, p);
+  else if (!strcmp(type, "server/goodbye")) fatal(ss, "Server ended session: %s", jstr(p, "reason", "?"));
+  /* unknown types ignored per spec */
+out:
+  if (empty) cJSON_Delete(empty);
+  cJSON_Delete(j);
+}
+
+static void dispatch(sendspin_t *ss, int type, const u8 *buf, u32 len) {
+  if (type == 0) handle_app(ss, buf, len);
+  else if (type == 4) handle_audio(ss, buf, len);
+  /* other binary IDs ignored per spec */
+}
+
+static void on_binary(void *ctx, const u8 *data, u32 len) {
+  sendspin_t *ss = ctx;
+  if (!ss->transport_up) { fatal(ss, "Binary before handshake"); return; }
+  u8 type;
+  int n = noise_open(&ss->sess.recv, data, len, ss->scratch, &type);
+  if (n < 0) { fatal(ss, "Noise authentication failed"); return; }
+  if (ss->awaiting_activate && type != 0) { fatal(ss, "Expected activate after rotation"); return; }
+  if (type == 1) {                                  /* Sendspin fragmentation */
+    if (n < 1) { fatal(ss, "Bad fragment"); return; }
+    u8 flags = ss->scratch[0];
+    if (flags & 0xFC) { fatal(ss, "Reserved fragment bits"); return; }
+    if (flags & 2) {
+      if (ss->frag_inflight || n < 2 || ss->scratch[1] == 1) { fatal(ss, "Bad first fragment"); return; }
+      ss->frag_type = ss->scratch[1];
+      ss->frag_len = n - 2;
+      memcpy(ss->frag, ss->scratch + 2, ss->frag_len);
+      ss->frag_inflight = 1;
+    } else {
+      if (!ss->frag_inflight || ss->frag_len + (u32)n - 1 > sizeof ss->frag) {
+        fatal(ss, "Bad continuation fragment"); return;
+      }
+      memcpy(ss->frag + ss->frag_len, ss->scratch + 1, n - 1);
+      ss->frag_len += n - 1;
+    }
+    if (flags & 1) {
+      ss->frag_inflight = 0;
+      dispatch(ss, ss->frag_type, ss->frag, ss->frag_len);
+    }
+  } else {
+    if (ss->frag_inflight) { fatal(ss, "Non-fragment during reassembly"); return; }
+    dispatch(ss, type, ss->scratch, (u32)n);
+  }
+}
+
+static void on_text(void *ctx, const char *msg, u32 len) {
+  sendspin_t *ss = ctx;
+  (void)len;
+  if (ss->transport_up) { fatal(ss, "Cleartext after transport began"); return; }
+  cJSON *j = cJSON_Parse(msg);
+  if (!j) { fatal(ss, "Bad cleartext JSON"); return; }
+  const char *type = jstr(j, "type", "");
+  const cJSON *p = cJSON_GetObjectItem(j, "payload");
+
+  if (!strcmp(type, "server/init")) {
+    if (!ss->client_init_raw || ss->server_init_raw || jnum(p, "version", -1) != 1) {
+      fatal(ss, "Unexpected/unsupported server/init"); cJSON_Delete(j); return;
+    }
+    snprintf(ss->server_id, sizeof ss->server_id, "%s", jstr(p, "server_id", ""));
+    size_t n;
+    if (b64url_decode(ss->server_id, ss->server_pub, 32, &n) < 0 || n != 32) {
+      fatal(ss, "Bad server identity key"); cJSON_Delete(j); return;
+    }
+    ss->server_init_raw = strdup(msg);
+  }
+  else if (!strcmp(type, "noise/handshake") && ss->server_init_raw) {
+    size_t pl = strlen(ss->client_init_raw) + strlen(ss->server_init_raw);
+    u8 *prologue = malloc(pl);
+    memcpy(prologue, ss->client_init_raw, strlen(ss->client_init_raw));
+    memcpy(prologue + strlen(ss->client_init_raw), ss->server_init_raw, strlen(ss->server_init_raw));
+    noise_psk cands[ID_MAX_PAIRINGS + 2];
+    int nc = identity_candidates(ss->id, cands, ARRAY_SIZE(cands));
+    char resp[160]; noise_session ns;
+    int rc = noise_responder(ss->id->priv, ss->server_pub, prologue, pl,
+                             jstr(p, "data", ""), cands, nc, 1, resp, sizeof resp, &ns);
+    free(prologue);
+    if (rc < 0) { fatal(ss, "Noise handshake failed"); cJSON_Delete(j); return; }
+    cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
+    cJSON *env = cJSON_CreateObject();
+    cJSON_AddStringToObject(env, "type", "noise/handshake");
+    cJSON_AddItemToObject(env, "payload", r);
+    char *txt = cJSON_PrintUnformatted(env);
+    cJSON_Delete(env);
+    ws_send_text(&ss->ws, txt);
+    free(txt);
+    ss->sess = ns;
+    ss->transport_up = 1;
+    memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
+    ss->state = SS_CONNECTED;
+    tf_reset(&ss->tf);
+    ss->clock_synced = 0; ss->clock_error_us = -1;
+    ss->outstanding_tx = -1; ss->burst_n = 0; ss->have_best = 0;
+    set_status(ss, "Encrypted transport established (%s%s)", ss->category,
+               ns.mismatch ? ", sentinel fallback" : "");
+  }
+  else if (!strcmp(type, "server/error")) {
+    fatal(ss, "Server rejected init: %s", jstr(p, "reason", "unknown"));
+  }
+  else fatal(ss, "Unexpected cleartext message: %s", type);
+  cJSON_Delete(j);
+}
+
+void *sendspin_thread(void *arg) {
+  sendspin_t *ss = arg;
+  /* reset internals */
+  memset(&ss->ws, 0, sizeof ss->ws);
+  ss->ws.fd = -1;
+  ss->ws.on_text = on_text; ss->ws.on_binary = on_binary; ss->ws.ctx = ss;
+  LWP_MutexInit(&ss->ws.send_mu, false);
+  ss->transport_up = ss->fatal = 0;
+  ss->sent_hello = 0; ss->first_activation = 1; ss->awaiting_activate = 0;
+  ss->stream_active = 0; ss->last_ts = -1;
+  ss->pairing_pending = 0; ss->pairing_index = 0;
+  ss->frag_inflight = 0; ss->frag_len = 0;
+  ss->outstanding_tx = -1; ss->next_burst_us = 0;
+  ss->client_init_raw = ss->server_init_raw = NULL;
+  ss->clock_synced = 0; ss->player_active = 0;
+  ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
+  ss->cmd_volume = ss->cmd_mute = -1;
+  snprintf(ss->server_name, sizeof ss->server_name, "unknown");
+  snprintf(ss->category, sizeof ss->category, "none");
+  snprintf(ss->roles, sizeof ss->roles, "[]");
+  tf_reset(&ss->tf);
+
+  ss->state = SS_CONNECTING;
+  set_status(ss, "Connecting to %s", ss->url);
+  if (ws_connect(&ss->ws, ss->url) < 0) {
+    set_status(ss, "Connection failed (check URL / Wi-Fi / server)");
+    ss->state = SS_FAILED; ss->thread_done = 1;
+    LWP_MutexDestroy(ss->ws.send_mu);
+    return NULL;
+  }
+
+  /* client/init - keep exact raw bytes for the Noise prologue */
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "client_id", ss->id->client_id);
+  cJSON_AddNumberToObject(p, "version", 1);
+  cJSON_AddStringToObject(p, "suite", "25519_ChaChaPoly_SHA256");
+  cJSON *env = cJSON_CreateObject();
+  cJSON_AddStringToObject(env, "type", "client/init");
+  cJSON_AddItemToObject(env, "payload", p);
+  ss->client_init_raw = cJSON_PrintUnformatted(env);
+  cJSON_Delete(env);
+  ws_send_text(&ss->ws, ss->client_init_raw);
+  ss->state = SS_HANDSHAKE;
+  set_status(ss, "WebSocket connected; starting Noise handshake");
+
+  while (!ss->stop_req && !ss->fatal) {
+    if (ws_poll(&ss->ws, 200) < 0) break;
+    /* UI commands */
+    if (ss->cmd_volume >= 0) { int v = ss->cmd_volume; ss->cmd_volume = -1;
+      if (ss->transport_up) apply_volume(ss, v, "Wiimote"); }
+    if (ss->cmd_mute >= 0) { int m = ss->cmd_mute; ss->cmd_mute = -1;
+      if (ss->transport_up) apply_mute(ss, m, "Wiimote"); }
+    /* periodic clock bursts */
+    if (ss->player_active && ss->clock_synced && ss->outstanding_tx < 0 &&
+        now_us() >= ss->next_burst_us) start_burst(ss);
+    /* pairing timeout */
+    if (ss->pairing_pending && now_us() > ss->pairing_deadline) {
+      cJSON *ab = cJSON_CreateObject(); cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
+      send_json(ss, "pair/abort", ab);
+      ss->pairing_pending = 0;
+      set_status(ss, "Pairing attempt timed out");
+    }
+  }
+
+  ws_close(&ss->ws);
+  audio_end();
+  ss->stream_active = 0; ss->player_active = 0; ss->clock_synced = 0;
+  free(ss->client_init_raw); free(ss->server_init_raw);
+  if (!ss->fatal && !ss->stop_req) set_status(ss, "Disconnected");
+  if (ss->stop_req) set_status(ss, "Disconnected by user");
+  ss->state = ss->fatal ? SS_FAILED : SS_DONE;
+  LWP_MutexDestroy(ss->ws.send_mu);
+  ss->thread_done = 1;
+  return NULL;
+}
