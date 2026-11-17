@@ -10,7 +10,8 @@
 #define DMA_FRAMES   (DMA_BYTES / 4)
 #define FRAME_NS_NUM 125000         /* ns per frame = 125000/6, exact at 48 kHz */
 #define FRAME_NS_DEN 6
-#define RESYNC_SNAP_US 250000       /* big delay jumps re-anchor instead of grinding */
+#define RESYNC_SNAP_US 250000
+#define STARVE_REANCHOR 24000       /* 500 ms of empty queue -> re-anchor */
 
 typedef struct {
   u32 off, len, consumed, frames;
@@ -29,7 +30,6 @@ static volatile audio_stats_t st;
 static volatile s64 latency_ns = (s64)AUDIO_LATENCY_DEFAULT_US * 1000;
 static volatile u32 dma_ctr;
 
-/* our own AI DMA double buffer, 32-byte aligned as the hardware requires */
 static u8 dma_buf[2][DMA_BYTES] ATTRIBUTE_ALIGN(32);
 static volatile u32 dma_idx;
 
@@ -46,16 +46,14 @@ static void pop_head(int counted) {
   if (counted) st.played_chunks++;
 }
 
-/* Runs in the AI DMA interrupt: integer math + log_event only, never printf. */
 static void fill_block(u8 *out) {
   static s16 last_l, last_r;
-  static u32 gap_run;
+  static u32 gap_run, starve_run;
   dma_ctr++;
 
   if (!active) { memset(out, 0, DMA_BYTES); return; }
 
-  /* Anchor the timeline to the first chunk we actually received (MA sends it
-     0.5-3 s ahead, so anchoring to "now" would drop all of it). */
+  /* Anchor the timeline to the first chunk we received. */
   if (!anchored) {
     if (head == tail) { memset(out, 0, DMA_BYTES); return; }
     s64 target = chunks[head].start_us * 1000;
@@ -64,10 +62,16 @@ static void fill_block(u8 *out) {
     base_ns = target - latency_ns;
     samples = 0;
     anchored = 1;
+    starve_run = 0;
     st.snap_events++;
     st.first_target_us = target / 1000;
     log_event(LEV_ANCHOR, target / 1000, now / 1000, (s32)acct_used);
   }
+
+  /* HOLD: do not advance the playhead until wall-clock reaches the timeline
+     start. Without this the playhead runs ahead of real time by the first
+     chunk's lead, so every later chunk arrives "late" and gets dropped. */
+  if (now_ns() < base_ns) { memset(out, 0, DMA_BYTES); return; }
 
   for (u32 i = 0; i < DMA_FRAMES; i++) {
     s64 t = base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN);
@@ -80,7 +84,7 @@ static void fill_block(u8 *out) {
       s64 end   = start + (s64)c->frames   * FRAME_NS_NUM / FRAME_NS_DEN;
       if (t >= end) {
         u32 left = c->frames - c->consumed;
-        if (left > 0) {                       /* genuinely late: skip */
+        if (left > 0) {
           st.late_chunks++; st.late_frames += left;
           if (st.late_chunks <= 5 || st.late_chunks % 200 == 0)
             log_event(LEV_LATE, st.late_chunks, left, (s32)((t - end) / 1000000));
@@ -88,8 +92,8 @@ static void fill_block(u8 *out) {
         pop_head(left == 0);
         continue;
       }
-      if (t < next) break;                    /* early: pad this frame */
-      if (t > next) {                         /* late prefix inside chunk: skip */
+      if (t < next) break;                    /* early: pad */
+      if (t > next) {
         u32 skip = (u32)(((t - next) * FRAME_NS_DEN) / FRAME_NS_NUM);
         if (skip > c->frames - c->consumed) skip = c->frames - c->consumed;
         if (skip) {
@@ -107,13 +111,13 @@ static void fill_block(u8 *out) {
     }
     if (!have) {
       gap_run++;
-      if (head == tail) st.underrun_frames++; else st.gap_frames++;
+      if (head == tail) { st.underrun_frames++; starve_run++; }
+      else { st.gap_frames++; starve_run = 0; }
       if (gap_run == 480)
         log_event(LEV_STARVE, st.underrun_frames, st.gap_frames, 0);
       if (gap_run <= 4) { l = last_l; r = last_r; } else { l = 0; r = 0; }
-    } else gap_run = 0;
+    } else { gap_run = 0; starve_run = 0; }
 
-    /* ~2 ms ramp to target gain, (v/100)^1.5 taper */
     if (gain_cur < gain_target) {
       gain_cur += 683;
       if (gain_cur > gain_target) gain_cur = gain_target;
@@ -125,15 +129,23 @@ static void fill_block(u8 *out) {
     r = (s16)(((s32)r * gain_cur) >> 16);
     last_l = l; last_r = r;
     u32 o = i * 4;
-    out[o]   = (u8)((u16)l >> 8); out[o+1] = (u8)l;   /* AI wants big-endian */
+    out[o]   = (u8)((u16)l >> 8); out[o+1] = (u8)l;
     out[o+2] = (u8)((u16)r >> 8); out[o+3] = (u8)r;
     samples++;
   }
+
+  /* Self-heal: half a second of empty queue means the timeline is wrong.
+     Drop the anchor; the next chunk re-anchors it properly and waits. */
+  if (starve_run > STARVE_REANCHOR) {
+    starve_run = 0;
+    anchored = 0;
+    log_event(LEV_STARVE, st.underrun_frames, st.gap_frames, 1);
+  }
+
   st.timeline_us = (base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN)) / 1000;
   st.head_start_us = (head != tail) ? chunks[head].start_us : 0;
 }
 
-/* AI DMA interrupt: the block just finished, queue the other one. */
 static void ai_dma_cb(void) {
   dma_idx ^= 1;
   u8 *b = dma_buf[dma_idx];
@@ -164,7 +176,7 @@ void audio_set_latency_us(int us) {
   if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
   u32 lvl = IRQ_Disable();
   latency_ns = (s64)us * 1000;
-  anchored = 0;                     /* re-anchor with the new compensation */
+  anchored = 0;
   IRQ_Restore(lvl);
   log_printf("audio: hardware latency set to %d us (re-anchor)", us);
 }
@@ -217,7 +229,6 @@ void audio_clear(s64 from_ts, int has_from) {
   if (!has_from) {
     reset_queue_locked();
   } else {
-    /* drop only buffered chunks at/after from_timestamp (they sit at the tail) */
     while (tail != head) {
       u32 last = (tail + MAX_CHUNKS - 1) % MAX_CHUNKS;
       if (chunks[last].server_ts < from_ts) break;
