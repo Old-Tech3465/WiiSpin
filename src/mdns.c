@@ -6,6 +6,7 @@
 #include <poll.h>
 #include <unistd.h>
 #include <strings.h>
+#include <errno.h>
 
 #define MDNS_ADDR "224.0.0.251"
 #define MDNS_PORT 5353
@@ -150,23 +151,34 @@ static void parse_response(const u8 *pkt, int len, ctx_t *c) {
   }
 }
 
+static int try_bind(int s, u16 port) {
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof a);
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  a.sin_port = htons(port);
+  return bind(s, (struct sockaddr*)&a, sizeof a);
+}
+
 int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
   memset(r, 0, sizeof *r);
   ctx_t c;
   memset(&c, 0, sizeof c);
 
   int s = socket(AF_INET, SOCK_DGRAM, 0);
-  if (s < 0) { log_printf("mdns: socket failed"); return -1; }
+  if (s < 0) { log_printf("mdns: socket failed errno=%d", errno); return -1; }
 
-  struct sockaddr_in local;
-  memset(&local, 0, sizeof local);
-  local.sin_family = AF_INET;
-  local.sin_addr.s_addr = htonl(INADDR_ANY);
-  local.sin_port = 0;                       /* ephemeral => legacy query */
-  if (bind(s, (struct sockaddr*)&local, sizeof local) < 0) {
-    log_printf("mdns: bind failed");
-    close(s);
-    return -1;
+  /* Best-effort explicit bind. A legacy mDNS query only needs an ephemeral
+     source port, and lwIP assigns one implicitly on the first sendto(), so a
+     bind failure here is NOT fatal (libogc's soc_bind rejected port 0). */
+  if (try_bind(s, 0) < 0) {
+    log_printf("mdns: bind(port 0) failed errno=%d, trying explicit port", errno);
+    u16 p = (u16)(40000 + (gettick() % 20000));
+    if (try_bind(s, p) < 0)
+      log_printf("mdns: bind(%u) failed errno=%d, using implicit bind",
+                 (unsigned)p, errno);
+    else
+      log_printf("mdns: bound to explicit port %u", (unsigned)p);
   }
 
   struct sockaddr_in dst;
@@ -177,7 +189,7 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
 
   s64 deadline = now_us() + (s64)timeout_ms * 1000;
   s64 next_send = 0;
-  int rc = -1;
+  int rc = -1, logged_port = 0, logged_reply = 0;
 
   while (now_us() < deadline) {
     if (now_us() >= next_send) {
@@ -185,9 +197,20 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
       int need_a = (c.have_srv && !c.have_a);
       int n = build_query(q, sizeof q, need_a ? c.target : SVC, need_a ? 1 : 12);
       if (n > 0) {
-        sendto(s, q, n, 0, (struct sockaddr*)&dst, sizeof dst);
-        log_printf("mdns: query %s (%s)", need_a ? c.target : SVC,
-                   need_a ? "A" : "PTR");
+        int sent = sendto(s, q, n, 0, (struct sockaddr*)&dst, sizeof dst);
+        if (sent < 0) log_printf("mdns: sendto failed errno=%d", errno);
+        else log_printf("mdns: query %s (%s)", need_a ? c.target : SVC,
+                        need_a ? "A" : "PTR");
+        if (!logged_port) {
+          logged_port = 1;
+          struct sockaddr_in me;
+          socklen_t ml = sizeof me;
+          if (getsockname(s, (struct sockaddr*)&me, &ml) == 0)
+            log_printf("mdns: source port %u (legacy needs != 5353)",
+                       (unsigned)ntohs(me.sin_port));
+          else
+            log_printf("mdns: getsockname failed errno=%d", errno);
+        }
       }
       next_send = now_us() + 1000000;
     }
@@ -202,6 +225,11 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
     socklen_t fl = sizeof from;
     int n = recvfrom(s, pkt, sizeof pkt, 0, (struct sockaddr*)&from, &fl);
     if (n < 12) continue;
+    if (!logged_reply) {
+      logged_reply = 1;
+      const u8 *fa = (const u8*)&from.sin_addr;
+      log_printf("mdns: reply %d B from %u.%u.%u.%u", n, fa[0], fa[1], fa[2], fa[3]);
+    }
     parse_response(pkt, n, &c);
 
     if (c.have_srv && c.have_a && c.port > 0) {
@@ -218,6 +246,8 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
   }
 
   close(s);
-  if (rc < 0) log_printf("mdns: no Sendspin server answered within %d ms", timeout_ms);
+  if (rc < 0)
+    log_printf("mdns: no server answered in %d ms (ptr=%d srv=%d a=%d)",
+               timeout_ms, c.have_ptr, c.have_srv, c.have_a);
   return rc;
 }
