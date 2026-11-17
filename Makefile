@@ -24,6 +24,13 @@ export VPATH   := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
 export DEPSDIR := $(CURDIR)/$(BUILD)
 
 CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+
+# Link with the CROSS compiler driver, not the host ld.
+# wii_rules' %.elf rule calls $(LD); make's built-in LD is the host x86_64 ld,
+# which rejects -mhard-float ("unrecognised emulation mode: hard-float").
+# This mirrors the devkitPro project template (export LD := $(CC)).
+export LD := $(CC)
+
 export OFILES := $(CFILES:.c=.o)
 
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
