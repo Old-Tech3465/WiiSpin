@@ -8,10 +8,14 @@
 #include <strings.h>
 #include <errno.h>
 
+#ifndef INADDR_NONE
+#define INADDR_NONE 0xffffffffUL
+#endif
+
 #define MDNS_ADDR "224.0.0.251"
 #define MDNS_PORT 5353
 #define SVC       "_sendspin-server._tcp.local"
-#define QUERY_ID  0x1234      /* non-zero => legacy query => unicast reply */
+#define QUERY_ID  0x1234      /* non-zero + ephemeral source port => legacy query */
 
 typedef struct {
   char instance[256];
@@ -23,7 +27,6 @@ typedef struct {
   int  have_ptr, have_srv, have_a;
 } ctx_t;
 
-/* encode "a.b.c" as DNS labels */
 static int put_name(u8 *p, int cap, int off, const char *name) {
   const char *s = name;
   while (*s) {
@@ -40,7 +43,6 @@ static int put_name(u8 *p, int cap, int off, const char *name) {
   return off;
 }
 
-/* read a possibly-compressed name; *next = offset after the name in-place */
 static int get_name(const u8 *pkt, int len, int off, char *out, int cap, int *next) {
   int o = off, pos = 0, jumps = 0, jumped = 0;
   out[0] = 0;
@@ -74,12 +76,12 @@ static int build_query(u8 *q, int cap, const char *name, int qtype) {
   if (cap < 512) return -1;
   memset(q, 0, 12);
   q[0] = (u8)(QUERY_ID >> 8); q[1] = (u8)QUERY_ID;
-  q[2] = 0x00; q[3] = 0x00;              /* standard query, no recursion */
+  q[2] = 0x00; q[3] = 0x00;
   q[5] = 1;                              /* QDCOUNT = 1 */
   int off = put_name(q, cap, 12, name);
   if (off < 0 || off + 4 > cap) return -1;
-  q[off++] = 0; q[off++] = (u8)qtype;    /* QTYPE */
-  q[off++] = 0; q[off++] = 1;            /* QCLASS = IN (no QU bit: legacy) */
+  q[off++] = 0; q[off++] = (u8)qtype;
+  q[off++] = 0; q[off++] = 1;            /* QCLASS = IN, no QU bit (legacy) */
   return off;
 }
 
@@ -151,16 +153,29 @@ static void parse_response(const u8 *pkt, int len, ctx_t *c) {
   }
 }
 
-static int try_bind(int s, u16 port) {
-  struct sockaddr_in a;
-  memset(&a, 0, sizeof a);
-  a.sin_family = AF_INET;
-  a.sin_addr.s_addr = htonl(INADDR_ANY);
-  a.sin_port = htons(port);
-  return bind(s, (struct sockaddr*)&a, sizeof a);
+/* One query to one destination. No bind anywhere: sendto() implicitly binds. */
+static int send_query(int s, u32 dst_addr, const char *name, int qtype, int quiet) {
+  u8 q[512];
+  int n = build_query(q, sizeof q, name, qtype);
+  if (n < 0) return -1;
+  struct sockaddr_in dst;
+  memset(&dst, 0, sizeof dst);
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(MDNS_PORT);
+  dst.sin_addr.s_addr = dst_addr;
+  int sent = sendto(s, q, n, 0, (struct sockaddr*)&dst, sizeof dst);
+  if (sent < 0) {
+    if (!quiet) {
+      const u8 *a = (const u8*)&dst_addr;
+      log_printf("mdns: sendto %u.%u.%u.%u failed errno=%d",
+                 a[0], a[1], a[2], a[3], errno);
+    }
+    return -1;
+  }
+  return 0;
 }
 
-int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
+int mdns_find_sendspin(mdns_result_t *r, int timeout_ms, const char *hint_host) {
   memset(r, 0, sizeof *r);
   ctx_t c;
   memset(&c, 0, sizeof c);
@@ -168,56 +183,66 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
   int s = socket(AF_INET, SOCK_DGRAM, 0);
   if (s < 0) { log_printf("mdns: socket failed errno=%d", errno); return -1; }
 
-  /* Best-effort explicit bind. A legacy mDNS query only needs an ephemeral
-     source port, and lwIP assigns one implicitly on the first sendto(), so a
-     bind failure here is NOT fatal (libogc's soc_bind rejected port 0). */
-  if (try_bind(s, 0) < 0) {
-    log_printf("mdns: bind(port 0) failed errno=%d, trying explicit port", errno);
-    u16 p = (u16)(40000 + (gettick() % 20000));
-    if (try_bind(s, p) < 0)
-      log_printf("mdns: bind(%u) failed errno=%d, using implicit bind",
-                 (unsigned)p, errno);
-    else
-      log_printf("mdns: bound to explicit port %u", (unsigned)p);
+  u32 hint = 0;
+  if (hint_host && hint_host[0]) {
+    hint = inet_addr(hint_host);
+    if (hint == INADDR_NONE) hint = 0;
   }
+  u32 mcast = inet_addr(MDNS_ADDR);
 
-  struct sockaddr_in dst;
-  memset(&dst, 0, sizeof dst);
-  dst.sin_family = AF_INET;
-  dst.sin_port = htons(MDNS_PORT);
-  dst.sin_addr.s_addr = inet_addr(MDNS_ADDR);
-
-  s64 deadline = now_us() + (s64)timeout_ms * 1000;
+  s64 start = now_us();
+  s64 deadline = start + (s64)timeout_ms * 1000;
   s64 next_send = 0;
-  int rc = -1, logged_port = 0, logged_reply = 0;
+  int logged_port = 0, logged_reply = 0;
+  int sweep_host = 1, sweep_started = 0;
+  u32 local_addr = 0;
+  int rc = -1;
 
   while (now_us() < deadline) {
+    /* Stage 1+2: unicast to the hint, and multicast. Retry every 700 ms. */
     if (now_us() >= next_send) {
-      u8 q[512];
       int need_a = (c.have_srv && !c.have_a);
-      int n = build_query(q, sizeof q, need_a ? c.target : SVC, need_a ? 1 : 12);
-      if (n > 0) {
-        int sent = sendto(s, q, n, 0, (struct sockaddr*)&dst, sizeof dst);
-        if (sent < 0) log_printf("mdns: sendto failed errno=%d", errno);
-        else log_printf("mdns: query %s (%s)", need_a ? c.target : SVC,
-                        need_a ? "A" : "PTR");
-        if (!logged_port) {
-          logged_port = 1;
-          struct sockaddr_in me;
-          socklen_t ml = sizeof me;
-          if (getsockname(s, (struct sockaddr*)&me, &ml) == 0)
-            log_printf("mdns: source port %u (legacy needs != 5353)",
-                       (unsigned)ntohs(me.sin_port));
-          else
-            log_printf("mdns: getsockname failed errno=%d", errno);
+      const char *nm = need_a ? c.target : SVC;
+      int qt = need_a ? 1 : 12;
+      if (hint) send_query(s, hint, nm, qt, 0);
+      send_query(s, mcast, nm, qt, 0);
+      log_printf("mdns: query %s (%s) hint=%s", nm, need_a ? "A" : "PTR",
+                 hint ? hint_host : "none");
+      next_send = now_us() + 700000;
+
+      if (!logged_port) {
+        logged_port = 1;
+        struct sockaddr_in me;
+        socklen_t ml = sizeof me;
+        if (getsockname(s, (struct sockaddr*)&me, &ml) == 0) {
+          local_addr = me.sin_addr.s_addr;
+          const u8 *a = (const u8*)&local_addr;
+          log_printf("mdns: local %u.%u.%u.%u port %u (legacy needs != 5353)",
+                     a[0], a[1], a[2], a[3], (unsigned)ntohs(me.sin_port));
+        } else {
+          log_printf("mdns: getsockname failed errno=%d", errno);
         }
       }
-      next_send = now_us() + 1000000;
+    }
+
+    /* Stage 3: after 1.5 s with no answer, sweep the local /24 by unicast. */
+    if (!sweep_started && !c.have_srv && now_us() - start > 1500000 && local_addr) {
+      sweep_started = 1;
+      sweep_host = 1;
+      log_printf("mdns: no answer yet, sweeping local /24 by unicast");
+    }
+    if (sweep_started && sweep_host <= 254) {
+      for (int k = 0; k < 32 && sweep_host <= 254; k++, sweep_host++) {
+        u32 a = local_addr;
+        ((u8*)&a)[3] = (u8)sweep_host;      /* network-order last octet */
+        if (a == local_addr || a == hint) continue;
+        send_query(s, a, SVC, 12, 1);
+      }
     }
 
     struct pollfd pf;
     pf.fd = s; pf.events = POLLIN; pf.revents = 0;
-    int pr = poll(&pf, 1, 200);
+    int pr = poll(&pf, 1, 60);
     if (pr <= 0 || !(pf.revents & POLLIN)) continue;
 
     u8 pkt[1500];
@@ -243,11 +268,14 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms) {
       rc = 0;
       break;
     }
+    /* got SRV but no A: ask for the address immediately */
+    if (c.have_srv && !c.have_a) next_send = 0;
   }
 
   close(s);
   if (rc < 0)
-    log_printf("mdns: no server answered in %d ms (ptr=%d srv=%d a=%d)",
-               timeout_ms, c.have_ptr, c.have_srv, c.have_a);
+    log_printf("mdns: no server in %d ms (ptr=%d srv=%d a=%d sweep=%d reply=%d)",
+               timeout_ms, c.have_ptr, c.have_srv, c.have_a,
+               sweep_started, logged_reply);
   return rc;
 }
