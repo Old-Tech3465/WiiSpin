@@ -2,6 +2,7 @@
 #include "sendspin.h"
 #include "audio.h"
 #include "viz.h"
+#include "mdns.h"
 #include "crypto.h"
 #include "identity.h"
 #include "log.h"
@@ -11,13 +12,14 @@
 #include <wiiuse/wpad.h>
 #include <unistd.h>
 #include <stdarg.h>
+#include <strings.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
 
 #define SPEC_ROWS 8
-#define SPEC_TOP  14            /* rows 14..21 */
-#define SPEC_BINS VIZ_DEF_BINS  /* 26 bins x 3 columns = 78 */
+#define SPEC_TOP  14
+#define SPEC_BINS VIZ_DEF_BINS
 
 static void *xfb;
 static GXRModeObj *rmode;
@@ -26,25 +28,31 @@ static identity_t id;
 static lwp_t net_tid;
 static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16] = "0.0.0.0";
+static char resolved_url[256] = "";
+static char discovery_info[96] = "manual";
 
 typedef struct {
-  char url[256]; char name[64];
+  char url[256]; char fallback[256]; char name[64];
   int allow_unpaired, auto_reconnect, latency_us, viz_color;
 } config_t;
-static config_t cfg = { "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-                        AUDIO_LATENCY_DEFAULT_US, 1 };
+static config_t cfg = {
+  "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
+  AUDIO_LATENCY_DEFAULT_US, 1
+};
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
 static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
   fprintf(f, "# Sendspin Wii player configuration\n"
-             "# latency_us = Wii DAC/DMA compensation (0 = MA delay is the total)\n"
-             "# viz_color  = 1 ANSI green bars, 0 plain ASCII\n"
-             "server_url=%s\nplayer_name=%s\nallow_unpaired=%d\nauto_reconnect=%d\n"
-             "latency_us=%d\nviz_color=%d\n",
-             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect,
-             cfg.latency_us, cfg.viz_color);
+             "# server_url=auto  -> find the server with mDNS\n"
+             "# fallback_url     -> used if mDNS finds nothing\n"
+             "# latency_us       -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
+             "# viz_color        -> 1 ANSI colour bars, 0 plain ASCII\n"
+             "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
+             "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nviz_color=%d\n",
+             cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
+             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color);
   fclose(f);
 }
 
@@ -59,6 +67,7 @@ static void load_config(void) {
     char *k = line, *v = eq + 1;
     v[strcspn(v, "\r\n")] = 0;
     if (!strcmp(k, "server_url")) snprintf(cfg.url, sizeof cfg.url, "%s", v);
+    else if (!strcmp(k, "fallback_url")) snprintf(cfg.fallback, sizeof cfg.fallback, "%s", v);
     else if (!strcmp(k, "player_name")) snprintf(cfg.name, sizeof cfg.name, "%s", v);
     else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
@@ -92,8 +101,26 @@ static u32 stack_free_bytes(void) {
   return i;
 }
 
+static void resolve_server(void) {
+  if (strcasecmp(cfg.url, "auto") != 0) {
+    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
+    snprintf(discovery_info, sizeof discovery_info, "manual URL");
+    return;
+  }
+  row(4, "  Searching for a Sendspin server (mDNS)...");
+  mdns_result_t m;
+  if (mdns_find_sendspin(&m, 4000) == 0) {
+    snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
+    snprintf(discovery_info, sizeof discovery_info, "mDNS: %s", m.name);
+  } else {
+    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
+    snprintf(discovery_info, sizeof discovery_info, "mDNS failed -> fallback");
+  }
+}
+
 static void start_session(void) {
-  snprintf(ss.url, sizeof ss.url, "%s", cfg.url);
+  resolve_server();
+  snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
   ss.allow_unpaired = cfg.allow_unpaired;
   ss.id = &id;
@@ -106,7 +133,7 @@ static void start_session(void) {
   snprintf(ss.status, sizeof ss.status, "Connecting...");
   audio_set_gain(ss.volume, ss.muted);
   memset(net_stack, STACK_FILL, NET_STACK_SZ);
-  log_printf("net thread start, stack %d KB", NET_STACK_SZ / 1024);
+  log_printf("net thread start, stack %d KB, url %s", NET_STACK_SZ / 1024, ss.url);
   LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, NET_STACK_SZ, 65);
 }
 
@@ -142,10 +169,9 @@ static void position_line(char *out, size_t cap) {
   snprintf(out, cap, "%s / %s  [%s]", a, b, bar);
 }
 
-/* ---- spectrum analyser: 26 bins x (2 cells + gap), 8 rows, peak hold ---- */
 static void draw_spectrum(const viz_view_t *v) {
   for (int r = 0; r < SPEC_ROWS; r++) {
-    int from_bottom = SPEC_ROWS - r;          /* 8 (top) .. 1 (bottom) */
+    int from_bottom = SPEC_ROWS - r;
     printf("\x1b[%d;1H", SPEC_TOP + r);
     for (int i = 0; i < SPEC_BINS; i++) {
       int val = (i < v->n_bins) ? v->bins[i] : 0;
@@ -154,7 +180,6 @@ static void draw_spectrum(const viz_view_t *v) {
       int ph = (pk  * SPEC_ROWS + 32767) / 65535;
       if (h >= from_bottom) {
         if (cfg.viz_color) {
-          /* matrix green, brighter at the top of the bar */
           const char *c = (from_bottom >= SPEC_ROWS - 1) ? "\x1b[92m" : "\x1b[32m";
           printf("%s## ", c);
         } else {
@@ -193,7 +218,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   char pos[80]; position_line(pos, sizeof pos);
   int have_meta = ss.meta_cur.valid;
 
-  row(1,  "  SENDSPIN  Wii Player 1.6                          [B] Setup & Stats");
+  row(1,  "  SENDSPIN  Wii Player 1.0                          [B] Setup & Stats");
   rule(2);
   row(3,  "  NOW PLAYING");
   row(4,  "    Title     %s", have_meta ? dash(ss.meta_cur.title) : "(nothing playing)");
@@ -205,8 +230,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   row(10, "    Status    %s", ss.status);
   row(11, "    Vol %3d%%%s  Delay %d ms  Buf %lu kB  Clk %s",
       ss.volume, ss.muted ? " MUTE" : "     ", ss.output_delay_ms,
-      (unsigned long)(as.queued_bytes / 1024),
-      ss.clock_synced ? "ok" : "..");
+      (unsigned long)(as.queued_bytes / 1024), ss.clock_synced ? "ok" : "..");
   blank(12);
   if (v->active) {
     row(13, "    SPECTRUM  %d bins / %d Hz%s", v->n_bins, v->rate_max,
@@ -232,17 +256,16 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(1,  "  SETUP & DIAGNOSTICS                                   [B] Player");
   rule(2);
   row(3,  "  SERVER");
-  row(4,  "    URL        %s", cfg.url);
-  row(5,  "    Credential %-4s   Paired %d   Unpaired %s",
-      ss.category, id.npairings, cfg.allow_unpaired ? "on" : "off");
+  row(4,  "    URL        %s", resolved_url);
+  row(5,  "    Discovery  %-24s Cred %-4s", discovery_info, ss.category);
   row(6,  "    Roles      %s", ss.roles);
   blank(7);
   row(8,  "  CLOCK");
   row(9,  "    Offset %lld s   Drift %lld ppm   Error %lld.%02lld ms",
       (long long)(ss.clock_offset_us / 1000000), (long long)ss.clock_drift_ppm,
       (long long)(err / 1000), (long long)((err % 1000) / 10));
-  row(10, "    Synced %-4s   8 probes every 10 s   IP %s",
-      ss.clock_synced ? "yes" : "no", ip_str);
+  row(10, "    Synced %-4s   IP %s   Paired %d",
+      ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
   blank(11);
   row(12, "  AUDIO / VISUALIZER");
   row(13, "    Played %lu  Late %lu  Gaps %lu  Underrun %lu",
@@ -280,7 +303,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.6");
+  row(1, "  SENDSPIN  Wii Player 1.0");
   rule(2);
   row(4, "  Starting up...");
 
@@ -292,9 +315,9 @@ int main(void) {
   load_config();
   log_open();
   viz_init();
-  log_printf("build 1.6: visualizer@v1 spectrum analyser");
-  log_printf("config: url=%s name=%s unpaired=%d autoreconnect=%d latency_us=%d viz_color=%d",
-             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect,
+  log_printf("build 1.0: mDNS discovery, player/metadata/visualizer roles");
+  log_printf("config: url=%s fallback=%s name=%s unpaired=%d latency_us=%d viz_color=%d",
+             cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
              cfg.latency_us, cfg.viz_color);
 
   row(4, "  Collecting entropy for the device key...");
@@ -401,9 +424,9 @@ int main(void) {
       log_printf("USER STATS: viz rx=%lu drop=%lu late=%lu bins=%d rate=%d active=%d",
                  (unsigned long)vv.rx, (unsigned long)vv.dropped,
                  (unsigned long)vv.late, vv.n_bins, vv.rate_max, vv.active);
-      log_printf("USER STATS: ma_delay=%d hw_latency=%d stackfree=%lu heap=%lu",
-                 ss.output_delay_ms, audio_get_latency_us(),
-                 (unsigned long)stack_free_bytes(),
+      log_printf("USER STATS: url=%s discovery=%s ma_delay=%d hw_latency=%d stk=%lu heap=%lu",
+                 resolved_url, discovery_info, ss.output_delay_ms,
+                 audio_get_latency_us(), (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
       snprintf(msg, sizeof msg, "Stats written to log.txt");
@@ -435,7 +458,6 @@ int main(void) {
 
     log_pump();
 
-    /* fast path: drain + draw the analyser ~20 Hz */
     if ((frame % 3) == 0) {
       viz_tick(&vv);
       if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }

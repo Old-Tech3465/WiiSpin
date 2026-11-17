@@ -1,9 +1,12 @@
 # Sendspin Wii player configuration
-# latency_us = Wii DAC/DMA compensation.
-#   4000 = default (self-compensate the Wii's own pipeline, MA delay is extra)
-#      0 = no hidden offset: Music Assistant's delay slider is the TOTAL delay
-server_url=ws://10.0.0.100:8927/sendspin
+# server_url=auto  -> discover the server automatically with mDNS
+# fallback_url     -> used if mDNS finds nothing (your Music Assistant box)
+# latency_us       -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
+# viz_color        -> 1 ANSI colour bars, 0 plain ASCII
+server_url=auto
+fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
+viz_color=1
