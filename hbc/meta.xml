@@ -3,9 +3,12 @@
   <name>Sendspin Wii Player</name>
   <coder>Theo</coder>
   <version>1.0</version>
-  <release_date>20261117</release_date>
-  <short_description>Synchronized Sendspin audio player</short_description>
-  <long_description>Streams synchronized audio from a Sendspin server (Music Assistant)
-over Wi-Fi using Noise-encrypted WebSockets. Edit config.txt on the SD card.
-Wiimote: +/- volume, 1 mute, A reconnect, HOME exit.</long_description>
+  <release_date>20261118</release_date>
+  <short_description>Multiroom audio player</short_description>
+  <long_description>Turns your Wii into a Sendspin multiroom audio endpoint for
+Music Assistant. Noise-encrypted transport, sample-accurate sync, mDNS
+discovery, track metadata and a live spectrum analyser on your TV.
+
+Wiimote: +/- volume, 1 mute, 2 log stats, A reconnect, B switch page,
+D-pad delay/latency, HOME exit. Edit config.txt on the SD card.</long_description>
 </app>
