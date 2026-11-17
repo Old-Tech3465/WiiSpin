@@ -1,4 +1,3 @@
-/* audio.c */
 #include "audio.h"
 #include <aesndlib.h>
 #include <cache.h>
@@ -83,7 +82,7 @@ static void dsp_fill(void *buf, u32 len) {
     if (!have) {
       gap_run++;
       if (head == tail) st.underrun_frames++; else st.gap_frames++;
-      if (gap_run <= 4) { l = last_l; r = last_r; }   /* tiny gap: repeat frame (inaudible) */
+      if (gap_run <= 4) { l = last_l; r = last_r; }   /* tiny gap: repeat frame */
       else { l = 0; r = 0; }
     } else gap_run = 0;
 
@@ -107,6 +106,10 @@ void audio_init(void) {
   AESND_Pause(false);
 }
 
+void audio_shutdown(void) {
+  AESND_Pause(true);
+}
+
 static void reset_queue_locked(void) {
   head = tail = wr_pos = arena_used = acct_used = 0;
   samples = 0;
@@ -114,22 +117,22 @@ static void reset_queue_locked(void) {
 }
 
 void audio_begin(int channels) {
-  u32 lvl; _CPU_ISR_Disable(lvl);
+  u32 lvl = IRQ_Disable();
   reset_queue_locked();
   active = 1;
-  _CPU_ISR_Restore(lvl);
+  IRQ_Restore(lvl);
   (void)channels;
 }
 
 void audio_end(void) {
-  u32 lvl; _CPU_ISR_Disable(lvl);
+  u32 lvl = IRQ_Disable();
   active = 0;
   reset_queue_locked();
-  _CPU_ISR_Restore(lvl);
+  IRQ_Restore(lvl);
 }
 
 void audio_clear(s64 from_ts, int has_from) {
-  u32 lvl; _CPU_ISR_Disable(lvl);
+  u32 lvl = IRQ_Disable();
   if (!has_from) {
     reset_queue_locked();
   } else {
@@ -143,17 +146,17 @@ void audio_clear(s64 from_ts, int has_from) {
       tail = last;
     }
   }
-  _CPU_ISR_Restore(lvl);
+  IRQ_Restore(lvl);
 }
 
 int audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm, u32 len, int ch) {
   if (len == 0 || len % (2 * ch)) return -3;
-  u32 lvl; _CPU_ISR_Disable(lvl);
+  u32 lvl = IRQ_Disable();
   if (acct_used + len + 13 > AUDIO_BUF_CAPACITY ||
       arena_used + len > AUDIO_BUF_CAPACITY ||
       (tail + 1) % MAX_CHUNKS == head) {
     st.cap_drops++;
-    _CPU_ISR_Restore(lvl);
+    IRQ_Restore(lvl);
     return -1;
   }
   u32 n1 = AUDIO_BUF_CAPACITY - wr_pos;
@@ -168,7 +171,7 @@ int audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm, u32 len, int
   arena_used += len;
   acct_used += len + 13;
   tail = (tail + 1) % MAX_CHUNKS;
-  _CPU_ISR_Restore(lvl);
+  IRQ_Restore(lvl);
   return 0;
 }
 
@@ -179,9 +182,14 @@ void audio_set_gain(int volume, int muted) {
 }
 
 void audio_get_stats(audio_stats_t *s) {
-  u32 lvl; _CPU_ISR_Disable(lvl);
-  *s = *(audio_stats_t*)&st;
-  s->queued_bytes = acct_used;
-  s->queued_chunks = (tail + MAX_CHUNKS - head) % MAX_CHUNKS;
-  _CPU_ISR_Restore(lvl);
+  u32 lvl = IRQ_Disable();
+  s->played_chunks   = st.played_chunks;
+  s->late_chunks     = st.late_chunks;
+  s->late_frames     = st.late_frames;
+  s->gap_frames      = st.gap_frames;
+  s->underrun_frames = st.underrun_frames;
+  s->cap_drops       = st.cap_drops;
+  s->queued_bytes    = acct_used;
+  s->queued_chunks   = (tail + MAX_CHUNKS - head) % MAX_CHUNKS;
+  IRQ_Restore(lvl);
 }

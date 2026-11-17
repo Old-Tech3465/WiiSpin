@@ -1,4 +1,3 @@
-/* ws.c */
 #include "ws.h"
 #include "crypto.h"
 #include "b64.h"
@@ -10,6 +9,10 @@
 #include <poll.h>
 #include <unistd.h>
 #include <errno.h>
+
+#ifndef INADDR_NONE
+#define INADDR_NONE 0xffffffffUL
+#endif
 
 #define GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 static u8 tx[WS_MAX_MSG + 14];   /* net thread only */
@@ -29,10 +32,7 @@ static int ci_find(const char *hay, const char *needle) {
   int nl = strlen(needle);
   for (int i = 0; hay[i]; i++) {
     int k = 0;
-    while (k < nl && hay[i+k] &&
-           (hay[i+k] | 32) == (needle[k] | 32) &&
-           (needle[k] < 'a' || needle[k] > 'z' || 1)) {
-      /* case-insensitive for letters, exact otherwise */
+    while (k < nl && hay[i+k]) {
       char a = hay[i+k], b = needle[k];
       if (a >= 'A' && a <= 'Z') a += 32;
       if (b >= 'A' && b <= 'Z') b += 32;

@@ -1,10 +1,10 @@
-/* audio.h */
 #ifndef AUDIO_H
 #define AUDIO_H
 #include "common.h"
 #define AUDIO_BUF_CAPACITY (256 * 1024)   /* advertised buffer_capacity */
 
 void audio_init(void);
+void audio_shutdown(void);                            /* pause DSP output on exit */
 void audio_begin(int channels);                       /* stream/start */
 void audio_end(void);                                 /* stream/end */
 void audio_clear(s64 from_server_ts, int has_from);   /* stream/clear */

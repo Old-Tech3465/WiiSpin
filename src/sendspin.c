@@ -127,6 +127,10 @@ static int contains_str(const cJSON *arr, const char *v) {
 }
 
 static void handle_activate(sendspin_t *ss, const cJSON *p) {
+  const cJSON *acts = cJSON_GetObjectItem(p, "activities");
+  if (!cJSON_IsArray(acts)) { fatal(ss, "server/activate missing activities"); return; }
+  int pairing = contains_str(acts, "pairing"), playback = contains_str(acts, "playback");
+  const cJSON *a;
   cJSON_ArrayForEach(a, acts) {
     if (!cJSON_IsString(a) || (strcmp(a->valuestring,"pairing") && strcmp(a->valuestring,"playback"))) {
       cJSON *g = cJSON_CreateObject();
@@ -136,12 +140,15 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
     }
   }
   const cJSON *roles = cJSON_GetObjectItem(p, "active_roles");
-  if (ss->first_activation && !cJSON_IsArray(roles)) roles = NULL;
+  int have_roles = cJSON_IsArray(roles);
+  if (ss->first_activation && !have_roles) { have_roles = 1; roles = NULL; } /* empty roles */
   ss->first_activation = 0;
-  if (roles) {
+  if (have_roles && roles) {
     char *t = cJSON_PrintUnformatted(roles);
     snprintf(ss->roles, sizeof ss->roles, "%s", t ? t : "[]");
     free(t);
+  } else if (have_roles) {
+    snprintf(ss->roles, sizeof ss->roles, "[]");
   }
   ss->awaiting_activate = 0;
 
@@ -155,6 +162,11 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
     cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "pairing_required");
     send_json(ss, "client/goodbye", g);
     fatal(ss, "Pair this player or enable unpaired access"); return;
+  }
+  if (have_roles && roles && cJSON_GetArraySize(roles) > 0 && !playback_capable) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Active roles not allowed for this credential"); return;
   }
   if (!playback_capable) snprintf(ss->roles, sizeof ss->roles, "[]");
   int player = strstr(ss->roles, "player@v1") != NULL;

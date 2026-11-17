@@ -1,4 +1,3 @@
-/* noise.c */
 #include "noise.h"
 #include "crypto.h"
 #include "b64.h"
@@ -32,7 +31,6 @@ static int dh(const u8 priv[32], const u8 pub[32], u8 shared[32]) {
   u8 nz = 0; for (int i = 0; i < 32; i++) nz |= shared[i];
   return nz ? 0 : -1;   /* reject all-zero shared secret, like the Java code */
 }
-/* encrypt/decrypt with AD = current hash, then mixHash(ciphertext) */
 static int enc_hash(sym_t *s, const u8 *pt, size_t n, u8 *ct, size_t *ctlen) {
   if (!s->has_key) { memcpy(ct, pt, n); *ctlen = n; }
   else *ctlen = aead_seal(s->k, s->n, s->h, 32, pt, n, ct);
@@ -71,6 +69,7 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   if (b64url_decode(msg1_b64, frame, sizeof frame, &flen) < 0 || flen < 48) return -1;
   const u8 *re = frame;
   u8 shared[32], payload[1024]; int plen;
+  if (flen - 32 > sizeof payload - 1) return -1;   /* bound msg1 payload before decrypt */
 
   /* -> e, es, ss */
   mix_hash(&s, re, 32);
@@ -88,7 +87,6 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   const char *cat = jcat->valuestring;
   if (strcmp(cat,"lt") && strcmp(cat,"pr") && strcmp(cat,"sn")) { cJSON_Delete(j); return -1; }
 
-  /* select PSK by category + psk_id */
   const noise_psk *sel = NULL;
   char id[44], sid[44];
   b64url_encode(server_pub, 32, sid);
@@ -100,7 +98,7 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   cJSON_Delete(j);
   const u8 *psk = sel ? sel->psk : SENTINEL_PSK;
   int mismatch = sel == NULL;
-  if (mismatch && !allow_fallback) return -1;             /* spec: no fallback on re-handshake */
+  if (mismatch && !allow_fallback) return -1;             /* no fallback on re-handshake */
   if (sel && !strcmp(sel->category, "lt") && strcmp(sel->server_id, sid)) return -1;
 
   /* <- e, ee, se, psk2 */
@@ -127,16 +125,16 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   return 0;
 }
 
-/* transport: plaintext = [type byte][payload], AD empty */
+/* transport: plaintext = [type byte][payload], AD empty. net thread only. */
 size_t noise_seal(noise_cipher *c, u8 type, const u8 *payload, size_t len, u8 *out) {
-  static u8 pt[65535];                 /* net thread only */
+  static u8 pt[65535];
   pt[0] = type; memcpy(pt + 1, payload, len);
   size_t n = aead_seal(c->key, c->n, NULL, 0, pt, len + 1, out);
   c->n++;
   return n;
 }
 int noise_open(noise_cipher *c, const u8 *in, size_t inlen, u8 *out, u8 *type) {
-  static u8 pt[65535];                 /* net thread only */
+  static u8 pt[65535];
   if (inlen > 65535 || inlen < 17) return -1;
   int n = aead_open(c->key, c->n, NULL, 0, in, inlen, pt);
   if (n < 1) return -1;

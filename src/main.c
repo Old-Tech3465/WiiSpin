@@ -8,6 +8,7 @@
 #include <ogc/if_config.h>
 #include <wiiuse/wpad.h>
 #include <unistd.h>
+#include <stdarg.h>
 
 static void *xfb;
 static GXRModeObj *rmode;
@@ -202,6 +203,6 @@ int main(void) {
     VIDEO_WaitVSync();
   }
 
-  AESND_Pause(true);
+  audio_shutdown();
   return 0;   /* back to Homebrew Channel */
 }
