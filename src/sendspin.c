@@ -6,6 +6,10 @@
 #include "cJSON.h"
 #include <stdarg.h>
 
+/* Ciphertext buffer: static, NOT stack (a 64 KB stack frame here caused the
+   DSI crash). Only the net thread ever calls send_json(). */
+static u8 tx_ct[65536];
+
 static void set_status(sendspin_t *ss, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   vsnprintf(ss->status, sizeof ss->status, fmt, ap);
@@ -13,6 +17,7 @@ static void set_status(sendspin_t *ss, const char *fmt, ...) {
   ss->status_seq++;
   log_printf("STATE: %s", ss->status);
 }
+
 static void fatal(sendspin_t *ss, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   vsnprintf(ss->status, sizeof ss->status, fmt, ap);
@@ -22,21 +27,28 @@ static void fatal(sendspin_t *ss, const char *fmt, ...) {
   log_printf("FATAL: %s", ss->status);
   log_flush();
 }
+
 static s64 jnum(const cJSON *o, const char *k, s64 def) {
   const cJSON *i = cJSON_GetObjectItem(o, k);
   return cJSON_IsNumber(i) ? (s64)i->valuedouble : def;
 }
+
 static const char *jstr(const cJSON *o, const char *k, const char *def) {
   const cJSON *i = cJSON_GetObjectItem(o, k);
   return cJSON_IsString(i) ? i->valuestring : def;
 }
-static s64 rd_be64(const u8 *p) { s64 v = 0; for (int i = 0; i < 8; i++) v = (v << 8) | p[i]; return v; }
-static u32 rd_be32(const u8 *p) { u32 v = 0; for (int i = 0; i < 4; i++) v = (v << 8) | p[i]; return v; }
 
-/* Ciphertext buffer: static, NOT stack. The net thread stack is 128 KB and a
-   64 KB stack frame here overflowed it, writing ciphertext over neighbouring
-   .bss variables (that was the DSI crash with DAR=0x4A5982xx). */
-static u8 tx_ct[65536];
+static s64 rd_be64(const u8 *p) {
+  s64 v = 0;
+  for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+  return v;
+}
+
+static u32 rd_be32(const u8 *p) {
+  u32 v = 0;
+  for (int i = 0; i < 4; i++) v = (v << 8) | p[i];
+  return v;
+}
 
 static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
   cJSON *env = cJSON_CreateObject();
@@ -59,29 +71,32 @@ static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
 }
 
 static void send_state(sendspin_t *ss, int available) {
-  cJSON *p = cJSON_CreateObject();
-  cJSON_AddNumberToObject(p, "volume", ss->volume);
-  cJSON_AddBoolToObject(p, "muted", ss->muted);
-  cJSON_AddNumberToObject(p, "output_delay_ms", ss->output_delay_ms);
-  cJSON_AddNumberToObject(p, "required_lead_time_ms", 250);
-  cJSON_AddNumberToObject(p, "min_buffer_ms", 500);
-  cJSON *cmds = cJSON_AddArrayToObject(p, "supported_commands");
-  cJSON_AddItemToArray(cmds, cJSON_CreateString("volume"));
-  cJSON_AddItemToArray(cmds, cJSON_CreateString("mute"));
-  cJSON_AddItemToArray(cmds, cJSON_CreateString("set_output_delay"));
   cJSON *stt = cJSON_CreateObject();
   cJSON_AddBoolToObject(stt, "available", available);
-  cJSON_AddItemToObject(stt, "player", p);
+  if (ss->player_active) {
+    cJSON *p = cJSON_CreateObject();
+    cJSON_AddNumberToObject(p, "volume", ss->volume);
+    cJSON_AddBoolToObject(p, "muted", ss->muted);
+    cJSON_AddNumberToObject(p, "output_delay_ms", ss->output_delay_ms);
+    cJSON_AddNumberToObject(p, "required_lead_time_ms", 250);
+    cJSON_AddNumberToObject(p, "min_buffer_ms", 500);
+    cJSON *cmds = cJSON_AddArrayToObject(p, "supported_commands");
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("volume"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("mute"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("set_output_delay"));
+    cJSON_AddItemToObject(stt, "player", p);
+  }
   send_json(ss, "client/state", stt);
 }
 
 static void send_probe(sendspin_t *ss) {
-  if (ss->outstanding_tx >= 0 || !ss->player_active) return;
+  if (ss->outstanding_tx >= 0 || !ss->clock_needed) return;
   ss->outstanding_tx = now_us();
   cJSON *p = cJSON_CreateObject();
   cJSON_AddNumberToObject(p, "client_transmitted", (double)ss->outstanding_tx);
   if (send_json(ss, "client/time", p) < 0) fatal(ss, "Clock probe send failed");
 }
+
 static void start_burst(sendspin_t *ss) {
   ss->burst_n = 0; ss->have_best = 0; ss->outstanding_tx = -1;
   send_probe(ss);
@@ -96,12 +111,42 @@ static void apply_volume(sendspin_t *ss, int v, const char *src) {
   set_status(ss, "%s set volume to %d%%", src, v);
   if (ss->player_active) send_state(ss, ss->clock_synced);
 }
+
 static void apply_mute(sendspin_t *ss, int m, const char *src) {
   ss->muted = m ? 1 : 0; ss->id->muted = ss->muted;
   audio_set_gain(ss->volume, ss->muted);
   identity_save(ss->id);
   set_status(ss, "%s %s playback", src, ss->muted ? "muted" : "unmuted");
   if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+/* One path for every delay change (Music Assistant or Wiimote). Re-times the
+   audio already buffered so the change is audible immediately. */
+static void apply_output_delay(sendspin_t *ss, int d, const char *src) {
+  if (d < 0) d = 0;
+  if (d > 5000) d = 5000;
+  if (d == ss->output_delay_ms) return;
+  int old = ss->output_delay_ms;
+  ss->output_delay_ms = d;
+  ss->id->output_delay_ms = d;
+  identity_save(ss->id);
+  audio_shift_targets((s64)(old - d) * 1000);
+  set_status(ss, "%s set output delay %d ms (was %d)", src, d, old);
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void handle_command(sendspin_t *ss, const cJSON *p) {
+  const cJSON *pc = cJSON_GetObjectItem(p, "player");
+  if (!pc) return;
+  const char *cmd = jstr(pc, "command", "");
+  log_printf("server/command: %s", cmd);
+  if (!strcmp(cmd, "volume"))
+    apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
+  else if (!strcmp(cmd, "mute"))
+    apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
+  else if (!strcmp(cmd, "set_output_delay"))
+    apply_output_delay(ss, (int)jnum(pc, "output_delay_ms", ss->output_delay_ms),
+                       "Music Assistant");
 }
 
 static void handle_time(sendspin_t *ss, const cJSON *p) {
@@ -141,7 +186,8 @@ static void handle_time(sendspin_t *ss, const cJSON *p) {
 
 static int contains_str(const cJSON *arr, const char *v) {
   const cJSON *i;
-  cJSON_ArrayForEach(i, arr) if (cJSON_IsString(i) && !strcmp(i->valuestring, v)) return 1;
+  cJSON_ArrayForEach(i, arr)
+    if (cJSON_IsString(i) && !strcmp(i->valuestring, v)) return 1;
   return 0;
 }
 
@@ -151,7 +197,8 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   int pairing = contains_str(acts, "pairing"), playback = contains_str(acts, "playback");
   const cJSON *a;
   cJSON_ArrayForEach(a, acts) {
-    if (!cJSON_IsString(a) || (strcmp(a->valuestring,"pairing") && strcmp(a->valuestring,"playback"))) {
+    if (!cJSON_IsString(a) ||
+        (strcmp(a->valuestring, "pairing") && strcmp(a->valuestring, "playback"))) {
       cJSON *g = cJSON_CreateObject();
       cJSON_AddStringToObject(g, "reason", "unauthorized");
       send_json(ss, "client/goodbye", g);
@@ -190,14 +237,17 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
     fatal(ss, "Active roles not allowed for this credential"); return;
   }
   if (!playback_capable) snprintf(ss->roles, sizeof ss->roles, "[]");
+
   int player = strstr(ss->roles, "player@v1") != NULL;
+  int meta   = strstr(ss->roles, "metadata@v1") != NULL;
 
   const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
   if (pairing) {
     int idx = ss->pairing_index++;
     const char *method = pi ? jstr(pi, "method", "") : "";
     if (strcmp(method, "pairing_psk") || strcmp(ss->sess.category, "pr")) {
-      cJSON *ab = cJSON_CreateObject(); cJSON_AddStringToObject(ab, "reason", "method_not_supported");
+      cJSON *ab = cJSON_CreateObject();
+      cJSON_AddStringToObject(ab, "reason", "method_not_supported");
       send_json(ss, "pair/abort", ab);
     } else {
       cJSON *init = cJSON_CreateObject();
@@ -217,13 +267,22 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   }
 
   ss->player_active = player;
-  if (player) {
-    if (!ss->clock_synced) { start_burst(ss); set_status(ss, "Player role active; synchronizing clock"); }
+  ss->meta_active = meta;
+  ss->clock_needed = player || meta;
+  if (!player) { audio_end(); ss->stream_active = 0; }
+  if (!meta) {
+    memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
+    memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
+    ss->meta_seq++;
+  }
+  if (ss->clock_needed) {
+    if (!ss->clock_synced) {
+      start_burst(ss);
+      set_status(ss, "Roles active; synchronizing clock");
+    }
   } else {
-    audio_end();
-    ss->stream_active = 0;
     ss->clock_synced = 0;
-    set_status(ss, "Connected; player role not activated");
+    set_status(ss, "Connected; no active roles");
   }
 }
 
@@ -270,8 +329,8 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   if (lead <= 0) {
     ss->drop_late++;
     if (ss->drop_late <= 5 || ss->drop_late % 200 == 0)
-      log_printf("audio drop LATE #%lu by %lld ms (ts=%lld)",
-                 (unsigned long)ss->drop_late, (long long)(-lead / 1000), (long long)ts);
+      log_printf("audio drop LATE #%lu by %lld ms", (unsigned long)ss->drop_late,
+                 (long long)(-lead / 1000));
     return;
   }
   if (lead > 3000000) {
@@ -290,8 +349,7 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   if (audio_enqueue(local, ts, pcm, plen, ch) < 0) {
     ss->drop_cap++;
     if (ss->drop_cap <= 5 || ss->drop_cap % 200 == 0)
-      log_printf("audio drop CAPACITY #%lu (len=%lu)", (unsigned long)ss->drop_cap,
-                 (unsigned long)plen);
+      log_printf("audio drop CAPACITY #%lu", (unsigned long)ss->drop_cap);
     return;
   }
   ss->last_ts = ts;
@@ -302,34 +360,60 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
                (long long)(lead / 1000), (unsigned long)(ahead / 1000));
 }
 
-static void handle_command(sendspin_t *ss, const cJSON *p) {
-/* Single path for every delay change (MA command or Wiimote). Re-times the
-   audio already buffered so the change is audible immediately. */
-static void apply_output_delay(sendspin_t *ss, int d, const char *src) {
-  if (d < 0) d = 0;
-  if (d > 5000) d = 5000;
-  if (d == ss->output_delay_ms) return;
-  int old = ss->output_delay_ms;
-  ss->output_delay_ms = d;
-  ss->id->output_delay_ms = d;
-  identity_save(ss->id);
-  /* target = clock(ts) - delay, so a bigger delay moves targets earlier */
-  audio_shift_targets((s64)(old - d) * 1000);
-  set_status(ss, "%s set output delay %d ms (was %d)", src, d, old);
-  if (ss->player_active) send_state(ss, ss->clock_synced);
+/* ---- metadata@v1 ---- */
+static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
+  memset(out, 0, sizeof *out);
+  snprintf(out->title,  sizeof out->title,  "%s", jstr(m, "title", ""));
+  snprintf(out->artist, sizeof out->artist, "%s", jstr(m, "artist", ""));
+  snprintf(out->album,  sizeof out->album,  "%s", jstr(m, "album", ""));
+  out->year  = (int)jnum(m, "year", 0);
+  out->track = (int)jnum(m, "track", 0);
+  out->local_ts_us = tf_client_time(&ss->tf, jnum(m, "timestamp", 0));
+  const cJSON *pr = cJSON_GetObjectItem(m, "progress");
+  if (pr) {
+    out->has_progress = 1;
+    out->progress_ms = jnum(pr, "track_progress", 0);
+    out->duration_ms = jnum(pr, "track_duration", 0);
+    out->speed = (int)jnum(pr, "playback_speed", 1000);
+  }
+  out->valid = 1;
 }
 
-static void handle_command(sendspin_t *ss, const cJSON *p) {
-  const cJSON *pc = cJSON_GetObjectItem(p, "player");
-  if (!pc) return;
-  const char *cmd = jstr(pc, "command", "");
-  log_printf("server/command: %s", cmd);
-  if (!strcmp(cmd, "volume"))
-    apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
-  else if (!strcmp(cmd, "mute"))
-    apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
-  else if (!strcmp(cmd, "set_output_delay"))
-    apply_output_delay(ss, (int)jnum(pc, "output_delay_ms", ss->output_delay_ms), "Music Assistant");
+static void handle_server_state(sendspin_t *ss, const cJSON *p) {
+  const cJSON *m = cJSON_GetObjectItem(p, "metadata");
+  if (!m) return;
+  meta_t nm;
+  meta_from_json(ss, m, &nm);
+  s64 now = now_us();
+  if (nm.local_ts_us > now + 20000) {          /* scheduled for later */
+    ss->meta_pend = nm;
+    log_printf("metadata: scheduled '%s' in %lld ms", nm.title,
+               (long long)((nm.local_ts_us - now) / 1000));
+  } else {
+    ss->meta_cur = nm;
+    ss->meta_pend.valid = 0;
+    ss->meta_seq++;
+    log_printf("metadata: '%s' - '%s' [%s] dur=%lld ms speed=%d",
+               nm.title, nm.artist, nm.album, (long long)nm.duration_ms, nm.speed);
+  }
+}
+
+static void handle_group_update(sendspin_t *ss, const cJSON *p) {
+  const char *st = jstr(p, "playback_state", "");
+  if (st[0]) snprintf(ss->playback_state, sizeof ss->playback_state, "%s", st);
+  const char *gn = jstr(p, "group_name", "");
+  if (gn[0]) snprintf(ss->group_name, sizeof ss->group_name, "%s", gn);
+  log_printf("group: state=%s name=%s", ss->playback_state, ss->group_name);
+}
+
+s64 sendspin_position_ms(const sendspin_t *ss) {
+  if (!ss->meta_cur.valid || !ss->meta_cur.has_progress) return -1;
+  s64 elapsed = now_us() - ss->meta_cur.local_ts_us;
+  s64 pos = ss->meta_cur.progress_ms + elapsed * ss->meta_cur.speed / 1000000;
+  if (pos < 0) pos = 0;
+  if (ss->meta_cur.duration_ms > 0 && pos > ss->meta_cur.duration_ms)
+    pos = ss->meta_cur.duration_ms;
+  return pos;
 }
 
 static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
@@ -367,9 +451,10 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON *di = cJSON_AddObjectToObject(h, "device_info");
       cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
       cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
-      cJSON_AddStringToObject(di, "software_version", "1.1");
+      cJSON_AddStringToObject(di, "software_version", "1.4");
       cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
       cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));
       cJSON *sup = cJSON_AddObjectToObject(h, "player@v1_support");
       cJSON *fmts = cJSON_AddArrayToObject(sup, "supported_formats");
       for (int ch = 2; ch >= 1; ch--) {
@@ -404,6 +489,8 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     audio_end(); ss->stream_active = 0;
     set_status(ss, "Stream ended");
   }
+  else if (!strcmp(type, "server/state"))  handle_server_state(ss, p);
+  else if (!strcmp(type, "group/update"))  handle_group_update(ss, p);
   else if (!strcmp(type, "server/pair-finalize")) {
     if (ss->pairing_pending) {
       identity_pair(ss->id, ss->server_id, ss->pending_psk);
@@ -418,8 +505,8 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     set_status(ss, "Server removed the pairing");
   }
   else if (!strcmp(type, "server/command")) handle_command(ss, p);
-  else if (!strcmp(type, "server/goodbye")) fatal(ss, "Server ended session: %s", jstr(p, "reason", "?"));
-  else if (!strcmp(type, "group/update") || !strcmp(type, "server/state")) { /* informational */ }
+  else if (!strcmp(type, "server/goodbye"))
+    fatal(ss, "Server ended session: %s", jstr(p, "reason", "?"));
   else log_printf("ignored app message: %s", type);
 out:
   if (empty) cJSON_Delete(empty);
@@ -443,7 +530,9 @@ static void on_binary(void *ctx, const u8 *data, u32 len) {
     u8 flags = ss->scratch[0];
     if (flags & 0xFC) { fatal(ss, "Reserved fragment bits"); return; }
     if (flags & 2) {
-      if (ss->frag_inflight || n < 2 || ss->scratch[1] == 1) { fatal(ss, "Bad first fragment"); return; }
+      if (ss->frag_inflight || n < 2 || ss->scratch[1] == 1) {
+        fatal(ss, "Bad first fragment"); return;
+      }
       ss->frag_type = ss->scratch[1];
       ss->frag_len = n - 2;
       memcpy(ss->frag, ss->scratch + 2, ss->frag_len);
@@ -534,12 +623,17 @@ void *sendspin_thread(void *arg) {
   ss->frag_inflight = 0; ss->frag_len = 0;
   ss->outstanding_tx = -1; ss->next_burst_us = 0;
   ss->client_init_raw = ss->server_init_raw = NULL;
-  ss->clock_synced = 0; ss->player_active = 0;
+  ss->clock_synced = 0; ss->player_active = 0; ss->meta_active = 0; ss->clock_needed = 0;
   ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
   ss->cmd_volume = ss->cmd_mute = ss->cmd_delay = -1;
+  memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
+  memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
+  ss->meta_seq++;
   snprintf(ss->server_name, sizeof ss->server_name, "unknown");
   snprintf(ss->category, sizeof ss->category, "none");
   snprintf(ss->roles, sizeof ss->roles, "[]");
+  snprintf(ss->playback_state, sizeof ss->playback_state, "idle");
+  snprintf(ss->group_name, sizeof ss->group_name, "-");
   tf_reset(&ss->tf);
 
   log_printf("--- session start: %s (allow_unpaired=%d) ---", ss->url, ss->allow_unpaired);
@@ -569,16 +663,34 @@ void *sendspin_thread(void *arg) {
 
   while (!ss->stop_req && !ss->fatal) {
     if (ws_poll(&ss->ws, 200) < 0) { log_printf("ws_poll: connection closed/error"); break; }
-    if (ss->cmd_volume >= 0) { int v = ss->cmd_volume; ss->cmd_volume = -1;
-      if (ss->transport_up) apply_volume(ss, v, "Wiimote"); }
-    if (ss->cmd_mute >= 0) { int m = ss->cmd_mute; ss->cmd_mute = -1;
-      if (ss->transport_up) apply_mute(ss, m, "Wiimote"); }
-    if (ss->cmd_delay >= 0) { int d = ss->cmd_delay; ss->cmd_delay = -1;
-      if (ss->transport_up) apply_output_delay(ss, d, "Wiimote"); }
-    if (ss->player_active && ss->clock_synced && ss->outstanding_tx < 0 &&
+
+    if (ss->cmd_volume >= 0) {
+      int v = ss->cmd_volume; ss->cmd_volume = -1;
+      if (ss->transport_up) apply_volume(ss, v, "Wiimote");
+    }
+    if (ss->cmd_mute >= 0) {
+      int m = ss->cmd_mute; ss->cmd_mute = -1;
+      if (ss->transport_up) apply_mute(ss, m, "Wiimote");
+    }
+    if (ss->cmd_delay >= 0) {
+      int d = ss->cmd_delay; ss->cmd_delay = -1;
+      if (ss->transport_up) apply_output_delay(ss, d, "Wiimote");
+    }
+
+    /* apply a scheduled metadata update once its timestamp is reached */
+    if (ss->meta_pend.valid && now_us() >= ss->meta_pend.local_ts_us) {
+      ss->meta_cur = ss->meta_pend;
+      ss->meta_pend.valid = 0;
+      ss->meta_seq++;
+      log_printf("metadata: applied scheduled '%s'", ss->meta_cur.title);
+    }
+
+    if (ss->clock_needed && ss->clock_synced && ss->outstanding_tx < 0 &&
         now_us() >= ss->next_burst_us) start_burst(ss);
+
     if (ss->pairing_pending && now_us() > ss->pairing_deadline) {
-      cJSON *ab = cJSON_CreateObject(); cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
+      cJSON *ab = cJSON_CreateObject();
+      cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
       send_json(ss, "pair/abort", ab);
       ss->pairing_pending = 0;
       set_status(ss, "Pairing attempt timed out");
@@ -591,7 +703,7 @@ void *sendspin_thread(void *arg) {
              (unsigned long)ss->drop_order, (unsigned long)ss->drop_cap);
   ws_close(&ss->ws);
   audio_end();
-  ss->stream_active = 0; ss->player_active = 0; ss->clock_synced = 0;
+  ss->stream_active = 0; ss->player_active = 0; ss->clock_synced = 0; ss->clock_needed = 0;
   free(ss->client_init_raw); free(ss->server_init_raw);
   ss->client_init_raw = ss->server_init_raw = NULL;
   if (!ss->fatal && !ss->stop_req) set_status(ss, "Disconnected");
