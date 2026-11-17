@@ -1,4 +1,3 @@
-/* sendspin.h */
 #ifndef SENDSPIN_H
 #define SENDSPIN_H
 #include "common.h"
@@ -20,7 +19,8 @@ typedef struct {
   volatile int clock_synced, player_active;
   volatile s64 clock_offset_us, clock_error_us, clock_drift_ppm;
   volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
-  volatile int cmd_volume, cmd_mute;      /* -1 = none; set by Wiimote UI */
+  volatile u32 status_seq;                 /* bumped on every status change */
+  volatile int cmd_volume, cmd_mute;
   char status[160], server_name[64], category[8], roles[128];
   /* net-thread internals */
   ws_client ws;

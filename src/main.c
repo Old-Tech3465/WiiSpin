@@ -3,6 +3,7 @@
 #include "audio.h"
 #include "crypto.h"
 #include "identity.h"
+#include "log.h"
 #include <console.h>
 #include <fat.h>
 #include <ogc/if_config.h>
@@ -12,7 +13,7 @@
 
 static void *xfb;
 static GXRModeObj *rmode;
-static sendspin_t ss;                 /* big static structs, not stack */
+static sendspin_t ss;
 static identity_t id;
 static lwp_t net_tid;
 static u8 net_stack[65536] ATTRIBUTE_ALIGN(32);
@@ -90,7 +91,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "Sendspin Wii Player 1.0  (Noise KKpsk2 / PCM 48kHz)");
+  row(1, "Sendspin Wii Player 1.1  (raw AI DMA / PCM 48kHz)");
   row(2, "Initializing...");
 
   if (!fatInitDefault()) {
@@ -99,12 +100,21 @@ int main(void) {
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
   }
   load_config();
-  rand_init();                                   /* ~1s of timing-jitter entropy */
+  log_open();
+  log_printf("build 1.1: raw AI DMA backend, chunk-anchored scheduling");
+  log_printf("config: url=%s name=%s unpaired=%d autoreconnect=%d",
+             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect);
+
+  rand_init();
   if (identity_load(&id) < 0) {
+    log_printf("FATAL: identity storage error");
+    log_flush();
     row(2, "Identity storage error on SD card. HOME to exit.");
     for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
-      if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
+      if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) { log_close(); return 0; } }
   }
+  log_printf("identity: client_id=%s pairings=%d vol=%d muted=%d delay=%d",
+             id.client_id, id.npairings, id.volume, id.muted, id.output_delay_ms);
   audio_init();
 
   char token[112];
@@ -112,18 +122,19 @@ int main(void) {
   row(11, "Pairing token (enter in Music Assistant to pair):");
   row(12, "%.79s", token);
   row(13, "%s", token + 79);
-  row(15, "Wiimote: +/- volume   1 mute   A reconnect   HOME exit");
+  row(15, "+/- vol  1 mute  2 log stats  A reconnect  HOME exit");
 
   row(2, "Initializing network (DHCP)...");
   char mask[16], gw[16];
   for (;;) {
     int rc = if_config(ip_str, mask, gw, true, 10);
+    log_printf("if_config rc=%d ip=%s mask=%s gw=%s", rc, ip_str, mask, gw);
     if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) break;
     row(2, "Network init failed. A = retry, HOME = exit.");
     for (;;) {
       VIDEO_WaitVSync(); WPAD_ScanPads();
       u32 b = WPAD_ButtonsDown(0);
-      if (b & WPAD_BUTTON_HOME) return 0;
+      if (b & WPAD_BUTTON_HOME) { log_close(); return 0; }
       if (b & WPAD_BUTTON_A) break;
     }
     row(2, "Initializing network (DHCP)...");
@@ -132,15 +143,17 @@ int main(void) {
   start_session();
   int attempts = 0, manual = 0, was_ready = 0, user_exit = 0;
   s64 next_try = 0;
-  u32 frame = 0;
+  u32 frame = 0, last_seq = 0, last_dma = 0;
+  u32 heap_low = 0xFFFFFFFFu;
 
   for (;;) {
     WPAD_ScanPads();
     u32 b = WPAD_ButtonsDown(0);
-    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; }
+    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
     if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
       int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
-      if (v < 0) v = 0; if (v > 100) v = 100;
+      if (v < 0) v = 0;
+      if (v > 100) v = 100;
       ss.volume = v; audio_set_gain(v, ss.muted);
       if (!ss.thread_done) ss.cmd_volume = v;
       else { id.volume = v; identity_save(&id); }
@@ -151,7 +164,21 @@ int main(void) {
       if (!ss.thread_done) ss.cmd_mute = m;
       else { id.muted = m; identity_save(&id); }
     }
+    if (b & WPAD_BUTTON_2) {
+      audio_stats_t a2; audio_get_stats(&a2);
+      log_printf("USER STATS: dma=%lu anchor=%lu timeline=%lld head=%lld q=%lu/%u",
+                 (unsigned long)a2.dma_calls, (unsigned long)a2.snap_events,
+                 (long long)a2.timeline_us, (long long)a2.head_start_us,
+                 (unsigned long)a2.queued_bytes, (unsigned)a2.queued_chunks);
+      log_printf("USER STATS: played=%lu lateC=%lu lateF=%lu gap=%lu underrun=%lu cap=%lu",
+                 (unsigned long)a2.played_chunks, (unsigned long)a2.late_chunks,
+                 (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
+                 (unsigned long)a2.underrun_frames, (unsigned long)a2.cap_drops);
+      log_flush();
+      row(17, "Stats written to log.txt");
+    }
     if (b & WPAD_BUTTON_A) {
+      log_printf("manual reconnect requested");
       manual = 1;
       if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
       else next_try = now_us();
@@ -168,6 +195,7 @@ int main(void) {
           attempts++;
           next_try = now_us() + backoff_us(attempts);
           manual = 0;
+          log_printf("reconnect attempt %d", attempts);
           start_session();
         }
       } else {
@@ -175,34 +203,58 @@ int main(void) {
       }
     }
 
+    log_pump();
+
     if ((frame++ % 15) == 0) {
       audio_stats_t as; audio_get_stats(&as);
+      u32 heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
+      if (heap_free < heap_low) heap_low = heap_free;
+
+      if (ss.status_seq != last_seq) last_seq = ss.status_seq;   /* already logged */
+      if (as.dma_calls == last_dma && ss.state == SS_READY)
+        log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
+      last_dma = as.dma_calls;
+
       row(3, "IP %s   ->   %s", ip_str, cfg.url);
       row(4, "%s", ss.status);
-      row(5, "Server: %s   credential: %s   roles: %s", ss.server_name, ss.category, ss.roles);
+      row(5, "Srv %s  cred %s  roles %s", ss.server_name, ss.category, ss.roles);
       if (ss.clock_synced)
-        row(6, "Clock: offset %lld us  drift %lld ppm  err %lld us",
+        row(6, "Clk off %lld us drift %lld ppm err %lld us",
             (long long)ss.clock_offset_us, (long long)ss.clock_drift_ppm,
             (long long)ss.clock_error_us);
-      else row(6, "Clock: syncing...");
-      row(7, "Audio: %lu chunks  drops L%lu A%lu O%lu C%lu",
+      else row(6, "Clk syncing...");
+      row(7, "RX %lu  drop L%lu A%lu O%lu C%lu",
           (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
           (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
           (unsigned long)ss.drop_cap);
-      row(8, "Queue: %lu/%d B  late %lu  gaps %lu  underrun %lu",
-          (unsigned long)as.queued_bytes, AUDIO_BUF_CAPACITY,
+      row(8, "Q %lu B/%lu ck  late %lu gap %lu und %lu",
+          (unsigned long)as.queued_bytes, (unsigned long)as.queued_chunks,
           (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
           (unsigned long)as.underrun_frames);
-      row(9, "Volume: %d%% %s", ss.volume, ss.muted ? "[MUTED]" : "");
-      row(10, "Client ID: %.43s", id.client_id);
+      row(9, "Vol %d%% %s   DMA %lu   heap %lu K (low %lu K)",
+          ss.volume, ss.muted ? "[MUTE]" : "", (unsigned long)as.dma_calls,
+          (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024));
+      row(10, "ID %.43s", id.client_id);
       if (ss.thread_done && !user_exit && (cfg.auto_reconnect || manual))
         row(16, "Reconnecting in %lld s (attempt %d)",
             (long long)((next_try - now_us() + 999999) / 1000000), attempts);
       else row(16, "%s", "");
+
+      /* 1 Hz heartbeat into the log so we can see the 6-second cycle */
+      static u32 hb;
+      if ((hb++ % 4) == 0)
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu",
+                   ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
+                   (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
+                   (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
+                   (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
+                   (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
+                   (unsigned long)heap_free);
     }
     VIDEO_WaitVSync();
   }
 
   audio_shutdown();
-  return 0;   /* back to Homebrew Channel */
+  log_close();
+  return 0;
 }

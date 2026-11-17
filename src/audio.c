@@ -1,13 +1,16 @@
 #include "audio.h"
-#include <aesndlib.h>
+#include "log.h"
+#include <audio.h>
 #include <cache.h>
 #include <irq.h>
 #include <math.h>
 
-#define MAX_CHUNKS 1024
-#define LATENCY_NS 5000000LL          /* ~5ms DMA/backend latency estimate */
-#define FRAME_NS_NUM 125000           /* ns per frame = 125000/6 (exact at 48kHz) */
+#define MAX_CHUNKS   1024
+#define DMA_BYTES    384            /* 96 stereo s16 frames = 2 ms @ 48 kHz */
+#define DMA_FRAMES   (DMA_BYTES / 4)
+#define FRAME_NS_NUM 125000         /* ns per frame = 125000/6, exact at 48 kHz */
 #define FRAME_NS_DEN 6
+#define LATENCY_NOMINAL_NS 4000000LL
 
 typedef struct {
   u32 off, len, consumed, frames;
@@ -19,37 +22,57 @@ static u8 arena[AUDIO_BUF_CAPACITY] ATTRIBUTE_ALIGN(32);
 static chunk_t chunks[MAX_CHUNKS];
 static volatile u32 head, tail, wr_pos, arena_used, acct_used;
 static volatile int active;
-static volatile s64 base_ns;
+static volatile s64 base_ns, anchor_ns;
+static volatile int anchored;
 static volatile u64 samples;
 static volatile s32 gain_cur = 65536, gain_target = 65536;
 static volatile audio_stats_t st;
+static volatile s64 latency_ns = LATENCY_NOMINAL_NS;
+static volatile u32 dma_ctr;
+
+/* our own AI DMA double buffer - 32-byte aligned as the hardware requires */
+static u8 dma_buf[2][DMA_BYTES] ATTRIBUTE_ALIGN(32);
+static volatile u32 dma_idx;
 
 static inline s16 rd16(u32 o) {
   u8 a = arena[o];
   u8 b = arena[o + 1 < AUDIO_BUF_CAPACITY ? o + 1 : 0];
-  return (s16)((u16)a | ((u16)b << 8));   /* Sendspin PCM is little-endian */
+  return (s16)((u16)a | ((u16)b << 8));      /* Sendspin PCM is little-endian */
 }
 
-static void pop_head(void) {
+static void pop_head(int counted) {
   arena_used -= chunks[head].len;
   acct_used  -= chunks[head].len + 13;
   head = (head + 1) % MAX_CHUNKS;
-  st.played_chunks++;
+  if (counted) st.played_chunks++;
 }
 
-/* AESND IRQ callback: len is 384 bytes = 96 stereo s16 frames, big-endian out. */
-static void dsp_fill(void *buf, u32 len) {
-  u8 *out = buf;
-  u32 frames = len / 4;
+static void fill_block(u8 *out) {
   static s16 last_l, last_r;
   static u32 gap_run;
+  u32 irq = dma_ctr++;
 
-  if (!active) {
-    memset(out, 0, len);
-    DCFlushRange(out, len);
-    return;
+  if (!active) { memset(out, 0, DMA_BYTES); return; }
+
+  /* Snap the timeline to the first chunk we actually received. The server may
+     send it 0.5-3 s ahead; anchoring to "now" here would drop all of it. */
+  if (!anchored) {
+    if (head == tail) { memset(out, 0, DMA_BYTES); return; }
+    s64 target = chunks[head].start_us * 1000;
+    s64 now = now_ns();
+    if (target < now + latency_ns) target = now + latency_ns;   /* already late */
+    anchor_ns = target - latency_ns;
+    base_ns = anchor_ns;
+    samples = 0;
+    anchored = 1;
+    st.snap_events++;
+    st.first_target_us = target / 1000;
+    log_irq("audio: anchor target=%lld us now=%lld us lead=%lld ms q=%lu",
+            (long long)(target / 1000), (long long)(now / 1000),
+            (long long)((target - now) / 1000), (unsigned long)acct_used);
   }
-  for (u32 i = 0; i < frames; i++) {
+
+  for (u32 i = 0; i < DMA_FRAMES; i++) {
     s64 t = base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN);
     s16 l = 0, r = 0;
     int have = 0;
@@ -58,62 +81,90 @@ static void dsp_fill(void *buf, u32 len) {
       s64 start = c->start_us * 1000;
       s64 next  = start + (s64)c->consumed * FRAME_NS_NUM / FRAME_NS_DEN;
       s64 end   = start + (s64)c->frames   * FRAME_NS_NUM / FRAME_NS_DEN;
-      if (t >= end) {                       /* whole remainder is late -> drop */
-        st.late_chunks++;
-        st.late_frames += c->frames - c->consumed;
-        pop_head();
+      if (t >= end) {
+        u32 left = c->frames - c->consumed;
+        if (left > 0) {                       /* genuinely late: skip */
+          st.late_chunks++; st.late_frames += left;
+          if (st.late_chunks <= 5 || st.late_chunks % 200 == 0)
+            log_irq("audio: late chunk #%lu skipped %lu frames (%lld ms)",
+                    (unsigned long)st.late_chunks, (unsigned long)left,
+                    (long long)((t - end) / 1000000));
+        }
+        pop_head(left == 0);
         continue;
       }
-      if (t < next) break;                  /* early -> pad this frame */
-      if (t > next) {                       /* late prefix inside chunk -> skip */
+      if (t < next) break;                    /* early: pad */
+      if (t > next) {
         u32 skip = (u32)(((t - next) * FRAME_NS_DEN) / FRAME_NS_NUM);
         if (skip > c->frames - c->consumed) skip = c->frames - c->consumed;
-        c->consumed += skip;
-        st.late_frames += skip;
+        if (skip) {
+          c->consumed += skip;
+          st.late_frames += skip; st.resync_frames += skip;
+        }
       }
       u32 fo = (c->off + c->consumed * 2 * c->ch) % AUDIO_BUF_CAPACITY;
       l = rd16(fo);
       r = (c->ch == 2) ? rd16((fo + 2) % AUDIO_BUF_CAPACITY) : l;
       c->consumed++;
-      if (c->consumed == c->frames) pop_head();
+      if (c->consumed == c->frames) pop_head(1);
       have = 1;
       break;
     }
     if (!have) {
       gap_run++;
       if (head == tail) st.underrun_frames++; else st.gap_frames++;
-      if (gap_run <= 4) { l = last_l; r = last_r; }   /* tiny gap: repeat frame */
-      else { l = 0; r = 0; }
+      if (gap_run == 480)                     /* ~10 ms of starvation */
+        log_irq("audio: starvation 10ms (underrun=%lu gap=%lu)",
+                (unsigned long)st.underrun_frames, (unsigned long)st.gap_frames);
+      if (gap_run <= 4) { l = last_l; r = last_r; } else { l = 0; r = 0; }
     } else gap_run = 0;
 
-    /* ~2ms ramp to target gain, (v/100)^1.5 taper like the Android app */
     if (gain_cur < gain_target) { gain_cur += 683; if (gain_cur > gain_target) gain_cur = gain_target; }
     else if (gain_cur > gain_target) { gain_cur -= 683; if (gain_cur < gain_target) gain_cur = gain_target; }
     l = (s16)(((s32)l * gain_cur) >> 16);
     r = (s16)(((s32)r * gain_cur) >> 16);
     last_l = l; last_r = r;
-    out[0] = (u8)(l >> 8); out[1] = (u8)l;   /* DSP/AI wants big-endian */
-    out[2] = (u8)(r >> 8); out[3] = (u8)r;
-    out += 4;
+    u32 o = i * 4;
+    out[o]   = (u8)((u16)l >> 8); out[o+1] = (u8)l;   /* AI wants big-endian */
+    out[o+2] = (u8)((u16)r >> 8); out[o+3] = (u8)r;
     samples++;
   }
-  DCFlushRange(buf, len);
+  st.timeline_us = (base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN)) / 1000;
+  st.head_start_us = (head != tail) ? chunks[head].start_us : 0;
+  (void)irq;
+}
+
+/* AI DMA interrupt: the block just finished, queue the other one. */
+static void ai_dma_cb(void) {
+  dma_idx ^= 1;
+  u8 *b = dma_buf[dma_idx];
+  fill_block(b);
+  DCFlushRange(b, DMA_BYTES);
+  AUDIO_InitDMA((u32)b, DMA_BYTES);
 }
 
 void audio_init(void) {
-  AESND_Init();
-  AESND_RegisterAudioCallback(dsp_fill);   /* no voices allocated: we own the mix buffer */
-  AESND_Pause(false);
+  AUDIO_Init(NULL);
+  AUDIO_SetDSPSampleRate(AI_SAMPLERATE_48KHZ);
+  AUDIO_RegisterDMACallback(ai_dma_cb);
+  memset(dma_buf, 0, sizeof dma_buf);
+  DCFlushRange(dma_buf, sizeof dma_buf);
+  dma_idx = 0;
+  AUDIO_InitDMA((u32)dma_buf[0], DMA_BYTES);
+  AUDIO_StartDMA();
+  log_printf("audio: raw AI DMA started (48 kHz, %d-byte blocks)", DMA_BYTES);
 }
 
 void audio_shutdown(void) {
-  AESND_Pause(true);
+  AUDIO_StopDMA();
+  AUDIO_RegisterDMACallback(NULL);
 }
 
 static void reset_queue_locked(void) {
   head = tail = wr_pos = arena_used = acct_used = 0;
-  samples = 0;
-  base_ns = (s64)now_us() * 1000 + LATENCY_NS;
+  samples = 0; anchored = 0;
+  base_ns = now_ns();
+  anchor_ns = base_ns;
 }
 
 void audio_begin(int channels) {
@@ -121,7 +172,7 @@ void audio_begin(int channels) {
   reset_queue_locked();
   active = 1;
   IRQ_Restore(lvl);
-  (void)channels;
+  log_printf("audio: begin (%s), queue cleared", channels == 1 ? "mono" : "stereo");
 }
 
 void audio_end(void) {
@@ -136,7 +187,6 @@ void audio_clear(s64 from_ts, int has_from) {
   if (!has_from) {
     reset_queue_locked();
   } else {
-    /* drop only buffered chunks at/after from_timestamp (they sit at the tail) */
     while (tail != head) {
       u32 last = (tail + MAX_CHUNKS - 1) % MAX_CHUNKS;
       if (chunks[last].server_ts < from_ts) break;
@@ -147,6 +197,7 @@ void audio_clear(s64 from_ts, int has_from) {
     }
   }
   IRQ_Restore(lvl);
+  log_printf("audio: clear (%s)", has_from ? "from_timestamp" : "full");
 }
 
 int audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm, u32 len, int ch) {
@@ -168,8 +219,7 @@ int audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm, u32 len, int
   c->frames = len / (2 * ch);
   c->start_us = local_start_us; c->server_ts = server_ts; c->ch = (u8)ch;
   wr_pos = (wr_pos + len) % AUDIO_BUF_CAPACITY;
-  arena_used += len;
-  acct_used += len + 13;
+  arena_used += len; acct_used += len + 13;
   tail = (tail + 1) % MAX_CHUNKS;
   IRQ_Restore(lvl);
   return 0;
@@ -181,6 +231,8 @@ void audio_set_gain(int volume, int muted) {
   gain_target = (s32)(65536.0 * pow(volume / 100.0, 1.5));
 }
 
+u32 audio_dma_count(void) { return dma_ctr; }
+
 void audio_get_stats(audio_stats_t *s) {
   u32 lvl = IRQ_Disable();
   s->played_chunks   = st.played_chunks;
@@ -189,6 +241,13 @@ void audio_get_stats(audio_stats_t *s) {
   s->gap_frames      = st.gap_frames;
   s->underrun_frames = st.underrun_frames;
   s->cap_drops       = st.cap_drops;
+  s->dma_calls       = dma_ctr;
+  s->snap_events     = st.snap_events;
+  s->resync_frames   = st.resync_frames;
+  s->first_target_us = st.first_target_us;
+  s->timeline_us     = st.timeline_us;
+  s->head_start_us   = st.head_start_us;
+  s->latency_us      = (s32)(latency_ns / 1000);
   s->queued_bytes    = acct_used;
   s->queued_chunks   = (tail + MAX_CHUNKS - head) % MAX_CHUNKS;
   IRQ_Restore(lvl);
