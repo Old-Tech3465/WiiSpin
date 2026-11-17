@@ -14,7 +14,9 @@ CFLAGS   = -g -O2 -Wall $(MACHDEP) $(INCLUDE)
 CXXFLAGS = $(CFLAGS)
 LDFLAGS  = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
-LIBS    := -lfat -lwiiuse -lbte -logc -lm
+# -laesnd = AESND audio mixer (separate archive, NOT part of libogc).
+# It must come before -logc because libaesnd calls AUDIO_*/DSP_*/cache helpers.
+LIBS    := -lfat -lwiiuse -lbte -laesnd -logc -lm
 LIBDIRS := $(PORTLIBS)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -28,7 +30,6 @@ CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 # Link with the CROSS compiler driver, not the host ld.
 # wii_rules' %.elf rule calls $(LD); make's built-in LD is the host x86_64 ld,
 # which rejects -mhard-float ("unrecognised emulation mode: hard-float").
-# This mirrors the devkitPro project template (export LD := $(CC)).
 export LD := $(CC)
 
 export OFILES := $(CFILES:.c=.o)
