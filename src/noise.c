@@ -74,8 +74,10 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   /* -> e, es, ss */
   mix_hash(&s, re, 32);
   mix_key(&s, re, 32);
-  if (dh(client_priv, re, shared) < 0) return -1;         mix_key(&s, shared, 32);
-  if (dh(client_priv, server_pub, shared) < 0) return -1; mix_key(&s, shared, 32);
+  if (dh(client_priv, re, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  if (dh(client_priv, server_pub, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
   if (dec_hash(&s, frame + 32, flen - 32, payload, &plen) < 0) return -1;
   payload[plen] = 0;
 
@@ -106,8 +108,10 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
   rand_bytes(e_priv, 32); crypto_x25519_public_key(e_pub, e_priv);
   mix_hash(&s, e_pub, 32);
   mix_key(&s, e_pub, 32);
-  if (dh(e_priv, re, shared) < 0) return -1;         mix_key(&s, shared, 32);
-  if (dh(e_priv, server_pub, shared) < 0) return -1; mix_key(&s, shared, 32);
+  if (dh(e_priv, re, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  if (dh(e_priv, server_pub, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
   mix_key_and_hash(&s, psk, 32);
 
   u8 resp[64 + 18]; size_t rlen;
