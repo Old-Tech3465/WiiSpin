@@ -22,22 +22,28 @@ static lwp_t net_tid;
 static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16];
 
-typedef struct { char url[256]; char name[64]; int allow_unpaired; int auto_reconnect; } config_t;
-static config_t cfg = { "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1 };
+typedef struct {
+  char url[256]; char name[64];
+  int allow_unpaired, auto_reconnect;
+  int latency_us;
+} config_t;
+static config_t cfg = { "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
+                        AUDIO_LATENCY_DEFAULT_US };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
+
+static void save_config(void) {
+  FILE *f = fopen(CFG_PATH, "w");
+  if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
+  fprintf(f, "# Sendspin Wii player configuration\n"
+             "# latency_us = Wii DAC/DMA compensation (0 = let MA's delay be the total)\n"
+             "server_url=%s\nplayer_name=%s\nallow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n",
+             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect, cfg.latency_us);
+  fclose(f);
+}
 
 static void load_config(void) {
   FILE *f = fopen(CFG_PATH, "r");
-  if (!f) {
-    f = fopen(CFG_PATH, "w");
-    if (f) {
-      fprintf(f, "# Sendspin Wii player configuration\n"
-                 "server_url=%s\nplayer_name=%s\nallow_unpaired=%d\nauto_reconnect=%d\n",
-                 cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect);
-      fclose(f);
-    }
-    return;
-  }
+  if (!f) { save_config(); return; }
   char line[512];
   while (fgets(line, sizeof line, f)) {
     char *eq = strchr(line, '=');
@@ -49,8 +55,11 @@ static void load_config(void) {
     else if (!strcmp(k, "player_name")) snprintf(cfg.name, sizeof cfg.name, "%s", v);
     else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
+    else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
   }
   fclose(f);
+  if (cfg.latency_us < 0) cfg.latency_us = 0;
+  if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
 }
 
 static void row(int r, const char *fmt, ...) {
@@ -61,7 +70,6 @@ static void row(int r, const char *fmt, ...) {
   printf("\x1b[%d;0H%-79.79s", r, buf);
 }
 
-/* Stack grows down from the top, so untouched filler at the base = free bytes. */
 static u32 stack_free_bytes(void) {
   u32 i = 0;
   while (i < NET_STACK_SZ && net_stack[i] == STACK_FILL) i++;
@@ -75,6 +83,7 @@ static void start_session(void) {
   ss.id = &id;
   ss.volume = id.volume; ss.muted = id.muted; ss.output_delay_ms = id.output_delay_ms;
   ss.stop_req = 0; ss.thread_done = 0;
+  ss.cmd_volume = ss.cmd_mute = ss.cmd_delay = -1;
   snprintf(ss.status, sizeof ss.status, "Connecting...");
   audio_set_gain(ss.volume, ss.muted);
   memset(net_stack, STACK_FILL, NET_STACK_SZ);
@@ -103,7 +112,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "Sendspin Wii Player 1.2  (stack fix / IRQ-safe log)");
+  row(1, "Sendspin Wii Player 1.3  (live delay control)");
   row(2, "Initializing...");
 
   if (!fatInitDefault()) {
@@ -113,9 +122,9 @@ int main(void) {
   }
   load_config();
   log_open();
-  log_printf("build 1.2: static tx buffer, 128K net stack, IRQ-safe logging, ns clock fix");
-  log_printf("config: url=%s name=%s unpaired=%d autoreconnect=%d",
-             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect);
+  log_printf("build 1.3: configurable DAC latency + live output-delay retiming");
+  log_printf("config: url=%s name=%s unpaired=%d autoreconnect=%d latency_us=%d",
+             cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect, cfg.latency_us);
 
   rand_init();
   if (identity_load(&id) < 0) {
@@ -128,13 +137,15 @@ int main(void) {
   log_printf("identity: client_id=%s pairings=%d vol=%d muted=%d delay=%d",
              id.client_id, id.npairings, id.volume, id.muted, id.output_delay_ms);
   audio_init();
+  audio_set_latency_us(cfg.latency_us);
 
   char token[112];
   identity_token(&id, token);
   row(11, "Pairing token (enter in Music Assistant to pair):");
   row(12, "%.79s", token);
   row(13, "%s", token + 79);
-  row(15, "+/- vol  1 mute  2 log stats  A reconnect  HOME exit");
+  row(15, "+/- vol   1 mute   2 log stats   A reconnect   HOME exit");
+  row(18, "D-pad L/R: MA delay -/+10ms    U/D: Wii latency -/+250us");
 
   row(2, "Initializing network (DHCP)...");
   char mask[16], gw[16];
@@ -162,6 +173,7 @@ int main(void) {
     WPAD_ScanPads();
     u32 b = WPAD_ButtonsDown(0);
     if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+
     if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
       int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
       if (v < 0) v = 0;
@@ -176,6 +188,35 @@ int main(void) {
       if (!ss.thread_done) ss.cmd_mute = m;
       else { id.muted = m; identity_save(&id); }
     }
+
+    /* D-pad LEFT/RIGHT: the same delay MA controls. Reported back via client/state
+       so MA's slider follows the Wii. */
+    if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+      int d = ss.output_delay_ms + ((b & WPAD_BUTTON_RIGHT) ? 10 : -10);
+      if (d < 0) d = 0;
+      if (d > 5000) d = 5000;
+      if (d != ss.output_delay_ms) {
+        int old = ss.output_delay_ms;
+        ss.output_delay_ms = d;
+        audio_shift_targets((s64)(old - d) * 1000);
+        log_printf("Wiimote output delay %d -> %d ms", old, d);
+        if (!ss.thread_done) ss.cmd_delay = d;
+        else { id.output_delay_ms = d; identity_save(&id); }
+      }
+    }
+    /* D-pad UP/DOWN: the Wii's own DAC/DMA compensation, saved to config.txt. */
+    if (b & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
+      int us = cfg.latency_us + ((b & WPAD_BUTTON_UP) ? 250 : -250);
+      if (us < 0) us = 0;
+      if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+      if (us != cfg.latency_us) {
+        cfg.latency_us = us;
+        audio_set_latency_us(us);
+        save_config();
+        row(17, "Wii latency saved to config.txt");
+      }
+    }
+
     if (b & WPAD_BUTTON_2) {
       audio_stats_t a2; audio_get_stats(&a2);
       log_printf("USER STATS: dma=%lu anchor=%lu timeline=%lld head=%lld q=%lu/%u",
@@ -186,7 +227,8 @@ int main(void) {
                  (unsigned long)a2.played_chunks, (unsigned long)a2.late_chunks,
                  (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
                  (unsigned long)a2.underrun_frames, (unsigned long)a2.cap_drops);
-      log_printf("USER STATS: stackfree=%lu heap=%lu",
+      log_printf("USER STATS: ma_delay=%d ms hw_latency=%d us stackfree=%lu heap=%lu",
+                 ss.output_delay_ms, audio_get_latency_us(),
                  (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
@@ -247,10 +289,13 @@ int main(void) {
           (unsigned long)as.queued_bytes, (unsigned long)as.queued_chunks,
           (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
           (unsigned long)as.underrun_frames);
-      row(9, "Vol %d%% %s  DMA %lu  stk %luK  heap %luK",
-          ss.volume, ss.muted ? "[MUTE]" : "", (unsigned long)as.dma_calls,
-          (unsigned long)(stack_low / 1024), (unsigned long)(heap_free / 1024));
-      row(10, "ID %.43s", id.client_id);
+      row(9, "Vol %d%%%s   MA delay %d ms   Wii latency %d.%03d ms",
+          ss.volume, ss.muted ? " [MUTE]" : "", ss.output_delay_ms,
+          as.latency_us / 1000, as.latency_us % 1000);
+      row(10, "DMA %lu   stk %luK   heap %luK",
+          (unsigned long)as.dma_calls, (unsigned long)(stack_low / 1024),
+          (unsigned long)(heap_free / 1024));
+      row(14, "ID %.43s", id.client_id);
       if (ss.thread_done && !user_exit && (cfg.auto_reconnect || manual))
         row(16, "Reconnecting in %lld s (attempt %d)",
             (long long)((next_try - now_us() + 999999) / 1000000), attempts);
@@ -258,13 +303,14 @@ int main(void) {
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d lat=%d",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
                    (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
-                   (unsigned long)heap_free, (unsigned long)sfree);
+                   (unsigned long)heap_free, (unsigned long)sfree,
+                   ss.output_delay_ms, as.latency_us);
       if (sfree < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)sfree);
     }

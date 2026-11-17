@@ -303,22 +303,33 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
 }
 
 static void handle_command(sendspin_t *ss, const cJSON *p) {
+/* Single path for every delay change (MA command or Wiimote). Re-times the
+   audio already buffered so the change is audible immediately. */
+static void apply_output_delay(sendspin_t *ss, int d, const char *src) {
+  if (d < 0) d = 0;
+  if (d > 5000) d = 5000;
+  if (d == ss->output_delay_ms) return;
+  int old = ss->output_delay_ms;
+  ss->output_delay_ms = d;
+  ss->id->output_delay_ms = d;
+  identity_save(ss->id);
+  /* target = clock(ts) - delay, so a bigger delay moves targets earlier */
+  audio_shift_targets((s64)(old - d) * 1000);
+  set_status(ss, "%s set output delay %d ms (was %d)", src, d, old);
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void handle_command(sendspin_t *ss, const cJSON *p) {
   const cJSON *pc = cJSON_GetObjectItem(p, "player");
   if (!pc) return;
   const char *cmd = jstr(pc, "command", "");
   log_printf("server/command: %s", cmd);
-  if (!strcmp(cmd, "volume")) apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
-  else if (!strcmp(cmd, "mute")) apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
-  else if (!strcmp(cmd, "set_output_delay")) {
-    int d = (int)jnum(pc, "output_delay_ms", 0);
-    if (d < 0) d = 0;
-    if (d > 5000) d = 5000;
-    if (d != ss->output_delay_ms) {
-      ss->output_delay_ms = d; ss->id->output_delay_ms = d;
-      identity_save(ss->id);
-      if (ss->player_active) send_state(ss, ss->clock_synced);
-    }
-  }
+  if (!strcmp(cmd, "volume"))
+    apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
+  else if (!strcmp(cmd, "mute"))
+    apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
+  else if (!strcmp(cmd, "set_output_delay"))
+    apply_output_delay(ss, (int)jnum(pc, "output_delay_ms", ss->output_delay_ms), "Music Assistant");
 }
 
 static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
@@ -525,7 +536,7 @@ void *sendspin_thread(void *arg) {
   ss->client_init_raw = ss->server_init_raw = NULL;
   ss->clock_synced = 0; ss->player_active = 0;
   ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
-  ss->cmd_volume = ss->cmd_mute = -1;
+  ss->cmd_volume = ss->cmd_mute = ss->cmd_delay = -1;
   snprintf(ss->server_name, sizeof ss->server_name, "unknown");
   snprintf(ss->category, sizeof ss->category, "none");
   snprintf(ss->roles, sizeof ss->roles, "[]");
@@ -562,6 +573,8 @@ void *sendspin_thread(void *arg) {
       if (ss->transport_up) apply_volume(ss, v, "Wiimote"); }
     if (ss->cmd_mute >= 0) { int m = ss->cmd_mute; ss->cmd_mute = -1;
       if (ss->transport_up) apply_mute(ss, m, "Wiimote"); }
+    if (ss->cmd_delay >= 0) { int d = ss->cmd_delay; ss->cmd_delay = -1;
+      if (ss->transport_up) apply_output_delay(ss, d, "Wiimote"); }
     if (ss->player_active && ss->clock_synced && ss->outstanding_tx < 0 &&
         now_us() >= ss->next_burst_us) start_burst(ss);
     if (ss->pairing_pending && now_us() > ss->pairing_deadline) {

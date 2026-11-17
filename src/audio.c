@@ -10,7 +10,7 @@
 #define DMA_FRAMES   (DMA_BYTES / 4)
 #define FRAME_NS_NUM 125000         /* ns per frame = 125000/6, exact at 48 kHz */
 #define FRAME_NS_DEN 6
-#define LATENCY_NOMINAL_NS 4000000LL
+#define RESYNC_SNAP_US 250000       /* bigger delay jumps re-anchor instead of grinding */
 
 typedef struct {
   u32 off, len, consumed, frames;
@@ -27,7 +27,7 @@ static volatile int anchored;
 static volatile u64 samples;
 static volatile s32 gain_cur = 65536, gain_target = 65536;
 static volatile audio_stats_t st;
-static volatile s64 latency_ns = LATENCY_NOMINAL_NS;
+static volatile s64 latency_ns = (s64)AUDIO_LATENCY_DEFAULT_US * 1000;
 static volatile u32 dma_ctr;
 
 static u8 dma_buf[2][DMA_BYTES] ATTRIBUTE_ALIGN(32);
@@ -53,8 +53,8 @@ static void fill_block(u8 *out) {
 
   if (!active) { memset(out, 0, DMA_BYTES); return; }
 
-  /* Anchor the timeline to the first chunk we actually received (MA sends it
-     0.5-3 s ahead). Integer math + log_event only: this runs in an IRQ. */
+  /* Anchor to the first chunk we actually received (MA sends it 0.5-3 s ahead).
+     Integer math + log_event only: this runs in an IRQ. */
   if (!anchored) {
     if (head == tail) { memset(out, 0, DMA_BYTES); return; }
     s64 target = chunks[head].start_us * 1000;
@@ -149,6 +149,39 @@ void audio_init(void) {
 void audio_shutdown(void) {
   AUDIO_StopDMA();
   AUDIO_RegisterDMACallback(NULL);
+}
+
+void audio_set_latency_us(int us) {
+  if (us < 0) us = 0;
+  if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+  u32 lvl = IRQ_Disable();
+  latency_ns = (s64)us * 1000;
+  anchored = 0;                 /* re-anchor with the new pipeline compensation */
+  IRQ_Restore(lvl);
+  log_printf("audio: hardware latency set to %d us (re-anchor)", us);
+}
+
+int audio_get_latency_us(void) {
+  u32 lvl = IRQ_Disable();
+  int us = (int)(latency_ns / 1000);
+  IRQ_Restore(lvl);
+  return us;
+}
+
+void audio_shift_targets(s64 delta_us) {
+  if (delta_us == 0) return;
+  u32 lvl = IRQ_Disable();
+  u32 n = 0;
+  for (u32 i = head; i != tail; i = (i + 1) % MAX_CHUNKS) {
+    chunks[i].start_us += delta_us;
+    n++;
+  }
+  /* big jump: snap to the new timeline instead of dropping/padding through it */
+  if (delta_us > RESYNC_SNAP_US || delta_us < -RESYNC_SNAP_US) anchored = 0;
+  IRQ_Restore(lvl);
+  log_printf("audio: shifted %lu queued chunks by %lld us%s",
+             (unsigned long)n, (long long)delta_us,
+             (delta_us > RESYNC_SNAP_US || delta_us < -RESYNC_SNAP_US) ? " (snap)" : "");
 }
 
 static void reset_queue_locked(void) {

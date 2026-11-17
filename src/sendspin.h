@@ -19,8 +19,8 @@ typedef struct {
   volatile int clock_synced, player_active;
   volatile s64 clock_offset_us, clock_error_us, clock_drift_ppm;
   volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
-  volatile u32 status_seq;                 /* bumped on every status change */
-  volatile int cmd_volume, cmd_mute;
+  volatile u32 status_seq;
+  volatile int cmd_volume, cmd_mute, cmd_delay;   /* -1 = none; set by Wiimote UI */
   char status[160], server_name[64], category[8], roles[128];
   /* net-thread internals */
   ws_client ws;
