@@ -16,7 +16,7 @@ LDFLAGS  = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 
 # -laesnd = AESND audio mixer (separate archive, NOT part of libogc).
 # It must come before -logc because libaesnd calls AUDIO_*/DSP_*/cache helpers.
-LIBS    := -lfat -lwiiuse -lbte -laesnd -logc -lm
+LIBS    := -lfat -lwiiuse -lbte -logc -lm
 LIBDIRS := $(PORTLIBS)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))

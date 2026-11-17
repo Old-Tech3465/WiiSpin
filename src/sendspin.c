@@ -34,16 +34,27 @@ static s64 rd_be64(const u8 *p) { s64 v = 0; for (int i = 0; i < 8; i++) v = (v 
 static u32 rd_be32(const u8 *p) { u32 v = 0; for (int i = 0; i < 4; i++) v = (v << 8) | p[i]; return v; }
 
 static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
+/* Ciphertext buffer: static, NOT stack. The net thread stack is 128 KB and a
+   64 KB stack frame here overflowed it, writing ciphertext over neighbouring
+   .bss variables (that was the DSI crash with DAR=0x4A5982xx). */
+static u8 tx_ct[65536];
+
+static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
   cJSON *env = cJSON_CreateObject();
   cJSON_AddStringToObject(env, "type", type);
   cJSON_AddItemToObject(env, "payload", payload);
   char *txt = cJSON_PrintUnformatted(env);
   cJSON_Delete(env);
   if (!txt) { log_printf("send_json: out of memory building %s", type); return -1; }
-  u8 ct[65536];
-  size_t n = noise_seal(&ss->sess.send, 0, (u8*)txt, strlen(txt), ct);
+  size_t len = strlen(txt);
+  if (len + 17 > sizeof tx_ct) {
+    log_printf("send_json: %s too large (%u B), dropped", type, (unsigned)len);
+    free(txt);
+    return -1;
+  }
+  size_t n = noise_seal(&ss->sess.send, 0, (u8*)txt, len, tx_ct);
   free(txt);
-  int rc = ws_send_binary(&ss->ws, ct, (u32)n);
+  int rc = ws_send_binary(&ss->ws, tx_ct, (u32)n);
   if (rc < 0) log_printf("send_json: ws send failed for %s", type);
   return rc;
 }

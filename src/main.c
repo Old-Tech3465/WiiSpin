@@ -11,12 +11,15 @@
 #include <unistd.h>
 #include <stdarg.h>
 
+#define NET_STACK_SZ (128 * 1024)
+#define STACK_FILL   0x5A
+
 static void *xfb;
 static GXRModeObj *rmode;
 static sendspin_t ss;
 static identity_t id;
 static lwp_t net_tid;
-static u8 net_stack[65536] ATTRIBUTE_ALIGN(32);
+static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16];
 
 typedef struct { char url[256]; char name[64]; int allow_unpaired; int auto_reconnect; } config_t;
@@ -58,6 +61,13 @@ static void row(int r, const char *fmt, ...) {
   printf("\x1b[%d;0H%-79.79s", r, buf);
 }
 
+/* Stack grows down from the top, so untouched filler at the base = free bytes. */
+static u32 stack_free_bytes(void) {
+  u32 i = 0;
+  while (i < NET_STACK_SZ && net_stack[i] == STACK_FILL) i++;
+  return i;
+}
+
 static void start_session(void) {
   snprintf(ss.url, sizeof ss.url, "%s", cfg.url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
@@ -67,7 +77,9 @@ static void start_session(void) {
   ss.stop_req = 0; ss.thread_done = 0;
   snprintf(ss.status, sizeof ss.status, "Connecting...");
   audio_set_gain(ss.volume, ss.muted);
-  LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, sizeof net_stack, 65);
+  memset(net_stack, STACK_FILL, NET_STACK_SZ);
+  log_printf("net thread start, stack %d KB", NET_STACK_SZ / 1024);
+  LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, NET_STACK_SZ, 65);
 }
 
 static s64 backoff_us(int attempts) {
@@ -91,7 +103,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "Sendspin Wii Player 1.1  (raw AI DMA / PCM 48kHz)");
+  row(1, "Sendspin Wii Player 1.2  (stack fix / IRQ-safe log)");
   row(2, "Initializing...");
 
   if (!fatInitDefault()) {
@@ -101,7 +113,7 @@ int main(void) {
   }
   load_config();
   log_open();
-  log_printf("build 1.1: raw AI DMA backend, chunk-anchored scheduling");
+  log_printf("build 1.2: static tx buffer, 128K net stack, IRQ-safe logging, ns clock fix");
   log_printf("config: url=%s name=%s unpaired=%d autoreconnect=%d",
              cfg.url, cfg.name, cfg.allow_unpaired, cfg.auto_reconnect);
 
@@ -143,7 +155,7 @@ int main(void) {
   start_session();
   int attempts = 0, manual = 0, was_ready = 0, user_exit = 0;
   s64 next_try = 0;
-  u32 frame = 0, last_seq = 0, last_dma = 0;
+  u32 frame = 0, last_dma = 0, stack_low = NET_STACK_SZ;
   u32 heap_low = 0xFFFFFFFFu;
 
   for (;;) {
@@ -174,6 +186,9 @@ int main(void) {
                  (unsigned long)a2.played_chunks, (unsigned long)a2.late_chunks,
                  (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
                  (unsigned long)a2.underrun_frames, (unsigned long)a2.cap_drops);
+      log_printf("USER STATS: stackfree=%lu heap=%lu",
+                 (unsigned long)stack_free_bytes(),
+                 (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
       row(17, "Stats written to log.txt");
     }
@@ -209,8 +224,9 @@ int main(void) {
       audio_stats_t as; audio_get_stats(&as);
       u32 heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
       if (heap_free < heap_low) heap_low = heap_free;
+      u32 sfree = ss.thread_done ? stack_low : stack_free_bytes();
+      if (sfree < stack_low) stack_low = sfree;
 
-      if (ss.status_seq != last_seq) last_seq = ss.status_seq;   /* already logged */
       if (as.dma_calls == last_dma && ss.state == SS_READY)
         log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
       last_dma = as.dma_calls;
@@ -231,25 +247,26 @@ int main(void) {
           (unsigned long)as.queued_bytes, (unsigned long)as.queued_chunks,
           (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
           (unsigned long)as.underrun_frames);
-      row(9, "Vol %d%% %s   DMA %lu   heap %lu K (low %lu K)",
+      row(9, "Vol %d%% %s  DMA %lu  stk %luK  heap %luK",
           ss.volume, ss.muted ? "[MUTE]" : "", (unsigned long)as.dma_calls,
-          (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024));
+          (unsigned long)(stack_low / 1024), (unsigned long)(heap_free / 1024));
       row(10, "ID %.43s", id.client_id);
       if (ss.thread_done && !user_exit && (cfg.auto_reconnect || manual))
         row(16, "Reconnecting in %lld s (attempt %d)",
             (long long)((next_try - now_us() + 999999) / 1000000), attempts);
       else row(16, "%s", "");
 
-      /* 1 Hz heartbeat into the log so we can see the 6-second cycle */
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
                    (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
-                   (unsigned long)heap_free);
+                   (unsigned long)heap_free, (unsigned long)sfree);
+      if (sfree < 8192 && !ss.thread_done)
+        log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)sfree);
     }
     VIDEO_WaitVSync();
   }
