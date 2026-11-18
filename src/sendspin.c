@@ -420,18 +420,25 @@ static void handle_viz(sendspin_t *ss, int type, const u8 *p, u32 len) {
   viz_push(type, local, p + 8, len - 8);
 }
 
-/* Artwork: [type][flags][ts:8][size:4] announce, [type][flags] cancel,
-   [type][flags][data] part. Shift by output_delay so art matches what we hear. */
+/* Artwork payload AFTER the type byte (noise_open already stripped it):
+     announce: [flags][ts:8][size:4]  = 13 bytes
+     cancel:   [flags]                =  1 byte
+     part:     [flags][data]          >= 1 byte
+   Shift by output_delay so the art matches what this Wii is emitting. */
 static void handle_artwork(sendspin_t *ss, int type, const u8 *p, u32 len) {
-  if (len < 2) { fatal(ss, "Artwork message shorter than 2 bytes"); return; }
-  if (len > 65519) { fatal(ss, "Artwork message exceeds 65519 bytes"); return; }
+  if (len < 1) { fatal(ss, "Artwork message has no flags byte"); return; }
+  if (len > 65518) {
+    fatal(ss, "Artwork message too large (%lu B)", (unsigned long)len);
+    return;
+  }
   s64 local = 0;
-  if ((p[1] & 2) && len >= 10 && ss->clock_synced) {
-    s64 ts = rd_be64(p + 2);
+  if ((p[0] & 2) && len >= 9 && ss->clock_synced) {
+    s64 ts = rd_be64(p + 1);
     local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
   }
-  if (art_message(type, local, p + 1, len - 1) < 0)
-    fatal(ss, "Malformed artwork message (type %d, %lu B)", type, (unsigned long)len);
+  if (art_message(type, local, p, len) < 0)
+    fatal(ss, "Malformed artwork (type %d, flags %02x, %lu B)",
+          type, (unsigned)p[0], (unsigned long)len);
 }
 
 static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
