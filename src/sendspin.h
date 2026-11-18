@@ -26,7 +26,7 @@ typedef struct {
   /* shared with UI */
   volatile int state, thread_done, stop_req;
   volatile int volume, muted, output_delay_ms;
-  volatile int clock_synced, player_active, meta_active, viz_role, art_role;
+  volatile int clock_synced, player_active, meta_active, viz_role;
   volatile int clock_needed;
   volatile s64 clock_offset_us, clock_error_us, clock_drift_ppm;
   volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
