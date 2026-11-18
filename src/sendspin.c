@@ -1,6 +1,7 @@
 #include "sendspin.h"
 #include "audio.h"
 #include "viz.h"
+#include "art.h"
 #include "crypto.h"
 #include "b64.h"
 #include "log.h"
@@ -71,7 +72,6 @@ static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
   return rc;
 }
 
-/* visualizer request: 26 mel bins + level + beat/peak events + dominant freq */
 static cJSON *viz_state_obj(void) {
   cJSON *v = cJSON_CreateObject();
   cJSON *types = cJSON_AddArrayToObject(v, "types");
@@ -87,6 +87,19 @@ static cJSON *viz_state_obj(void) {
   cJSON_AddNumberToObject(sp, "f_min", 40);
   cJSON_AddNumberToObject(sp, "f_max", 16000);
   return v;
+}
+
+/* One album-art channel at the exact size we render. */
+static cJSON *art_state_obj(void) {
+  cJSON *a = cJSON_CreateObject();
+  cJSON *chans = cJSON_AddArrayToObject(a, "channels");
+  cJSON *c0 = cJSON_CreateObject();
+  cJSON_AddStringToObject(c0, "source", "album");
+  cJSON_AddStringToObject(c0, "format", "jpeg");
+  cJSON_AddNumberToObject(c0, "width", ART_REQ_PX);
+  cJSON_AddNumberToObject(c0, "height", ART_REQ_PX);
+  cJSON_AddItemToArray(chans, c0);
+  return a;
 }
 
 static void send_state(sendspin_t *ss, int available) {
@@ -106,6 +119,7 @@ static void send_state(sendspin_t *ss, int available) {
     cJSON_AddItemToObject(stt, "player", p);
   }
   if (ss->viz_role) cJSON_AddItemToObject(stt, "visualizer", viz_state_obj());
+  if (ss->art_role) cJSON_AddItemToObject(stt, "artwork", art_state_obj());
   send_json(ss, "client/state", stt);
 }
 
@@ -259,6 +273,7 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   int player = strstr(ss->roles, "player@v1") != NULL;
   int meta   = strstr(ss->roles, "metadata@v1") != NULL;
   int viz    = strstr(ss->roles, "visualizer@v1") != NULL;
+  int art    = strstr(ss->roles, "artwork@v1") != NULL;
 
   const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
   if (pairing) {
@@ -288,9 +303,11 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   ss->player_active = player;
   ss->meta_active = meta;
   ss->viz_role = viz;
-  ss->clock_needed = player || meta || viz;
+  ss->art_role = art;
+  ss->clock_needed = player || meta || viz || art;
   if (!player) { audio_end(); ss->stream_active = 0; }
   if (!viz) viz_stream_end();
+  if (!art) art_stream_end();
   if (!meta) {
     memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
     memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
@@ -301,7 +318,7 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
       start_burst(ss);
       set_status(ss, "Roles active; synchronizing clock");
     } else {
-      send_state(ss, 1);      /* tell the server our visualizer config */
+      send_state(ss, 1);
     }
   } else {
     ss->clock_synced = 0;
@@ -318,9 +335,11 @@ static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
     int td = cJSON_IsTrue(cJSON_GetObjectItem(v, "tracks_downbeats"));
     viz_stream_start(nb, rm, sp != NULL, td);
   }
+  const cJSON *aw = cJSON_GetObjectItem(p, "artwork");
+  if (aw && ss->art_role) art_stream_start();
 
   const cJSON *f = cJSON_GetObjectItem(p, "player");
-  if (!f) return;                      /* visualizer-only start */
+  if (!f) return;
   if (strcmp(jstr(f, "codec", ""), "pcm") || jnum(f, "bit_depth", -1) != 16 ||
       jnum(f, "sample_rate", 0) != 48000) {
     fatal(ss, "Server picked an unsupported format (need PCM 48kHz/16)"); return;
@@ -393,14 +412,26 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
                (long long)(lead / 1000), (unsigned long)(ahead / 1000));
 }
 
-/* types 16..20: [timestamp:8][data]. Shift by output_delay so the bars line up
-   with what this Wii is actually emitting, same as the audio path. */
 static void handle_viz(sendspin_t *ss, int type, const u8 *p, u32 len) {
   if (len < 8) { fatal(ss, "Visualizer frame shorter than timestamp"); return; }
   if (!ss->clock_synced) return;
   s64 ts = rd_be64(p);
   s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
   viz_push(type, local, p + 8, len - 8);
+}
+
+/* Artwork: [type][flags][ts:8][size:4] announce, [type][flags] cancel,
+   [type][flags][data] part. Shift by output_delay so art matches what we hear. */
+static void handle_artwork(sendspin_t *ss, int type, const u8 *p, u32 len) {
+  if (len < 2) { fatal(ss, "Artwork message shorter than 2 bytes"); return; }
+  if (len > 65519) { fatal(ss, "Artwork message exceeds 65519 bytes"); return; }
+  s64 local = 0;
+  if ((p[1] & 2) && len >= 10 && ss->clock_synced) {
+    s64 ts = rd_be64(p + 2);
+    local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  }
+  if (art_message(type, local, p + 1, len - 1) < 0)
+    fatal(ss, "Malformed artwork message (type %d, %lu B)", type, (unsigned long)len);
 }
 
 static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
@@ -493,11 +524,12 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON *di = cJSON_AddObjectToObject(h, "device_info");
       cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
       cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
-      cJSON_AddStringToObject(di, "software_version", "1.6");
+      cJSON_AddStringToObject(di, "software_version", "1.1");
       cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
       cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("visualizer@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("artwork@v1"));
       cJSON *sup = cJSON_AddObjectToObject(h, "player@v1_support");
       cJSON *fmts = cJSON_AddArrayToObject(sup, "supported_formats");
       for (int ch = 2; ch >= 1; ch--) {
@@ -527,19 +559,22 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     const cJSON *rl = cJSON_GetObjectItem(p, "roles");
     int do_player = !cJSON_IsArray(rl) || contains_str(rl, "player");
     int do_viz    = !cJSON_IsArray(rl) || contains_str(rl, "visualizer");
+    int do_art    = cJSON_IsArray(rl) && contains_str(rl, "artwork");
     const cJSON *ft = cJSON_GetObjectItem(p, "from_timestamp");
-    log_printf("stream/clear player=%d viz=%d%s", do_player, do_viz,
+    log_printf("stream/clear player=%d viz=%d art=%d%s", do_player, do_viz, do_art,
                cJSON_IsNumber(ft) ? " (from_timestamp)" : "");
     if (do_player) {
       audio_clear(cJSON_IsNumber(ft) ? (s64)ft->valuedouble : 0, cJSON_IsNumber(ft));
       ss->last_ts = -1;
     }
     if (do_viz) viz_clear();
+    if (do_art) art_clear_pending();
   }
   else if (!strcmp(type, "stream/end")) {
     log_printf("stream/end");
     audio_end(); ss->stream_active = 0;
     viz_stream_end();
+    art_stream_end();
     set_status(ss, "Stream ended");
   }
   else if (!strcmp(type, "server/state"))  handle_server_state(ss, p);
@@ -569,8 +604,8 @@ out:
 static void dispatch(sendspin_t *ss, int type, const u8 *buf, u32 len) {
   if (type == 0) handle_app(ss, buf, len);
   else if (type == 4) handle_audio(ss, buf, len);
+  else if (type >= 8 && type <= 11) handle_artwork(ss, type, buf, len);
   else if (type >= VIZ_T_LOUDNESS && type <= VIZ_T_PEAK) handle_viz(ss, type, buf, len);
-  /* 21..23 are reserved by the spec; anything else is ignored */
 }
 
 static void on_binary(void *ctx, const u8 *data, u32 len) {
@@ -679,7 +714,7 @@ void *sendspin_thread(void *arg) {
   ss->outstanding_tx = -1; ss->next_burst_us = 0;
   ss->client_init_raw = ss->server_init_raw = NULL;
   ss->clock_synced = 0; ss->player_active = 0;
-  ss->meta_active = 0; ss->viz_role = 0; ss->clock_needed = 0;
+  ss->meta_active = 0; ss->viz_role = 0; ss->art_role = 0; ss->clock_needed = 0;
   ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
   ss->cmd_volume = ss->cmd_mute = ss->cmd_delay = -1;
   memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
@@ -692,6 +727,7 @@ void *sendspin_thread(void *arg) {
   snprintf(ss->group_name, sizeof ss->group_name, "-");
   tf_reset(&ss->tf);
   viz_reset();
+  art_reset();
 
   log_printf("--- session start: %s (allow_unpaired=%d) ---", ss->url, ss->allow_unpaired);
   ss->state = SS_CONNECTING;
@@ -757,8 +793,10 @@ void *sendspin_thread(void *arg) {
   ws_close(&ss->ws);
   audio_end();
   viz_stream_end();
+  art_stream_end();
   ss->stream_active = 0; ss->player_active = 0;
-  ss->clock_synced = 0; ss->clock_needed = 0; ss->viz_role = 0;
+  ss->clock_synced = 0; ss->clock_needed = 0;
+  ss->viz_role = 0; ss->art_role = 0;
   free(ss->client_init_raw); free(ss->server_init_raw);
   ss->client_init_raw = ss->server_init_raw = NULL;
   if (!ss->fatal && !ss->stop_req) set_status(ss, "Disconnected");

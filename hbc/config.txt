@@ -1,8 +1,8 @@
 # Sendspin Wii player configuration
-# server_url=auto  -> discover the server automatically with mDNS
-# fallback_url     -> used if mDNS finds nothing (your Music Assistant box)
-# latency_us       -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# viz_color        -> 1 ANSI colour bars, 0 plain ASCII
+# server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url
+# latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
+# viz_color       -> 1 ANSI colour bars, 0 plain ASCII
+# art_mode        -> 1 colour album art, 2 ASCII art, 0 off
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
@@ -10,3 +10,4 @@ allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
 viz_color=1
+art_mode=1

@@ -2,6 +2,7 @@
 #include "sendspin.h"
 #include "audio.h"
 #include "viz.h"
+#include "art.h"
 #include "mdns.h"
 #include "crypto.h"
 #include "identity.h"
@@ -17,8 +18,9 @@
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
 
-#define SPEC_ROWS 8
-#define SPEC_TOP  14
+#define ART_TOP   4             /* art rows 4..15, cols 3..26 */
+#define SPEC_ROWS 6
+#define SPEC_TOP  17            /* spectrum rows 17..22 */
 #define SPEC_BINS VIZ_DEF_BINS
 
 static void *xfb;
@@ -33,11 +35,11 @@ static char discovery_info[96] = "manual";
 
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
-  int allow_unpaired, auto_reconnect, latency_us, viz_color;
+  int allow_unpaired, auto_reconnect, latency_us, viz_color, art_mode;
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1
+  AUDIO_LATENCY_DEFAULT_US, 1, 1
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -45,14 +47,15 @@ static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
   fprintf(f, "# Sendspin Wii player configuration\n"
-             "# server_url=auto  -> find the server with mDNS\n"
-             "# fallback_url     -> used if mDNS finds nothing\n"
-             "# latency_us       -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-             "# viz_color        -> 1 ANSI colour bars, 0 plain ASCII\n"
+             "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
+             "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
+             "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
+             "# art_mode        -> 1 colour album art, 2 ASCII art, 0 off\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
-             "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nviz_color=%d\n",
+             "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
+             "viz_color=%d\nart_mode=%d\n",
              cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color);
+             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.art_mode);
   fclose(f);
 }
 
@@ -73,10 +76,12 @@ static void load_config(void) {
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
     else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
+    else if (!strcmp(k, "art_mode")) cfg.art_mode = atoi(v);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
+  if (cfg.art_mode < 0 || cfg.art_mode > 2) cfg.art_mode = 1;
 }
 
 static void row(int r, const char *fmt, ...) {
@@ -107,17 +112,13 @@ static void resolve_server(void) {
     snprintf(discovery_info, sizeof discovery_info, "manual URL");
     return;
   }
-  /* Hint host from the fallback URL; local IP lets discovery sweep the /24. */
   char hint[64] = "";
   const char *h = strstr(cfg.fallback, "://");
   h = h ? h + 3 : cfg.fallback;
   const char *e = h;
   while (*e && *e != ':' && *e != '/') e++;
   int n = (int)(e - h);
-  if (n > 0 && n < (int)sizeof hint) {
-    memcpy(hint, h, n);
-    hint[n] = 0;
-  }
+  if (n > 0 && n < (int)sizeof hint) { memcpy(hint, h, n); hint[n] = 0; }
 
   row(4, "  Searching for a Sendspin server...");
   mdns_result_t m;
@@ -168,18 +169,41 @@ static void fmt_time(s64 ms, char *out, size_t cap) {
 
 static void position_line(char *out, size_t cap) {
   s64 pos = sendspin_position_ms(&ss);
-  if (pos < 0) { snprintf(out, cap, "live stream / no timeline"); return; }
+  if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
   s64 dur = ss.meta_cur.duration_ms;
   char a[24], b[24], bar[24];
   fmt_time(pos, a, sizeof a);
   fmt_time(dur > 0 ? dur : -1, b, sizeof b);
-  const int n = 20;
+  const int n = 16;
   int filled = (dur > 0) ? (int)((pos * n) / dur) : 0;
   if (filled < 0) filled = 0;
   if (filled > n) filled = n;
   for (int i = 0; i < n; i++) bar[i] = (i < filled) ? '#' : '-';
   bar[n] = 0;
-  snprintf(out, cap, "%s / %s  [%s]", a, b, bar);
+  snprintf(out, cap, "%s / %s [%s]", a, b, bar);
+}
+
+/* One art row: 12 cells x 2 chars, then the text field beside it. */
+static void art_row(int r, int cy, const art_view_t *a, const char *text) {
+  static const char RAMP[] = " .:-=+*#%@";
+  printf("\x1b[%d;1H  ", r);
+  if (a->valid && cfg.art_mode == 1) {
+    for (int cx = 0; cx < ART_CELLS; cx++) {
+      int idx = a->cell[cy * ART_CELLS + cx];
+      printf("\x1b[%dm  ", idx < 8 ? 40 + idx : 100 + (idx - 8));
+    }
+    printf("\x1b[0m");
+  } else if (a->valid && cfg.art_mode == 2) {
+    for (int cx = 0; cx < ART_CELLS; cx++) {
+      int idx = a->cell[cy * ART_CELLS + cx];
+      int l = art_palette_luma(idx);
+      char c = RAMP[l * 9 / 255];
+      printf("%c%c", c, c);
+    }
+  } else {
+    printf("%24s", "");
+  }
+  printf("  %-51.51s", text ? text : "");
 }
 
 static void draw_spectrum(const viz_view_t *v) {
@@ -193,17 +217,13 @@ static void draw_spectrum(const viz_view_t *v) {
       int ph = (pk  * SPEC_ROWS + 32767) / 65535;
       if (h >= from_bottom) {
         if (cfg.viz_color) {
-          const char *c = (from_bottom >= SPEC_ROWS - 1) ? "\x1b[92m" : "\x1b[32m";
+          const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
           printf("%s## ", c);
-        } else {
-          printf("## ");
-        }
+        } else printf("## ");
       } else if (ph == from_bottom && ph > 0) {
         if (cfg.viz_color) printf("\x1b[97m-- ");
         else printf("-- ");
-      } else {
-        printf("   ");
-      }
+      } else printf("   ");
     }
     if (cfg.viz_color) printf("\x1b[0m ");
     else printf(" ");
@@ -226,41 +246,56 @@ static void draw_level(const viz_view_t *v) {
       pk, (unsigned)v->f_hz);
 }
 
-static void draw_player(const char *msg, const viz_view_t *v) {
+static void draw_player(const char *msg, const viz_view_t *v, const art_view_t *a) {
   audio_stats_t as; audio_get_stats(&as);
-  char pos[80]; position_line(pos, sizeof pos);
-  int have_meta = ss.meta_cur.valid;
+  char buf[128];
+  int hm = ss.meta_cur.valid;
 
-  row(1,  "  SENDSPIN  Wii Player 1.0                          [B] Setup & Stats");
+  row(1, "  SENDSPIN  Wii Player 1.1                          [B] Setup & Stats");
   rule(2);
-  row(3,  "  NOW PLAYING");
-  row(4,  "    Title     %s", have_meta ? dash(ss.meta_cur.title) : "(nothing playing)");
-  row(5,  "    Artist    %s", have_meta ? dash(ss.meta_cur.artist) : "");
-  row(6,  "    Album     %s", have_meta ? dash(ss.meta_cur.album) : "");
-  row(7,  "    Position  %s", have_meta ? pos : "");
-  blank(8);
-  row(9,  "    Server    %-24s State  %s", ss.server_name, ss.playback_state);
-  row(10, "    Status    %s", ss.status);
-  row(11, "    Vol %3d%%%s  Delay %d ms  Buf %lu kB  Clk %s",
-      ss.volume, ss.muted ? " MUTE" : "     ", ss.output_delay_ms,
-      (unsigned long)(as.queued_bytes / 1024), ss.clock_synced ? "ok" : "..");
-  blank(12);
+  row(3, "  NOW PLAYING%s", hm ? "" : "   (nothing playing)");
+
+  snprintf(buf, sizeof buf, "Title   %s", hm ? dash(ss.meta_cur.title) : "");
+  art_row(ART_TOP + 0, 0, a, buf);
+  snprintf(buf, sizeof buf, "Artist  %s", hm ? dash(ss.meta_cur.artist) : "");
+  art_row(ART_TOP + 1, 1, a, buf);
+  snprintf(buf, sizeof buf, "Album   %s", hm ? dash(ss.meta_cur.album) : "");
+  art_row(ART_TOP + 2, 2, a, buf);
+  position_line(buf, sizeof buf);
+  art_row(ART_TOP + 3, 3, a, hm ? buf : "");
+  art_row(ART_TOP + 4, 4, a, "");
+  snprintf(buf, sizeof buf, "Server  %s", ss.server_name);
+  art_row(ART_TOP + 5, 5, a, buf);
+  snprintf(buf, sizeof buf, "State   %s / %s", ss.playback_state, dash(ss.group_name));
+  art_row(ART_TOP + 6, 6, a, buf);
+  snprintf(buf, sizeof buf, "%s", ss.status);
+  art_row(ART_TOP + 7, 7, a, buf);
+  snprintf(buf, sizeof buf, "Vol %d%%%s   Delay %d ms",
+           ss.volume, ss.muted ? " MUTE" : "", ss.output_delay_ms);
+  art_row(ART_TOP + 8, 8, a, buf);
+  snprintf(buf, sizeof buf, "Buf %lu kB   Clock %s",
+           (unsigned long)(as.queued_bytes / 1024),
+           ss.clock_synced ? "synced" : "syncing");
+  art_row(ART_TOP + 9, 9, a, buf);
+  art_row(ART_TOP + 10, 10, a, "");
+  art_row(ART_TOP + 11, 11, a, msg);
+
   if (v->active) {
-    row(13, "    SPECTRUM  %d bins / %d Hz%s", v->n_bins, v->rate_max,
+    row(16, " SPECTRUM  %d bins / %d Hz%s", v->n_bins, v->rate_max,
         v->tracks_downbeats ? "  (downbeats)" : "");
+    draw_spectrum(v);
+    draw_level(v);
   } else {
-    row(13, "    SPECTRUM  %s", ss.viz_role ? "waiting for stream..." :
-        "visualizer role not activated by server");
+    row(16, " SPECTRUM  %s", ss.viz_role ? "waiting for stream..." :
+        "visualizer role not activated");
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
-    row(23, "%s", "");
+    blank(23);
   }
-  blank(22);
-  if (v->active) { draw_spectrum(v); draw_level(v); }
-  row(24, " %s", msg[0] ? msg : "+/- vol  1 mute  A reconnect  B setup  HOME exit");
+  row(24, " +/- vol  1 mute  A reconnect  B setup  HOME exit");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
-                       const char *msg, const viz_view_t *v) {
+                       const char *msg, const viz_view_t *v, const art_view_t *a) {
   audio_stats_t as; audio_get_stats(&as);
   char token[112]; identity_token(&id, token);
   s64 err = ss.clock_error_us;
@@ -270,7 +305,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   rule(2);
   row(3,  "  SERVER");
   row(4,  "    URL        %s", resolved_url);
-  row(5,  "    Discovery  %-24s Cred %-4s", discovery_info, ss.category);
+  row(5,  "    Discovery  %-22s Cred %-4s", discovery_info, ss.category);
   row(6,  "    Roles      %s", ss.roles);
   blank(7);
   row(8,  "  CLOCK");
@@ -280,26 +315,28 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(10, "    Synced %-4s   IP %s   Paired %d",
       ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
   blank(11);
-  row(12, "  AUDIO / VISUALIZER");
+  row(12, "  AUDIO / VISUALIZER / ART");
   row(13, "    Played %lu  Late %lu  Gaps %lu  Underrun %lu",
       (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
       (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
-  row(14, "    Viz rx %lu  drop %lu  late %lu   bins %d  rate %d",
+  row(14, "    Viz rx %lu drop %lu late %lu   Art %lu img %lu kB drop %lu",
       (unsigned long)v->rx, (unsigned long)v->dropped, (unsigned long)v->late,
-      v->n_bins, v->rate_max);
+      (unsigned long)a->rx_images, (unsigned long)(a->rx_bytes / 1024),
+      (unsigned long)a->dropped);
   row(15, "    Heap %lu K (low %lu K)   Stack free %lu K",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024));
-  row(16, "    Log sd:/apps/sendspin-wii/log.txt      [2] dump stats");
-  row(17, "  PAIRING  -  enter this token in Music Assistant");
-  row(18, "    Client ID  %s", id.client_id);
-  row(19, "    %.74s", token);
-  row(20, "    %s", token + 74);
-  blank(21);
+  row(16, "  PAIRING  -  enter this token in Music Assistant");
+  row(17, "    Client ID  %s", id.client_id);
+  row(18, "    %.74s", token);
+  row(19, "    %s", token + 74);
+  blank(20);
+  row(21, "    art_mode %d (1 colour, 2 ascii, 0 off)   viz_color %d",
+      cfg.art_mode, cfg.viz_color);
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- volume   1 mute   A reconnect   B player   HOME exit");
-  blank(24);
+  row(24, "  Log sd:/apps/sendspin-wii/log.txt        [2] dump stats");
 }
 
 int main(void) {
@@ -316,7 +353,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.0");
+  row(1, "  SENDSPIN  Wii Player 1.1");
   rule(2);
   row(4, "  Starting up...");
 
@@ -328,10 +365,11 @@ int main(void) {
   load_config();
   log_open();
   viz_init();
-  log_printf("build 1.0: mDNS discovery, player/metadata/visualizer roles");
-  log_printf("config: url=%s fallback=%s name=%s unpaired=%d latency_us=%d viz_color=%d",
-             cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.latency_us, cfg.viz_color);
+  art_init();
+  log_printf("build 1.1: artwork@v1 (12x12 ANSI album art)");
+  log_printf("config: url=%s fallback=%s unpaired=%d latency_us=%d viz_color=%d art_mode=%d",
+             cfg.url, cfg.fallback, cfg.allow_unpaired, cfg.latency_us,
+             cfg.viz_color, cfg.art_mode);
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();
@@ -372,8 +410,8 @@ int main(void) {
   u32 heap_free = 0, stk = NET_STACK_SZ;
   char msg[120] = "";
   s64 msg_until = 0;
-  viz_view_t vv;
-  memset(&vv, 0, sizeof vv);
+  viz_view_t vv; memset(&vv, 0, sizeof vv);
+  art_view_t av; memset(&av, 0, sizeof av);
 
   for (;;) {
     WPAD_ScanPads();
@@ -427,17 +465,16 @@ int main(void) {
     }
     if (b & WPAD_BUTTON_2) {
       audio_stats_t a2; audio_get_stats(&a2);
-      log_printf("USER STATS: dma=%lu anchors=%lu q=%lu/%lu played=%lu",
-                 (unsigned long)a2.dma_calls, (unsigned long)a2.snap_events,
-                 (unsigned long)a2.queued_bytes, (unsigned long)a2.queued_chunks,
-                 (unsigned long)a2.played_chunks);
-      log_printf("USER STATS: lateF=%lu gap=%lu underrun=%lu cap=%lu",
+      log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
+                 (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
+                 (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
                  (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
-                 (unsigned long)a2.underrun_frames, (unsigned long)a2.cap_drops);
-      log_printf("USER STATS: viz rx=%lu drop=%lu late=%lu bins=%d rate=%d active=%d",
+                 (unsigned long)a2.underrun_frames);
+      log_printf("USER STATS: viz rx=%lu drop=%lu late=%lu | art img=%lu B=%lu drop=%lu",
                  (unsigned long)vv.rx, (unsigned long)vv.dropped,
-                 (unsigned long)vv.late, vv.n_bins, vv.rate_max, vv.active);
-      log_printf("USER STATS: url=%s discovery=%s ma_delay=%d hw_latency=%d stk=%lu heap=%lu",
+                 (unsigned long)vv.late, (unsigned long)av.rx_images,
+                 (unsigned long)av.rx_bytes, (unsigned long)av.dropped);
+      log_printf("USER STATS: url=%s discovery=%s dly=%d lat=%d stk=%lu heap=%lu",
                  resolved_url, discovery_info, ss.output_delay_ms,
                  audio_get_latency_us(), (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
@@ -473,11 +510,13 @@ int main(void) {
 
     if ((frame % 3) == 0) {
       viz_tick(&vv);
+      art_tick();
       if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
     if ((frame % 15) == 0) {
       audio_stats_t as; audio_get_stats(&as);
+      art_get(&av);
       heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
       if (heap_free < heap_low) heap_low = heap_free;
       stk = ss.thread_done ? stack_low : stack_free_bytes();
@@ -493,28 +532,27 @@ int main(void) {
       } else if (reconnecting) {
         s64 secs = (next_try - now_us() + 999999) / 1000000;
         if (secs < 0) secs = 0;
-        snprintf(line, sizeof line, "Reconnecting in %lld s  (attempt %d)",
+        snprintf(line, sizeof line, "Reconnecting in %lld s (attempt %d)",
                  (long long)secs, attempts);
       } else if (ss.thread_done && !user_exit) {
-        snprintf(line, sizeof line, "Disconnected - press A to reconnect");
+        snprintf(line, sizeof line, "Disconnected - press A");
       } else {
         line[0] = 0;
       }
 
-      if (page == 0) draw_player(line, &vv);
-      else draw_setup(heap_free, heap_low, stk, line, &vv);
+      if (page == 0) draw_player(line, &vv, &av);
+      else draw_setup(heap_free, heap_low, stk, line, &vv, &av);
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d lat=%d viz=%lu/%lu",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu art=%lu",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
                    (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
-                   (unsigned long)heap_free, (unsigned long)stk,
-                   ss.output_delay_ms, as.latency_us,
-                   (unsigned long)vv.rx, (unsigned long)vv.dropped);
+                   (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
+                   (unsigned long)vv.rx, (unsigned long)av.rx_images);
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }

@@ -12,3 +12,4 @@ f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c sha2
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h sha256.h
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.c sha1.c
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.h sha1.h
+f https://raw.githubusercontent.com/nothings/stb/master/stb_image.h stb_image.h
