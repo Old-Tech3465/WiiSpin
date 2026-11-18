@@ -18,9 +18,9 @@
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
 
-#define ART_TOP   4             /* art rows 4..15, cols 3..26 */
+#define ART_TOP   4             /* player page art rows 4..15, cols 3..26 */
 #define SPEC_ROWS 6
-#define SPEC_TOP  17            /* spectrum rows 17..22 */
+#define SPEC_TOP  17
 #define SPEC_BINS VIZ_DEF_BINS
 
 static void *xfb;
@@ -35,11 +35,11 @@ static char discovery_info[96] = "manual";
 
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
-  int allow_unpaired, auto_reconnect, latency_us, viz_color, art_mode;
+  int allow_unpaired, auto_reconnect, latency_us, viz_color, art_mode, art_flip;
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1
+  AUDIO_LATENCY_DEFAULT_US, 1, 1, 1
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -51,11 +51,13 @@ static void save_config(void) {
              "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
              "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
              "# art_mode        -> 1 colour album art, 2 ASCII art, 0 off\n"
+             "# art_flip        -> 1 flip art vertically, 0 do not\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
              "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
-             "viz_color=%d\nart_mode=%d\n",
+             "viz_color=%d\nart_mode=%d\nart_flip=%d\n",
              cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.art_mode);
+             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color,
+             cfg.art_mode, cfg.art_flip);
   fclose(f);
 }
 
@@ -77,6 +79,7 @@ static void load_config(void) {
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
     else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
     else if (!strcmp(k, "art_mode")) cfg.art_mode = atoi(v);
+    else if (!strcmp(k, "art_flip")) cfg.art_flip = atoi(v);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
@@ -99,6 +102,11 @@ static void rule(int r) {
 }
 
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
+
+static char ramp_char(int idx) {
+  static const char RAMP[] = " .:-=+*#%@";
+  return RAMP[art_palette_luma(idx) * 9 / 255];
+}
 
 static u32 stack_free_bytes(void) {
   u32 i = 0;
@@ -183,27 +191,46 @@ static void position_line(char *out, size_t cap) {
   snprintf(out, cap, "%s / %s [%s]", a, b, bar);
 }
 
-/* One art row: 12 cells x 2 chars, then the text field beside it. */
+/* Player page: 24 single-character cells (192x192 px), then the text field. */
 static void art_row(int r, int cy, const art_view_t *a, const char *text) {
-  static const char RAMP[] = " .:-=+*#%@";
   printf("\x1b[%d;1H  ", r);
   if (a->valid && cfg.art_mode == 1) {
-    for (int cx = 0; cx < ART_CELLS; cx++) {
-      int idx = a->cell[cy * ART_CELLS + cx];
-      printf("\x1b[%dm  ", idx < 8 ? 40 + idx : 100 + (idx - 8));
+    for (int cx = 0; cx < ART_COLS_SMALL; cx++) {
+      int idx = a->small[cy * ART_COLS_SMALL + cx];
+      printf("\x1b[%dm ", idx < 8 ? 40 + idx : 100 + (idx - 8));
     }
     printf("\x1b[0m");
   } else if (a->valid && cfg.art_mode == 2) {
-    for (int cx = 0; cx < ART_CELLS; cx++) {
-      int idx = a->cell[cy * ART_CELLS + cx];
-      int l = art_palette_luma(idx);
-      char c = RAMP[l * 9 / 255];
-      printf("%c%c", c, c);
-    }
+    for (int cx = 0; cx < ART_COLS_SMALL; cx++)
+      printf("%c", ramp_char(a->small[cy * ART_COLS_SMALL + cx]));
   } else {
     printf("%24s", "");
   }
   printf("  %-51.51s", text ? text : "");
+}
+
+/* Album-art page: 40x20 cells = 320x320 px, centred. */
+static void draw_bigart(const art_view_t *a) {
+  row(1, "  ALBUM ART                                               [B] Player");
+  rule(2);
+  for (int r = 0; r < ART_ROWS_BIG; r++) {
+    printf("\x1b[%d;1H                   ", 3 + r);
+    if (a->valid && cfg.art_mode == 1) {
+      for (int c = 0; c < ART_COLS_BIG; c++) {
+        int idx = a->big[r * ART_COLS_BIG + c];
+        printf("\x1b[%dm ", idx < 8 ? 40 + idx : 100 + (idx - 8));
+      }
+      printf("\x1b[0m");
+    } else if (a->valid && cfg.art_mode == 2) {
+      for (int c = 0; c < ART_COLS_BIG; c++)
+        printf("%c", ramp_char(a->big[r * ART_COLS_BIG + c]));
+    } else {
+      printf("%40s", "");
+    }
+    printf("                    ");
+  }
+  row(23, "  %.77s", ss.meta_cur.valid ? dash(ss.meta_cur.title) : "(no track)");
+  row(24, "  %.77s", ss.meta_cur.valid ? dash(ss.meta_cur.artist) : "");
 }
 
 static void draw_spectrum(const viz_view_t *v) {
@@ -251,7 +278,7 @@ static void draw_player(const char *msg, const viz_view_t *v, const art_view_t *
   char buf[128];
   int hm = ss.meta_cur.valid;
 
-  row(1, "  SENDSPIN  Wii Player 1.1                          [B] Setup & Stats");
+  row(1, "  SENDSPIN  Wii Player 1.2                          [B] Setup / Art");
   rule(2);
   row(3, "  NOW PLAYING%s", hm ? "" : "   (nothing playing)");
 
@@ -291,7 +318,7 @@ static void draw_player(const char *msg, const viz_view_t *v, const art_view_t *
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, " +/- vol  1 mute  A reconnect  B setup  HOME exit");
+  row(24, " +/- vol  1 mute  A reconnect  B next page  HOME exit");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -301,7 +328,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   s64 err = ss.clock_error_us;
   if (err < 0) err = 0;
 
-  row(1,  "  SETUP & DIAGNOSTICS                                   [B] Player");
+  row(1,  "  SETUP & DIAGNOSTICS                                [B] Album art");
   rule(2);
   row(3,  "  SERVER");
   row(4,  "    URL        %s", resolved_url);
@@ -331,11 +358,11 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(18, "    %.74s", token);
   row(19, "    %s", token + 74);
   blank(20);
-  row(21, "    art_mode %d (1 colour, 2 ascii, 0 off)   viz_color %d",
-      cfg.art_mode, cfg.viz_color);
+  row(21, "    art_mode %d  art_flip %d  viz_color %d",
+      cfg.art_mode, cfg.art_flip, cfg.viz_color);
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
-  row(23, "  +/- volume   1 mute   A reconnect   B player   HOME exit");
+  row(23, "  +/- volume   1 mute   A reconnect   B next page   HOME exit");
   row(24, "  Log sd:/apps/sendspin-wii/log.txt        [2] dump stats");
 }
 
@@ -353,7 +380,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.1");
+  row(1, "  SENDSPIN  Wii Player 1.2");
   rule(2);
   row(4, "  Starting up...");
 
@@ -366,10 +393,11 @@ int main(void) {
   log_open();
   viz_init();
   art_init();
-  log_printf("build 1.1: artwork@v1 (12x12 ANSI album art)");
-  log_printf("config: url=%s fallback=%s unpaired=%d latency_us=%d viz_color=%d art_mode=%d",
-             cfg.url, cfg.fallback, cfg.allow_unpaired, cfg.latency_us,
-             cfg.viz_color, cfg.art_mode);
+  art_set_flip(cfg.art_flip);
+  log_printf("build 1.2: finer album art (24x12 / 40x20), flip toggle");
+  log_printf("config: url=%s unpaired=%d latency_us=%d viz_color=%d art_mode=%d art_flip=%d",
+             cfg.url, cfg.allow_unpaired, cfg.latency_us,
+             cfg.viz_color, cfg.art_mode, cfg.art_flip);
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();
@@ -418,7 +446,7 @@ int main(void) {
     u32 b = WPAD_ButtonsDown(0);
 
     if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
-    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; }
+    if (b & WPAD_BUTTON_B) { page = (page + 1) % 3; printf("\x1b[2J"); frame = 0; }
 
     if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
       int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
@@ -474,9 +502,9 @@ int main(void) {
                  (unsigned long)vv.rx, (unsigned long)vv.dropped,
                  (unsigned long)vv.late, (unsigned long)av.rx_images,
                  (unsigned long)av.rx_bytes, (unsigned long)av.dropped);
-      log_printf("USER STATS: url=%s discovery=%s dly=%d lat=%d stk=%lu heap=%lu",
-                 resolved_url, discovery_info, ss.output_delay_ms,
-                 audio_get_latency_us(), (unsigned long)stack_free_bytes(),
+      log_printf("USER STATS: url=%s dly=%d lat=%d stk=%lu heap=%lu",
+                 resolved_url, ss.output_delay_ms, audio_get_latency_us(),
+                 (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
       snprintf(msg, sizeof msg, "Stats written to log.txt");
@@ -541,7 +569,8 @@ int main(void) {
       }
 
       if (page == 0) draw_player(line, &vv, &av);
-      else draw_setup(heap_free, heap_low, stk, line, &vv, &av);
+      else if (page == 1) draw_setup(heap_free, heap_low, stk, line, &vv, &av);
+      else draw_bigart(&av);
 
       static u32 hb;
       if ((hb++ % 4) == 0)

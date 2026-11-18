@@ -3,6 +3,7 @@
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
 # viz_color       -> 1 ANSI colour bars, 0 plain ASCII
 # art_mode        -> 1 colour album art, 2 ASCII art, 0 off
+# art_flip        -> 1 flip art vertically (correct on hardware), 0 do not
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
@@ -11,3 +12,4 @@ auto_reconnect=1
 latency_us=4000
 viz_color=1
 art_mode=1
+art_flip=1
