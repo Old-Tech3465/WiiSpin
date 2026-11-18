@@ -18,7 +18,15 @@
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
 
-#define ART_TOP   4             /* player page art rows 4..15, cols 3..26 */
+#define ART_X        20
+#define ART_Y        68      /* top of console row 4 */
+#define ART_MIN      96
+#define ART_MAX      176     /* keeps rows 4..14 free for the spectrum below */
+#define ART_STEP     16
+#define ART_BIG      320
+#define ART_BIG_X    160
+#define ART_BIG_Y    52      /* top of console row 3 */
+
 #define SPEC_ROWS 6
 #define SPEC_TOP  17
 #define SPEC_BINS VIZ_DEF_BINS
@@ -32,14 +40,16 @@ static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16] = "0.0.0.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
+static int art_size = ART_MAX;
 
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
-  int allow_unpaired, auto_reconnect, latency_us, viz_color, art_mode, art_flip;
+  int allow_unpaired, auto_reconnect, latency_us;
+  int art_mode, art_dither, art_frame, art_size;
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1, 1
+  AUDIO_LATENCY_DEFAULT_US, ART_MODE_PIXELS, 1, 1, ART_MAX
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -49,15 +59,16 @@ static void save_config(void) {
   fprintf(f, "# Sendspin Wii player configuration\n"
              "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
              "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-             "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
-             "# art_mode        -> 1 colour album art, 2 ASCII art, 0 off\n"
-             "# art_flip        -> 1 flip art vertically, 0 do not\n"
+             "# art_mode        -> 1 full-colour pixels, 2 retro 16-colour, 3 ascii, 0 off\n"
+             "# art_dither      -> 1 ordered dither (smoother gradients)\n"
+             "# art_frame       -> 1 derived frame + shadow around the cover\n"
+             "# art_size        -> player-page cover size in pixels (96..176, step 16)\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
              "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
-             "viz_color=%d\nart_mode=%d\nart_flip=%d\n",
+             "art_mode=%d\nart_dither=%d\nart_frame=%d\nart_size=%d\n",
              cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color,
-             cfg.art_mode, cfg.art_flip);
+             cfg.auto_reconnect, cfg.latency_us,
+             cfg.art_mode, cfg.art_dither, cfg.art_frame, cfg.art_size);
   fclose(f);
 }
 
@@ -77,14 +88,17 @@ static void load_config(void) {
     else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
-    else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
     else if (!strcmp(k, "art_mode")) cfg.art_mode = atoi(v);
-    else if (!strcmp(k, "art_flip")) cfg.art_flip = atoi(v);
+    else if (!strcmp(k, "art_dither")) cfg.art_dither = atoi(v);
+    else if (!strcmp(k, "art_frame")) cfg.art_frame = atoi(v);
+    else if (!strcmp(k, "art_size")) cfg.art_size = atoi(v);
+    else if (!strcmp(k, "viz_color")) { /* legacy key, ignored */ }
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
-  if (cfg.art_mode < 0 || cfg.art_mode > 2) cfg.art_mode = 1;
+  if (cfg.art_size < ART_MIN || cfg.art_size > ART_MAX) cfg.art_size = ART_MAX;
+  cfg.art_size = ART_MIN + ((cfg.art_size - ART_MIN) / ART_STEP) * ART_STEP;
 }
 
 static void row(int r, const char *fmt, ...) {
@@ -93,6 +107,25 @@ static void row(int r, const char *fmt, ...) {
   vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
   printf("\x1b[%d;0H%-79.79s", r, buf);
+}
+
+/* Text row that must not paint over the cover rectangle. */
+static void row_beside(int r, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  int art_bottom_row = 4 + (art_size + 15) / 16 - 1;
+  int overlap = (art_get_mode() == ART_MODE_PIXELS) && r >= 4 && r <= art_bottom_row;
+  if (overlap) {
+    int first_col = (ART_X + art_size + 2 - 20) / 8 + 2;
+    if (first_col < 24) first_col = 24;
+    if (first_col > 46) first_col = 46;
+    int width = 79 - (first_col - 1);
+    printf("\x1b[%d;0H%*s%-*.*s", r, first_col - 1, "", width, width, buf);
+  } else {
+    printf("\x1b[%d;0H%-79.79s", r, buf);
+  }
 }
 
 static void blank(int r) { row(r, "%s", ""); }
@@ -106,6 +139,15 @@ static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
 static char ramp_char(int idx) {
   static const char RAMP[] = " .:-=+*#%@";
   return RAMP[art_palette_luma(idx) * 9 / 255];
+}
+
+static const char *mode_name(int m) {
+  switch (m) {
+  case ART_MODE_PIXELS: return "full colour";
+  case ART_MODE_ANSI:   return "retro 16c";
+  case ART_MODE_ASCII:  return "ascii";
+  default:              return "off";
+  }
 }
 
 static u32 stack_free_bytes(void) {
@@ -191,46 +233,23 @@ static void position_line(char *out, size_t cap) {
   snprintf(out, cap, "%s / %s [%s]", a, b, bar);
 }
 
-/* Player page: 24 single-character cells (192x192 px), then the text field. */
-static void art_row(int r, int cy, const art_view_t *a, const char *text) {
+/* Retro text fallbacks draw the 24x12 cell grid. */
+static void text_art_row(int r, int cy, const art_view_t *a, const char *text) {
   printf("\x1b[%d;1H  ", r);
-  if (a->valid && cfg.art_mode == 1) {
-    for (int cx = 0; cx < ART_COLS_SMALL; cx++) {
-      int idx = a->small[cy * ART_COLS_SMALL + cx];
+  int m = art_get_mode();
+  if (a->valid && m == ART_MODE_ANSI) {
+    for (int cx = 0; cx < ART_CELL_COLS; cx++) {
+      int idx = a->cell[cy * ART_CELL_COLS + cx];
       printf("\x1b[%dm ", idx < 8 ? 40 + idx : 100 + (idx - 8));
     }
     printf("\x1b[0m");
-  } else if (a->valid && cfg.art_mode == 2) {
-    for (int cx = 0; cx < ART_COLS_SMALL; cx++)
-      printf("%c", ramp_char(a->small[cy * ART_COLS_SMALL + cx]));
+  } else if (a->valid && m == ART_MODE_ASCII) {
+    for (int cx = 0; cx < ART_CELL_COLS; cx++)
+      printf("%c", ramp_char(a->cell[cy * ART_CELL_COLS + cx]));
   } else {
     printf("%24s", "");
   }
   printf("  %-51.51s", text ? text : "");
-}
-
-/* Album-art page: 40x20 cells = 320x320 px, centred. */
-static void draw_bigart(const art_view_t *a) {
-  row(1, "  ALBUM ART                                               [B] Player");
-  rule(2);
-  for (int r = 0; r < ART_ROWS_BIG; r++) {
-    printf("\x1b[%d;1H                   ", 3 + r);
-    if (a->valid && cfg.art_mode == 1) {
-      for (int c = 0; c < ART_COLS_BIG; c++) {
-        int idx = a->big[r * ART_COLS_BIG + c];
-        printf("\x1b[%dm ", idx < 8 ? 40 + idx : 100 + (idx - 8));
-      }
-      printf("\x1b[0m");
-    } else if (a->valid && cfg.art_mode == 2) {
-      for (int c = 0; c < ART_COLS_BIG; c++)
-        printf("%c", ramp_char(a->big[r * ART_COLS_BIG + c]));
-    } else {
-      printf("%40s", "");
-    }
-    printf("                    ");
-  }
-  row(23, "  %.77s", ss.meta_cur.valid ? dash(ss.meta_cur.title) : "(no track)");
-  row(24, "  %.77s", ss.meta_cur.valid ? dash(ss.meta_cur.artist) : "");
 }
 
 static void draw_spectrum(const viz_view_t *v) {
@@ -243,17 +262,13 @@ static void draw_spectrum(const viz_view_t *v) {
       int h  = (val * SPEC_ROWS + 32767) / 65535;
       int ph = (pk  * SPEC_ROWS + 32767) / 65535;
       if (h >= from_bottom) {
-        if (cfg.viz_color) {
-          const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
-          printf("%s## ", c);
-        } else printf("## ");
+        const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
+        printf("%s## ", c);
       } else if (ph == from_bottom && ph > 0) {
-        if (cfg.viz_color) printf("\x1b[97m-- ");
-        else printf("-- ");
+        printf("\x1b[97m-- ");
       } else printf("   ");
     }
-    if (cfg.viz_color) printf("\x1b[0m ");
-    else printf(" ");
+    printf("\x1b[0m ");
   }
 }
 
@@ -275,37 +290,41 @@ static void draw_level(const viz_view_t *v) {
 
 static void draw_player(const char *msg, const viz_view_t *v, const art_view_t *a) {
   audio_stats_t as; audio_get_stats(&as);
-  char buf[128];
+  char buf[160];
   int hm = ss.meta_cur.valid;
+  int pixels = (art_get_mode() == ART_MODE_PIXELS);
 
-  row(1, "  SENDSPIN  Wii Player 1.2                          [B] Setup / Art");
+  row(1, "  SENDSPIN  Wii Player 1.3                          [B] Setup / Art");
   rule(2);
   row(3, "  NOW PLAYING%s", hm ? "" : "   (nothing playing)");
 
-  snprintf(buf, sizeof buf, "Title   %s", hm ? dash(ss.meta_cur.title) : "");
-  art_row(ART_TOP + 0, 0, a, buf);
-  snprintf(buf, sizeof buf, "Artist  %s", hm ? dash(ss.meta_cur.artist) : "");
-  art_row(ART_TOP + 1, 1, a, buf);
-  snprintf(buf, sizeof buf, "Album   %s", hm ? dash(ss.meta_cur.album) : "");
-  art_row(ART_TOP + 2, 2, a, buf);
+  const char *fields[11];
+  char f0[120], f1[120], f2[120], f3[120], f5[120], f6[120], f7[120], f8[120], f9[120], f10[120];
+  snprintf(f0, sizeof f0, "Title   %s", hm ? dash(ss.meta_cur.title) : "");
+  snprintf(f1, sizeof f1, "Artist  %s", hm ? dash(ss.meta_cur.artist) : "");
+  snprintf(f2, sizeof f2, "Album   %s", hm ? dash(ss.meta_cur.album) : "");
   position_line(buf, sizeof buf);
-  art_row(ART_TOP + 3, 3, a, hm ? buf : "");
-  art_row(ART_TOP + 4, 4, a, "");
-  snprintf(buf, sizeof buf, "Server  %s", ss.server_name);
-  art_row(ART_TOP + 5, 5, a, buf);
-  snprintf(buf, sizeof buf, "State   %s / %s", ss.playback_state, dash(ss.group_name));
-  art_row(ART_TOP + 6, 6, a, buf);
-  snprintf(buf, sizeof buf, "%s", ss.status);
-  art_row(ART_TOP + 7, 7, a, buf);
-  snprintf(buf, sizeof buf, "Vol %d%%%s   Delay %d ms",
+  snprintf(f3, sizeof f3, "%s", hm ? buf : "");
+  snprintf(f5, sizeof f5, "Server  %s", ss.server_name);
+  snprintf(f6, sizeof f6, "State   %s / %s", ss.playback_state, dash(ss.group_name));
+  snprintf(f7, sizeof f7, "%s", ss.status);
+  snprintf(f8, sizeof f8, "Vol %d%%%s   Delay %d ms",
            ss.volume, ss.muted ? " MUTE" : "", ss.output_delay_ms);
-  art_row(ART_TOP + 8, 8, a, buf);
-  snprintf(buf, sizeof buf, "Buf %lu kB   Clock %s",
+  snprintf(f9, sizeof f9, "Buf %lu kB   Clock %s",
            (unsigned long)(as.queued_bytes / 1024),
            ss.clock_synced ? "synced" : "syncing");
-  art_row(ART_TOP + 9, 9, a, buf);
-  art_row(ART_TOP + 10, 10, a, "");
-  art_row(ART_TOP + 11, 11, a, msg);
+  snprintf(f10, sizeof f10, "Cover %s %dx%d%s", mode_name(art_get_mode()),
+           a->src_w, a->src_h, art_get_dither() ? " dither" : "");
+  fields[0] = f0; fields[1] = f1; fields[2] = f2; fields[3] = f3;
+  fields[4] = ""; fields[5] = f5; fields[6] = f6; fields[7] = f7;
+  fields[8] = f8; fields[9] = f9; fields[10] = f10;
+
+  for (int i = 0; i < 11; i++) {
+    int r = 4 + i;
+    if (pixels) row_beside(r, "%s", fields[i]);
+    else if (i < ART_CELL_ROWS) text_art_row(r, i, a, fields[i]);
+    else row(r, "  %s", fields[i]);
+  }
 
   if (v->active) {
     row(16, " SPECTRUM  %d bins / %d Hz%s", v->n_bins, v->rate_max,
@@ -318,7 +337,39 @@ static void draw_player(const char *msg, const viz_view_t *v, const art_view_t *
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, " +/- vol  1 mute  A reconnect  B next page  HOME exit");
+  row(24, " %s", msg[0] ? msg : "+/- vol 1 mute 2 cover mode B pages A reconnect");
+
+  if (pixels) art_draw_pixels(ART_X, ART_Y, art_size);
+}
+
+static void draw_bigart(const art_view_t *a) {
+  row(1, "  ALBUM ART                                          [B] Player");
+  rule(2);
+  for (int r = 3; r <= 22; r++) blank(r);
+  row(23, "  %.77s", ss.meta_cur.valid ? dash(ss.meta_cur.title) : "(no track)");
+  row(24, "  %-45.45s  L/R size  U dither  D frame",
+      ss.meta_cur.valid ? dash(ss.meta_cur.artist) : "");
+
+  if (art_get_mode() == ART_MODE_PIXELS) {
+    art_draw_pixels(ART_BIG_X, ART_BIG_Y, ART_BIG);
+  } else {
+    /* retro fallback: centre the 24x12 grid */
+    for (int cy = 0; cy < ART_CELL_ROWS; cy++) {
+      printf("\x1b[%d;1H%28s", 8 + cy, "");
+      if (a->valid && art_get_mode() == ART_MODE_ANSI) {
+        for (int cx = 0; cx < ART_CELL_COLS; cx++) {
+          int idx = a->cell[cy * ART_CELL_COLS + cx];
+          printf("\x1b[%dm  ", idx < 8 ? 40 + idx : 100 + (idx - 8));
+        }
+        printf("\x1b[0m");
+      } else if (a->valid && art_get_mode() == ART_MODE_ASCII) {
+        for (int cx = 0; cx < ART_CELL_COLS; cx++)
+          printf("%c%c", ramp_char(a->cell[cy * ART_CELL_COLS + cx]),
+                 ramp_char(a->cell[cy * ART_CELL_COLS + cx]));
+      }
+      printf("%-27s", "");
+    }
+  }
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -342,28 +393,29 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(10, "    Synced %-4s   IP %s   Paired %d",
       ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
   blank(11);
-  row(12, "  AUDIO / VISUALIZER / ART");
+  row(12, "  AUDIO / VISUALIZER / COVER");
   row(13, "    Played %lu  Late %lu  Gaps %lu  Underrun %lu",
       (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
       (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
-  row(14, "    Viz rx %lu drop %lu late %lu   Art %lu img %lu kB drop %lu",
-      (unsigned long)v->rx, (unsigned long)v->dropped, (unsigned long)v->late,
+  row(14, "    Viz rx %lu drop %lu   Cover %lu img %lu kB drop %lu",
+      (unsigned long)v->rx, (unsigned long)v->dropped,
       (unsigned long)a->rx_images, (unsigned long)(a->rx_bytes / 1024),
       (unsigned long)a->dropped);
-  row(15, "    Heap %lu K (low %lu K)   Stack free %lu K",
+  row(15, "    Cover %s  %d px  dither %d  frame %d  src %dx%d",
+      mode_name(art_get_mode()), art_size, art_get_dither(), art_get_frame(),
+      a->src_w, a->src_h);
+  row(16, "    Heap %lu K (low %lu K)   Stack free %lu K",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024));
-  row(16, "  PAIRING  -  enter this token in Music Assistant");
-  row(17, "    Client ID  %s", id.client_id);
-  row(18, "    %.74s", token);
-  row(19, "    %s", token + 74);
-  blank(20);
-  row(21, "    art_mode %d  art_flip %d  viz_color %d",
-      cfg.art_mode, cfg.art_flip, cfg.viz_color);
+  row(17, "  PAIRING  -  enter this token in Music Assistant");
+  row(18, "    Client ID  %s", id.client_id);
+  row(19, "    %.74s", token);
+  row(20, "    %s", token + 74);
+  blank(21);
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
-  row(23, "  +/- volume   1 mute   A reconnect   B next page   HOME exit");
-  row(24, "  Log sd:/apps/sendspin-wii/log.txt        [2] dump stats");
+  row(23, "  +/- volume   1 mute   2 cover mode   A reconnect   HOME exit");
+  row(24, "  Log sd:/apps/sendspin-wii/log.txt");
 }
 
 int main(void) {
@@ -380,7 +432,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.2");
+  row(1, "  SENDSPIN  Wii Player 1.3");
   rule(2);
   row(4, "  Starting up...");
 
@@ -393,11 +445,17 @@ int main(void) {
   log_open();
   viz_init();
   art_init();
-  art_set_flip(cfg.art_flip);
-  log_printf("build 1.2: finer album art (24x12 / 40x20), flip toggle");
-  log_printf("config: url=%s unpaired=%d latency_us=%d viz_color=%d art_mode=%d art_flip=%d",
-             cfg.url, cfg.allow_unpaired, cfg.latency_us,
-             cfg.viz_color, cfg.art_mode, cfg.art_flip);
+  art_bind_framebuffer(xfb, rmode->fbWidth * VI_DISPLAY_PIX_SZ,
+                       rmode->fbWidth, rmode->xfbHeight, VI_DISPLAY_PIX_SZ);
+  art_set_mode(cfg.art_mode);
+  art_set_dither(cfg.art_dither);
+  art_set_frame(cfg.art_frame);
+  art_size = cfg.art_size;
+  log_printf("build 1.3: RGB565 pixel album art (%d colours), dither, frame",
+             1 << 16);
+  log_printf("config: url=%s latency_us=%d art_mode=%d size=%d dither=%d frame=%d",
+             cfg.url, cfg.latency_us, art_get_mode(), art_size,
+             art_get_dither(), art_get_frame());
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();
@@ -444,9 +502,10 @@ int main(void) {
   for (;;) {
     WPAD_ScanPads();
     u32 b = WPAD_ButtonsDown(0);
+    int dirty = 0;
 
     if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
-    if (b & WPAD_BUTTON_B) { page = (page + 1) % 3; printf("\x1b[2J"); frame = 0; }
+    if (b & WPAD_BUTTON_B) { page = (page + 1) % 3; printf("\x1b[2J"); frame = 0; dirty = 1; }
 
     if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
       int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
@@ -456,6 +515,7 @@ int main(void) {
       audio_set_gain(v, ss.muted);
       if (!ss.thread_done) ss.cmd_volume = v;
       else { id.volume = v; identity_save(&id); }
+      dirty = 1;
     }
     if (b & WPAD_BUTTON_1) {
       int m = !ss.muted;
@@ -463,58 +523,82 @@ int main(void) {
       audio_set_gain(ss.volume, m);
       if (!ss.thread_done) ss.cmd_mute = m;
       else { id.muted = m; identity_save(&id); }
-    }
-    if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
-      int d = ss.output_delay_ms + ((b & WPAD_BUTTON_RIGHT) ? 10 : -10);
-      if (d < 0) d = 0;
-      if (d > 5000) d = 5000;
-      if (d != ss.output_delay_ms) {
-        int old = ss.output_delay_ms;
-        ss.output_delay_ms = d;
-        audio_shift_targets((s64)(old - d) * 1000);
-        log_printf("Wiimote output delay %d -> %d ms", old, d);
-        if (!ss.thread_done) ss.cmd_delay = d;
-        else { id.output_delay_ms = d; identity_save(&id); }
-        snprintf(msg, sizeof msg, "Output delay %d ms", d);
-        msg_until = now_us() + 3000000;
-      }
-    }
-    if (b & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
-      int us = cfg.latency_us + ((b & WPAD_BUTTON_UP) ? 250 : -250);
-      if (us < 0) us = 0;
-      if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
-      if (us != cfg.latency_us) {
-        cfg.latency_us = us;
-        audio_set_latency_us(us);
-        save_config();
-        snprintf(msg, sizeof msg, "Wii latency %d.%03d ms saved", us / 1000, us % 1000);
-        msg_until = now_us() + 3000000;
-      }
+      dirty = 1;
     }
     if (b & WPAD_BUTTON_2) {
-      audio_stats_t a2; audio_get_stats(&a2);
-      log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
-                 (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
-                 (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
-                 (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
-                 (unsigned long)a2.underrun_frames);
-      log_printf("USER STATS: viz rx=%lu drop=%lu late=%lu | art img=%lu B=%lu drop=%lu",
-                 (unsigned long)vv.rx, (unsigned long)vv.dropped,
-                 (unsigned long)vv.late, (unsigned long)av.rx_images,
-                 (unsigned long)av.rx_bytes, (unsigned long)av.dropped);
-      log_printf("USER STATS: url=%s dly=%d lat=%d stk=%lu heap=%lu",
-                 resolved_url, ss.output_delay_ms, audio_get_latency_us(),
-                 (unsigned long)stack_free_bytes(),
-                 (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
-      log_flush();
-      snprintf(msg, sizeof msg, "Stats written to log.txt");
+      int m = (art_get_mode() + 1) % 4;
+      art_set_mode(m);
+      cfg.art_mode = art_get_mode();
+      save_config();
+      printf("\x1b[2J");
+      snprintf(msg, sizeof msg, "Cover mode: %s", mode_name(art_get_mode()));
       msg_until = now_us() + 3000000;
+      dirty = 1;
     }
+
+    if (page == 2) {
+      /* Album-art page: steer the cover itself */
+      if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+        int s = art_size + ((b & WPAD_BUTTON_RIGHT) ? ART_STEP : -ART_STEP);
+        if (s < ART_MIN) s = ART_MIN;
+        if (s > ART_MAX) s = ART_MAX;
+        if (s != art_size) {
+          art_size = s; cfg.art_size = s; save_config();
+          snprintf(msg, sizeof msg, "Player cover %d px (art page is %d px)", s, ART_BIG);
+          msg_until = now_us() + 3000000;
+        }
+        dirty = 1;
+      }
+      if (b & WPAD_BUTTON_UP) {
+        art_set_dither(!art_get_dither());
+        cfg.art_dither = art_get_dither(); save_config();
+        snprintf(msg, sizeof msg, "Dither %s", art_get_dither() ? "on" : "off");
+        msg_until = now_us() + 3000000; dirty = 1;
+      }
+      if (b & WPAD_BUTTON_DOWN) {
+        art_set_frame(!art_get_frame());
+        cfg.art_frame = art_get_frame(); save_config();
+        snprintf(msg, sizeof msg, "Frame %s", art_get_frame() ? "on" : "off");
+        msg_until = now_us() + 3000000; dirty = 1;
+      }
+    } else {
+      if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+        int d = ss.output_delay_ms + ((b & WPAD_BUTTON_RIGHT) ? 10 : -10);
+        if (d < 0) d = 0;
+        if (d > 5000) d = 5000;
+        if (d != ss.output_delay_ms) {
+          int old = ss.output_delay_ms;
+          ss.output_delay_ms = d;
+          audio_shift_targets((s64)(old - d) * 1000);
+          log_printf("Wiimote output delay %d -> %d ms", old, d);
+          if (!ss.thread_done) ss.cmd_delay = d;
+          else { id.output_delay_ms = d; identity_save(&id); }
+          snprintf(msg, sizeof msg, "Output delay %d ms", d);
+          msg_until = now_us() + 3000000;
+        }
+        dirty = 1;
+      }
+      if (b & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
+        int us = cfg.latency_us + ((b & WPAD_BUTTON_UP) ? 250 : -250);
+        if (us < 0) us = 0;
+        if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+        if (us != cfg.latency_us) {
+          cfg.latency_us = us;
+          audio_set_latency_us(us);
+          save_config();
+          snprintf(msg, sizeof msg, "Wii latency %d.%03d ms saved", us / 1000, us % 1000);
+          msg_until = now_us() + 3000000;
+        }
+        dirty = 1;
+      }
+    }
+
     if (b & WPAD_BUTTON_A) {
       log_printf("manual reconnect requested");
       manual = 1;
       if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
       else next_try = now_us();
+      dirty = 1;
     }
 
     if (ss.state == SS_READY && !was_ready) { attempts = 0; was_ready = 1; }
@@ -531,6 +615,7 @@ int main(void) {
         reconnecting = 0;
         log_printf("reconnect attempt %d", attempts);
         start_session();
+        dirty = 1;
       }
     }
 
@@ -542,7 +627,7 @@ int main(void) {
       if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
-    if ((frame % 15) == 0) {
+    if (dirty || (frame % 15) == 0) {
       audio_stats_t as; audio_get_stats(&as);
       art_get(&av);
       heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
@@ -574,14 +659,15 @@ int main(void) {
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu art=%lu",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu art=%lu/%lux%lu",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
                    (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
                    (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
-                   (unsigned long)vv.rx, (unsigned long)av.rx_images);
+                   (unsigned long)vv.rx, (unsigned long)av.rx_images,
+                   (unsigned long)av.src_w, (unsigned long)av.src_h);
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }

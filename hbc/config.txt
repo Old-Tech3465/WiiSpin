@@ -1,15 +1,18 @@
 # Sendspin Wii player configuration
 # server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# viz_color       -> 1 ANSI colour bars, 0 plain ASCII
-# art_mode        -> 1 colour album art, 2 ASCII art, 0 off
-# art_flip        -> 1 flip art vertically (correct on hardware), 0 do not
+# art_mode        -> 1 full-colour pixels (65536 colours), 2 retro 16-colour,
+#                    3 ascii, 0 off
+# art_dither      -> 1 ordered dither, smoother gradients
+# art_frame       -> 1 derived frame + shadow around the cover
+# art_size        -> player-page cover size in pixels (96..176, step 16)
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
-viz_color=1
 art_mode=1
-art_flip=1
+art_dither=1
+art_frame=1
+art_size=176
