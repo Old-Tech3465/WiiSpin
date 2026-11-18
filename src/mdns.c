@@ -273,7 +273,7 @@ static void fill_from_tcp(mdns_result_t *r, u32 addr) {
   snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
   r->port = SPIN_PORT;
   snprintf(r->path, sizeof r->path, "/sendspin");
-  snprintf(r->name, sizeof r->name, "Sendspin @ %s", r->host);
+  snprintf(r->name, sizeof r->name, "Sendspin @ %.52s", r->host);
   r->via_mdns = 0;
   log_printf("tcp discovery: %s:%d%s (port/path assumed)", r->host, r->port, r->path);
 }

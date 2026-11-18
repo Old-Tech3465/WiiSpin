@@ -101,7 +101,7 @@ static u32 stack_free_bytes(void) {
   return i;
 }
 
-sstatic void resolve_server(void) {
+static void resolve_server(void) {
   if (strcasecmp(cfg.url, "auto") != 0) {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
     snprintf(discovery_info, sizeof discovery_info, "manual URL");
