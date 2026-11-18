@@ -113,7 +113,7 @@ static void fill_block(u8 *out) {
       gap_run++;
       if (head == tail) { st.underrun_frames++; starve_run++; }
       else { st.gap_frames++; starve_run = 0; }
-      if (gap_run == 480)
+      if (gap_run == 480 && head == tail)
         log_event(LEV_STARVE, st.underrun_frames, st.gap_frames, 0);
       if (gap_run <= 4) { l = last_l; r = last_r; } else { l = 0; r = 0; }
     } else { gap_run = 0; starve_run = 0; }
