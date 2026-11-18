@@ -101,14 +101,13 @@ static u32 stack_free_bytes(void) {
   return i;
 }
 
-static void resolve_server(void) {
+sstatic void resolve_server(void) {
   if (strcasecmp(cfg.url, "auto") != 0) {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
     snprintf(discovery_info, sizeof discovery_info, "manual URL");
     return;
   }
-  /* Use the fallback URL's host as a unicast mDNS hint - avoids needing
-     multicast to work at all on the Wii / the access point. */
+  /* Hint host from the fallback URL; local IP lets discovery sweep the /24. */
   char hint[64] = "";
   const char *h = strstr(cfg.fallback, "://");
   h = h ? h + 3 : cfg.fallback;
@@ -120,14 +119,15 @@ static void resolve_server(void) {
     hint[n] = 0;
   }
 
-  row(4, "  Searching for a Sendspin server (mDNS)...");
+  row(4, "  Searching for a Sendspin server...");
   mdns_result_t m;
-  if (mdns_find_sendspin(&m, 6000, hint) == 0) {
+  if (mdns_find_sendspin(&m, 12000, hint, ip_str) == 0) {
     snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
-    snprintf(discovery_info, sizeof discovery_info, "mDNS: %s", m.name);
+    snprintf(discovery_info, sizeof discovery_info, "%s: %s",
+             m.via_mdns ? "mDNS" : "TCP scan", m.name);
   } else {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
-    snprintf(discovery_info, sizeof discovery_info, "mDNS failed -> fallback");
+    snprintf(discovery_info, sizeof discovery_info, "discovery failed -> fallback");
   }
 }
 

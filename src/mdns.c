@@ -4,6 +4,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <strings.h>
 #include <errno.h>
@@ -15,18 +16,19 @@
 #define MDNS_ADDR "224.0.0.251"
 #define MDNS_PORT 5353
 #define SVC       "_sendspin-server._tcp.local"
-#define QUERY_ID  0x1234      /* non-zero + ephemeral source port => legacy query */
+#define QUERY_ID  0x1234
+#define SPIN_PORT 8927          /* spec-recommended Sendspin server port */
+#define BATCH     6             /* concurrent TCP probes (lwIP conn limit) */
 
 typedef struct {
-  char instance[256];
-  char target[256];
+  char instance[256], target[256];
   int  port;
-  char path[128];
-  char name[64];
+  char path[128], name[64];
   u32  addr;
   int  have_ptr, have_srv, have_a;
 } ctx_t;
 
+/* ---------- DNS helpers ---------- */
 static int put_name(u8 *p, int cap, int off, const char *name) {
   const char *s = name;
   while (*s) {
@@ -76,12 +78,11 @@ static int build_query(u8 *q, int cap, const char *name, int qtype) {
   if (cap < 512) return -1;
   memset(q, 0, 12);
   q[0] = (u8)(QUERY_ID >> 8); q[1] = (u8)QUERY_ID;
-  q[2] = 0x00; q[3] = 0x00;
-  q[5] = 1;                              /* QDCOUNT = 1 */
+  q[5] = 1;
   int off = put_name(q, cap, 12, name);
   if (off < 0 || off + 4 > cap) return -1;
   q[off++] = 0; q[off++] = (u8)qtype;
-  q[off++] = 0; q[off++] = 1;            /* QCLASS = IN, no QU bit (legacy) */
+  q[off++] = 0; q[off++] = 1;
   return off;
 }
 
@@ -107,14 +108,12 @@ static void parse_response(const u8 *pkt, int len, ctx_t *c) {
   int ar = (pkt[10] << 8) | pkt[11];
   int off = 12;
   char tmp[256];
-
   for (int i = 0; i < qd; i++) {
     int nx;
     if (get_name(pkt, len, off, tmp, sizeof tmp, &nx) < 0) return;
     off = nx + 4;
     if (off > len) return;
   }
-
   int total = an + ns + ar;
   for (int i = 0; i < total; i++) {
     char nm[256];
@@ -128,7 +127,6 @@ static void parse_response(const u8 *pkt, int len, ctx_t *c) {
     if (rdlen < 0 || off + rdlen > len) return;
     int rd = off;
     off += rdlen;
-
     if (type == 12 && !strcasecmp(nm, SVC)) {
       if (get_name(pkt, len, rd, c->instance, sizeof c->instance, NULL) == 0)
         c->have_ptr = 1;
@@ -153,129 +151,219 @@ static void parse_response(const u8 *pkt, int len, ctx_t *c) {
   }
 }
 
-/* One query to one destination. No bind anywhere: sendto() implicitly binds. */
-static int send_query(int s, u32 dst_addr, const char *name, int qtype, int quiet) {
-  u8 q[512];
-  int n = build_query(q, sizeof q, name, qtype);
-  if (n < 0) return -1;
-  struct sockaddr_in dst;
-  memset(&dst, 0, sizeof dst);
-  dst.sin_family = AF_INET;
-  dst.sin_port = htons(MDNS_PORT);
-  dst.sin_addr.s_addr = dst_addr;
-  int sent = sendto(s, q, n, 0, (struct sockaddr*)&dst, sizeof dst);
-  if (sent < 0) {
-    if (!quiet) {
-      const u8 *a = (const u8*)&dst_addr;
-      log_printf("mdns: sendto %u.%u.%u.%u failed errno=%d",
-                 a[0], a[1], a[2], a[3], errno);
-    }
-    return -1;
-  }
-  return 0;
+static void fill_from_ctx(mdns_result_t *r, const ctx_t *c) {
+  const u8 *a = (const u8*)&c->addr;
+  snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+  r->port = c->port;
+  snprintf(r->path, sizeof r->path, "%s", c->path[0] ? c->path : "/sendspin");
+  snprintf(r->name, sizeof r->name, "%s", c->name[0] ? c->name : r->host);
+  r->via_mdns = 1;
 }
 
-int mdns_find_sendspin(mdns_result_t *r, int timeout_ms, const char *hint_host) {
-  memset(r, 0, sizeof *r);
+/* ---------- stage 1: mDNS over UDP ---------- */
+static int try_mdns(mdns_result_t *r, int budget_ms, u32 hint, u32 local) {
   ctx_t c;
   memset(&c, 0, sizeof c);
 
   int s = socket(AF_INET, SOCK_DGRAM, 0);
-  if (s < 0) { log_printf("mdns: socket failed errno=%d", errno); return -1; }
+  if (s < 0) { log_printf("mdns: UDP socket failed errno=%d", errno); return -1; }
 
-  u32 hint = 0;
-  if (hint_host && hint_host[0]) {
-    hint = inet_addr(hint_host);
-    if (hint == INADDR_NONE) hint = 0;
+  /* Bind to the real interface address, not 0.0.0.0 - lwIP needs a source IP. */
+  struct sockaddr_in la;
+  memset(&la, 0, sizeof la);
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = local ? local : htonl(INADDR_ANY);
+  la.sin_port = 0;
+  if (bind(s, (struct sockaddr*)&la, sizeof la) < 0)
+    log_printf("mdns: bind failed errno=%d (continuing)", errno);
+
+  struct sockaddr_in dst;
+  memset(&dst, 0, sizeof dst);
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(MDNS_PORT);
+  dst.sin_addr.s_addr = hint ? hint : inet_addr(MDNS_ADDR);
+
+  u8 q[512];
+  int qlen = build_query(q, sizeof q, SVC, 12);
+  if (qlen < 0) { close(s); return -1; }
+
+  int sent_ok = 0;
+  /* Attempt A: connected UDP + send() (different lwIP path than sendto). */
+  if (connect(s, (struct sockaddr*)&dst, sizeof dst) == 0) {
+    if (send(s, q, qlen, 0) == qlen) sent_ok = 1;
+    else log_printf("mdns: connected send failed errno=%d", errno);
+  } else {
+    log_printf("mdns: UDP connect failed errno=%d", errno);
   }
-  u32 mcast = inet_addr(MDNS_ADDR);
+  /* Attempt B: classic sendto to the multicast group. */
+  struct sockaddr_in mc;
+  memset(&mc, 0, sizeof mc);
+  mc.sin_family = AF_INET;
+  mc.sin_port = htons(MDNS_PORT);
+  mc.sin_addr.s_addr = inet_addr(MDNS_ADDR);
+  if (sendto(s, q, qlen, 0, (struct sockaddr*)&mc, sizeof mc) == qlen) sent_ok = 1;
+  else if (!sent_ok) log_printf("mdns: sendto failed errno=%d", errno);
 
-  s64 start = now_us();
-  s64 deadline = start + (s64)timeout_ms * 1000;
-  s64 next_send = 0;
-  int logged_port = 0, logged_reply = 0;
-  int sweep_host = 1, sweep_started = 0;
-  u32 local_addr = 0;
+  if (!sent_ok) {
+    log_printf("mdns: UDP unavailable, switching to TCP discovery");
+    close(s);
+    return -1;
+  }
+  log_printf("mdns: query sent, listening %d ms", budget_ms);
+
+  s64 deadline = now_us() + (s64)budget_ms * 1000;
   int rc = -1;
-
   while (now_us() < deadline) {
-    /* Stage 1+2: unicast to the hint, and multicast. Retry every 700 ms. */
-    if (now_us() >= next_send) {
-      int need_a = (c.have_srv && !c.have_a);
-      const char *nm = need_a ? c.target : SVC;
-      int qt = need_a ? 1 : 12;
-      if (hint) send_query(s, hint, nm, qt, 0);
-      send_query(s, mcast, nm, qt, 0);
-      log_printf("mdns: query %s (%s) hint=%s", nm, need_a ? "A" : "PTR",
-                 hint ? hint_host : "none");
-      next_send = now_us() + 700000;
-
-      if (!logged_port) {
-        logged_port = 1;
-        struct sockaddr_in me;
-        socklen_t ml = sizeof me;
-        if (getsockname(s, (struct sockaddr*)&me, &ml) == 0) {
-          local_addr = me.sin_addr.s_addr;
-          const u8 *a = (const u8*)&local_addr;
-          log_printf("mdns: local %u.%u.%u.%u port %u (legacy needs != 5353)",
-                     a[0], a[1], a[2], a[3], (unsigned)ntohs(me.sin_port));
-        } else {
-          log_printf("mdns: getsockname failed errno=%d", errno);
-        }
-      }
-    }
-
-    /* Stage 3: after 1.5 s with no answer, sweep the local /24 by unicast. */
-    if (!sweep_started && !c.have_srv && now_us() - start > 1500000 && local_addr) {
-      sweep_started = 1;
-      sweep_host = 1;
-      log_printf("mdns: no answer yet, sweeping local /24 by unicast");
-    }
-    if (sweep_started && sweep_host <= 254) {
-      for (int k = 0; k < 32 && sweep_host <= 254; k++, sweep_host++) {
-        u32 a = local_addr;
-        ((u8*)&a)[3] = (u8)sweep_host;      /* network-order last octet */
-        if (a == local_addr || a == hint) continue;
-        send_query(s, a, SVC, 12, 1);
-      }
-    }
-
     struct pollfd pf;
     pf.fd = s; pf.events = POLLIN; pf.revents = 0;
-    int pr = poll(&pf, 1, 60);
-    if (pr <= 0 || !(pf.revents & POLLIN)) continue;
-
+    if (poll(&pf, 1, 100) <= 0 || !(pf.revents & POLLIN)) continue;
     u8 pkt[1500];
     struct sockaddr_in from;
     socklen_t fl = sizeof from;
     int n = recvfrom(s, pkt, sizeof pkt, 0, (struct sockaddr*)&from, &fl);
     if (n < 12) continue;
-    if (!logged_reply) {
-      logged_reply = 1;
-      const u8 *fa = (const u8*)&from.sin_addr;
-      log_printf("mdns: reply %d B from %u.%u.%u.%u", n, fa[0], fa[1], fa[2], fa[3]);
-    }
+    const u8 *fa = (const u8*)&from.sin_addr;
+    log_printf("mdns: reply %d B from %u.%u.%u.%u", n, fa[0], fa[1], fa[2], fa[3]);
     parse_response(pkt, n, &c);
-
     if (c.have_srv && c.have_a && c.port > 0) {
-      const u8 *a = (const u8*)&c.addr;
-      snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
-      r->port = c.port;
-      snprintf(r->path, sizeof r->path, "%s", c.path[0] ? c.path : "/sendspin");
-      if (c.name[0]) snprintf(r->name, sizeof r->name, "%s", c.name);
-      else snprintf(r->name, sizeof r->name, "%s", r->host);
+      fill_from_ctx(r, &c);
       log_printf("mdns: %s -> %s:%d%s", r->name, r->host, r->port, r->path);
       rc = 0;
       break;
     }
-    /* got SRV but no A: ask for the address immediately */
-    if (c.have_srv && !c.have_a) next_send = 0;
   }
-
   close(s);
   if (rc < 0)
-    log_printf("mdns: no server in %d ms (ptr=%d srv=%d a=%d sweep=%d reply=%d)",
-               timeout_ms, c.have_ptr, c.have_srv, c.have_a,
-               sweep_started, logged_reply);
+    log_printf("mdns: no answer (ptr=%d srv=%d a=%d)", c.have_ptr, c.have_srv, c.have_a);
   return rc;
+}
+
+/* ---------- stage 2: TCP probe of port 8927 ---------- */
+static int nb_socket(void) {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return -1;
+  int fl = fcntl(s, F_GETFL, 0);
+  if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) < 0) {
+    close(s);
+    return -1;
+  }
+  return s;
+}
+
+static void addr_in(struct sockaddr_in *sa, u32 addr, int port) {
+  memset(sa, 0, sizeof *sa);
+  sa->sin_family = AF_INET;
+  sa->sin_port = htons((u16)port);
+  sa->sin_addr.s_addr = addr;
+}
+
+/* Blocking single probe - used for the hint, where the host is likely alive. */
+static int tcp_probe_blocking(u32 addr, int port) {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return -1;
+  struct sockaddr_in sa;
+  addr_in(&sa, addr, port);
+  int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
+  close(s);
+  return rc == 0 ? 0 : -1;
+}
+
+static void fill_from_tcp(mdns_result_t *r, u32 addr) {
+  const u8 *a = (const u8*)&addr;
+  snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+  r->port = SPIN_PORT;
+  snprintf(r->path, sizeof r->path, "/sendspin");
+  snprintf(r->name, sizeof r->name, "Sendspin @ %s", r->host);
+  r->via_mdns = 0;
+  log_printf("tcp discovery: %s:%d%s (port/path assumed)", r->host, r->port, r->path);
+}
+
+static int tcp_discover(mdns_result_t *r, s64 deadline, u32 hint, u32 local) {
+  if (hint) {
+    if (tcp_probe_blocking(hint, SPIN_PORT) == 0) {
+      fill_from_tcp(r, hint);
+      return 0;
+    }
+    log_printf("tcp discovery: hint host not listening on %d", SPIN_PORT);
+  }
+  if (!local) {
+    log_printf("tcp discovery: no local IP, cannot sweep");
+    return -1;
+  }
+
+  const u8 *lb = (const u8*)&local;
+  int self_last = lb[3];
+  log_printf("tcp discovery: sweeping %u.%u.%u.1-254 port %d", lb[0], lb[1], lb[2], SPIN_PORT);
+
+  int host = 1;
+  while (host <= 254 && now_us() < deadline) {
+    int socks[BATCH];
+    u32 addrs[BATCH];
+    int n = 0;
+    for (; n < BATCH && host <= 254; host++) {
+      if (host == self_last) continue;
+      u32 a = local;
+      ((u8*)&a)[3] = (u8)host;
+      if (a == hint) continue;
+      int s = nb_socket();
+      if (s < 0) continue;
+      struct sockaddr_in sa;
+      addr_in(&sa, a, SPIN_PORT);
+      int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
+      if (rc == 0) {
+        close(s);
+        for (int k = 0; k < n; k++) close(socks[k]);
+        fill_from_tcp(r, a);
+        return 0;
+      }
+      if (errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EAGAIN) {
+        socks[n] = s;
+        addrs[n] = a;
+        n++;
+      } else {
+        close(s);
+      }
+    }
+    if (n == 0) continue;
+
+    struct pollfd pf[BATCH];
+    for (int k = 0; k < n; k++) {
+      pf[k].fd = socks[k];
+      pf[k].events = POLLOUT;
+      pf[k].revents = 0;
+    }
+    poll(pf, n, 150);
+    int found = -1;
+    for (int k = 0; k < n; k++) {
+      int err = -1;
+      socklen_t el = sizeof err;
+      if (getsockopt(socks[k], SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0)
+        found = k;
+      close(socks[k]);
+    }
+    if (found >= 0) {
+      fill_from_tcp(r, addrs[found]);
+      return 0;
+    }
+  }
+  log_printf("tcp discovery: nothing listening on port %d", SPIN_PORT);
+  return -1;
+}
+
+int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
+                       const char *hint_host, const char *local_ip) {
+  memset(r, 0, sizeof *r);
+  u32 hint = 0, local = 0;
+  if (hint_host && hint_host[0]) {
+    hint = inet_addr(hint_host);
+    if (hint == INADDR_NONE) hint = 0;
+  }
+  if (local_ip && local_ip[0]) {
+    local = inet_addr(local_ip);
+    if (local == INADDR_NONE) local = 0;
+  }
+
+  s64 deadline = now_us() + (s64)timeout_ms * 1000;
+  if (try_mdns(r, 1200, hint, local) == 0) return 0;
+  return tcp_discover(r, deadline, hint, local);
 }
