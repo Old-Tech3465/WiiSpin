@@ -10,10 +10,17 @@ SOURCES  := src third_party
 DATA     :=
 INCLUDES := src third_party
 
-# --- optional Wii disc-slot LED -------------------------------------------
-WIILIGHT_DIR  := third_party/wiilight
-HAVE_WIILIGHT := $(if $(and $(wildcard $(WIILIGHT_DIR)/wiilight.h),\
-                            $(wildcard $(WIILIGHT_DIR)/libwiilight.a)),1,0)
+# --- optional Wii disc-slot LED (libwiilight by Cboomf, Beta 1) ------------
+# Two supported locations:
+#   vendor/wiilight/{wiilight.h,libwiilight.a}                    <- committed, CI
+#   $(DEVKITPRO)/libogc/include/wiilight.h + lib/wii/libwiilight.a <- local install
+# third_party/ is gitignored (fetched sources), so the library lives in vendor/.
+WIILIGHT_VENDOR := vendor/wiilight
+HAVE_VENDOR := $(if $(and $(wildcard $(WIILIGHT_VENDOR)/wiilight.h),\
+                          $(wildcard $(WIILIGHT_VENDOR)/libwiilight.a)),1,0)
+HAVE_SYSTEM := $(if $(and $(wildcard $(DEVKITPRO)/libogc/include/wiilight.h),\
+                          $(wildcard $(DEVKITPRO)/libogc/lib/wii/libwiilight.a)),1,0)
+HAVE_WIILIGHT := $(if $(filter 00,$(HAVE_VENDOR)$(HAVE_SYSTEM)),0,1)
 
 CFLAGS   = -g -O2 -Wall $(MACHDEP) $(INCLUDE)
 CXXFLAGS = $(CFLAGS)
@@ -22,11 +29,13 @@ LDFLAGS  = $(MACHDEP) -Wl,-Map,$(notdir $@).map
 LIBS    := -lfat -lwiiuse -lbte -logc -lm
 LIBDIRS := $(PORTLIBS)
 
-ifeq ($(HAVE_WIILIGHT),1)
-CFLAGS   += -DENABLE_WIILIGHT
-INCLUDES += $(WIILIGHT_DIR)
-LIBS     := -lwiilight $(LIBS)
-LIBDIRS  += $(WIILIGHT_DIR)
+ifneq ($(HAVE_VENDOR)$(HAVE_SYSTEM),00)
+CFLAGS += -DENABLE_WIILIGHT
+LIBS   := -lwiilight $(LIBS)
+ifeq ($(HAVE_VENDOR),1)
+INCLUDES += $(WIILIGHT_VENDOR)
+LIBDIRS  += $(WIILIGHT_VENDOR)
+endif
 endif
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -55,18 +64,19 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
 ifeq ($(HAVE_WIILIGHT),1)
-	@echo ">>> disc-slot LED: ENABLED (libwiilight found)"
+	@echo ">>> disc-slot LED: BUILT IN (vendor=$(HAVE_VENDOR) libogc=$(HAVE_SYSTEM))"
+	@echo ">>> It stays off until disc_light=1 or you hold B and tap 2."
 else
-	@echo ">>> disc-slot LED: DISABLED - the LED will not light."
-	@echo ">>> To enable, place these two files and rebuild:"
-	@echo ">>>   $(WIILIGHT_DIR)/wiilight.h"
-	@echo ">>>   $(WIILIGHT_DIR)/libwiilight.a"
+	@echo ">>> disc-slot LED: NOT BUILT IN - the LED cannot light."
+	@echo ">>> Commit these two files to enable it:"
+	@echo ">>>   $(WIILIGHT_VENDOR)/wiilight.h"
+	@echo ">>>   $(WIILIGHT_VENDOR)/libwiilight.a"
 endif
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 wiilight-status:
-	@echo "HAVE_WIILIGHT=$(HAVE_WIILIGHT)"
-	@ls -l $(WIILIGHT_DIR) 2>/dev/null || echo "no $(WIILIGHT_DIR) directory"
+	@echo "HAVE_VENDOR=$(HAVE_VENDOR)  HAVE_SYSTEM=$(HAVE_SYSTEM)  HAVE_WIILIGHT=$(HAVE_WIILIGHT)"
+	@ls -l $(WIILIGHT_VENDOR) 2>/dev/null || echo "no $(WIILIGHT_VENDOR) directory"
 
 clean:
 	@echo clean ...

@@ -17,29 +17,42 @@ static void mix_hash(sym_t *s, const u8 *d, size_t n) {
   SHA256_CTX c; sha256_init(&c);
   sha256_update(&c, s->h, 32); sha256_update(&c, d, n); sha256_final(&c, s->h);
 }
+
 static void mix_key(sym_t *s, const u8 *ikm, size_t n) {
   u8 out[2][32]; hkdf(s->ck, ikm, n, out, 2);
   memcpy(s->ck, out[0], 32); memcpy(s->k, out[1], 32); s->n = 0; s->has_key = 1;
 }
+
 static void mix_key_and_hash(sym_t *s, const u8 *ikm, size_t n) {
   u8 out[3][32]; hkdf(s->ck, ikm, n, out, 3);
   memcpy(s->ck, out[0], 32); mix_hash(s, out[1], 32);
   memcpy(s->k, out[2], 32); s->n = 0; s->has_key = 1;
 }
+
 static int dh(const u8 priv[32], const u8 pub[32], u8 shared[32]) {
   crypto_x25519(shared, priv, pub);
-  u8 nz = 0; for (int i = 0; i < 32; i++) nz |= shared[i];
+  u8 nz = 0;
+  for (int i = 0; i < 32; i++) nz |= shared[i];
   return nz ? 0 : -1;   /* reject all-zero shared secret, like the Java code */
 }
+
 static int enc_hash(sym_t *s, const u8 *pt, size_t n, u8 *ct, size_t *ctlen) {
   if (!s->has_key) { memcpy(ct, pt, n); *ctlen = n; }
   else *ctlen = aead_seal(s->k, s->n, s->h, 32, pt, n, ct);
-  s->n++; mix_hash(s, ct, *ctlen); return 0;
+  s->n++;
+  mix_hash(s, ct, *ctlen);
+  return 0;
 }
+
 static int dec_hash(sym_t *s, const u8 *ct, size_t n, u8 *pt, int *ptlen) {
   if (!s->has_key) { memcpy(pt, ct, n); *ptlen = (int)n; }
-  else { *ptlen = aead_open(s->k, s->n, s->h, 32, ct, n, pt); if (*ptlen < 0) return -1; }
-  s->n++; mix_hash(s, ct, n); return 0;
+  else {
+    *ptlen = aead_open(s->k, s->n, s->h, 32, ct, n, pt);
+    if (*ptlen < 0) return -1;
+  }
+  s->n++;
+  mix_hash(s, ct, n);
+  return 0;
 }
 
 static void psk_id(const u8 psk[32], char out[44]) {
@@ -98,9 +111,10 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
     if (!strcmp(id, jid->valuestring)) { sel = &cands[i]; break; }
   }
   cJSON_Delete(j);
+
   const u8 *psk = sel ? sel->psk : SENTINEL_PSK;
   int mismatch = sel == NULL;
-  if (mismatch && !allow_fallback) return -1;             /* no fallback on re-handshake */
+  if (mismatch && !allow_fallback) return -1;         /* no fallback on re-handshake */
   if (sel && !strcmp(sel->category, "lt") && strcmp(sel->server_id, sid)) return -1;
 
   /* <- e, ee, se, psk2 */
@@ -132,11 +146,14 @@ int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
 /* transport: plaintext = [type byte][payload], AD empty. net thread only. */
 size_t noise_seal(noise_cipher *c, u8 type, const u8 *payload, size_t len, u8 *out) {
   static u8 pt[65535];
-  pt[0] = type; memcpy(pt + 1, payload, len);
+  if (len > sizeof pt - 1) return 0;    /* caller must treat 0 as failure */
+  pt[0] = type;
+  memcpy(pt + 1, payload, len);
   size_t n = aead_seal(c->key, c->n, NULL, 0, pt, len + 1, out);
   c->n++;
   return n;
 }
+
 int noise_open(noise_cipher *c, const u8 *in, size_t inlen, u8 *out, u8 *type) {
   static u8 pt[65535];
   if (inlen > 65535 || inlen < 17) return -1;

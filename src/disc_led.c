@@ -5,14 +5,14 @@
 #include <wiilight.h>
 #endif
 
-#define BEAT_DECAY_US 200000
-#define TEST_DECAY_US 1000000
-#define LEVEL_STEPS   16
+#define BEAT_DECAY_US 200000      /* beat fade-out */
+#define TEST_DECAY_US 1000000     /* self-test: 1 s */
+#define LEVEL_STEPS   16          /* quantise so IOS sees ~8 calls per beat */
 #define PEAK_NORMAL   170
 #define PEAK_DOWNBEAT 255
 
-static int inited;
-static int enabled = 1;
+static int started;               /* WIILIGHT_Init() called - NEVER twice */
+static int enabled;
 static int testing;
 static s64 pulse_us = -1;
 static s64 decay_us = BEAT_DECAY_US;
@@ -27,31 +27,44 @@ int disc_led_available(void) {
 #endif
 }
 
+#ifdef ENABLE_WIILIGHT
+/* SetLevel returns int, GetLevel reads back. Log both during a self-test so a
+   dark LED can be diagnosed without guessing. */
+static void apply_level(int level, int verbose) {
+  int rc = WIILIGHT_SetLevel(level);
+  if (level > 0) WIILIGHT_TurnOn();
+  else WIILIGHT_TurnOff();
+  if (verbose)
+    log_printf("disc led: SetLevel(%d) -> %d, GetLevel() = %d",
+               level, rc, WIILIGHT_GetLevel());
+}
+#endif
+
+/* Idempotent. libwiilight spawns an LWP thread that cannot be stopped, so
+   Init must happen at most once per process. */
 void disc_led_init(void) {
 #ifdef ENABLE_WIILIGHT
+  if (started) return;
   WIILIGHT_Init();
-  WIILIGHT_SetLevel(0);
-  WIILIGHT_TurnOff();
-  inited = 1;
+  started = 1;
   last_sent = -1;
-  log_printf("disc led: libwiilight initialised");
+  apply_level(0, 1);
+  log_printf("disc led: libwiilight initialised (worker thread started)");
 #else
-  inited = 0;
-  log_printf("disc led: NOT BUILT - add third_party/wiilight/{wiilight.h,libwiilight.a}");
+  log_printf("disc led: NOT BUILT IN - commit vendor/wiilight/{wiilight.h,libwiilight.a}");
 #endif
 }
 
 void disc_led_shutdown(void) {
 #ifdef ENABLE_WIILIGHT
-  if (inited) {
-    WIILIGHT_SetLevel(0);
-    WIILIGHT_TurnOff();
-  }
+  if (started) apply_level(0, 0);
 #endif
-  inited = 0;
+  enabled = 0;
   testing = 0;
   pulse_us = -1;
   last_sent = -1;
+  /* 'started' stays set: the library thread is still alive and must not be
+     re-initialised. */
 }
 
 void disc_led_set_enabled(int on) {
@@ -59,45 +72,46 @@ void disc_led_set_enabled(int on) {
   if (!enabled && !testing) {
     pulse_us = -1;
 #ifdef ENABLE_WIILIGHT
-    if (inited) { WIILIGHT_SetLevel(0); WIILIGHT_TurnOff(); }
+    if (started) { apply_level(0, 0); last_sent = 0; }
 #endif
-    last_sent = -1;
   }
-  log_printf("disc led: %s", enabled ? "enabled" : "disabled");
+  log_printf("disc led: beat pulsing %s", enabled ? "enabled" : "disabled");
 }
 
 int disc_led_enabled(void) { return enabled; }
 
 void disc_led_beat(int downbeat) {
-  if (!inited || !enabled || testing) return;
+  if (!started || !enabled || testing) return;
   pulse_us = now_us();
   decay_us = BEAT_DECAY_US;
   peak = downbeat ? PEAK_DOWNBEAT : PEAK_NORMAL;
 }
 
 void disc_led_test(void) {
-  if (!inited) {
-    log_printf("disc led test: unavailable (libwiilight not built in)");
+  if (!started) {
+    log_printf("disc led test: unavailable (hold B + tap 2 to enable first)");
     return;
   }
   testing = 1;
   pulse_us = now_us();
   decay_us = TEST_DECAY_US;
   peak = 255;
+  last_sent = -1;
   log_printf("disc led test: 1 s full-brightness pulse");
 }
 
 void disc_led_tick(void) {
 #ifdef ENABLE_WIILIGHT
-  if (!inited) return;
+  if (!started) return;
   if (!enabled && !testing) return;
 
-  int level = 0;
+  int level = 0, ended = 0;
   if (pulse_us >= 0) {
     s64 age = now_us() - pulse_us;
     if (age < 0) age = 0;
     if (age >= decay_us) {
       pulse_us = -1;
+      ended = testing;
       testing = 0;
     } else {
       s64 l = (s64)peak * (decay_us - age) / decay_us;
@@ -108,14 +122,8 @@ void disc_led_tick(void) {
   }
 
   if (level == last_sent) return;   /* only talk to IOS when the step changes */
+  int verbose = testing || ended;
   last_sent = level;
-
-  if (level > 0) {
-    WIILIGHT_SetLevel(level);
-    WIILIGHT_TurnOn();
-  } else {
-    WIILIGHT_SetLevel(0);
-    WIILIGHT_TurnOff();
-  }
+  apply_level(level, verbose);
 #endif
 }

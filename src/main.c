@@ -41,7 +41,7 @@ typedef struct {
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1
+  AUDIO_LATENCY_DEFAULT_US, 1, 0        /* disc_light defaults OFF */
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -52,9 +52,10 @@ static void save_config(void) {
              "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
              "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
              "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
-             "# disc_light      -> 1 pulse the disc-slot LED on the beat\n"
-             "#                    (needs libwiilight at build time; hold + tap -\n"
-             "#                     on the Wiimote to test it)\n"
+             "# disc_light      -> 1 pulse the disc-slot LED on the beat. Needs\n"
+             "#                    libwiilight built in. Off by default because the\n"
+             "#                    library starts a thread that cannot be stopped.\n"
+             "#                    Hold B + tap 2 toggles it, hold + tap - tests it.\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
              "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
              "viz_color=%d\ndisc_light=%d\n",
@@ -179,7 +180,7 @@ static void position_line(char *out, size_t cap) {
   s64 pos = sendspin_position_ms(&ss);
   if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
   s64 dur = ss.meta_cur.duration_ms;
-  char a[24], b[24], bar[32];
+  char a[16], b[16], bar[20];
   fmt_time(pos, a, sizeof a);
   fmt_time(dur > 0 ? dur : -1, b, sizeof b);
   const int n = 16;
@@ -188,7 +189,8 @@ static void position_line(char *out, size_t cap) {
   if (filled > n) filled = n;
   for (int i = 0; i < n; i++) bar[i] = (i < filled) ? '#' : '-';
   bar[n] = 0;
-  snprintf(out, cap, "%s / %s [%s]", a, b, bar);
+  /* precisions bound every field so -Wformat-truncation can prove it fits */
+  snprintf(out, cap, "%.7s / %.7s [%.16s]", a, b, bar);
 }
 
 static void draw_spectrum(const viz_view_t *v) {
@@ -216,7 +218,7 @@ static void draw_spectrum(const viz_view_t *v) {
 }
 
 static void draw_level(const viz_view_t *v) {
-  char bar[32], pk[8];
+  char bar[24], pk[8];
   const int n = 20, pn = 5;
   int f = (v->loudness * n + 32767) / 65535;
   if (f > n) f = n;
@@ -237,7 +239,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
 
-  row(1, "  SENDSPIN  Wii Player 1.3                              [B] Setup");
+  row(1, "  SENDSPIN  Wii Player 1.4                              [B] Setup");
   rule(2);
   row(3, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
@@ -255,17 +257,17 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   blank(14);
 
   if (v->active) {
-    row(15, "  SPECTRUM  %d bins/%d Hz   beats %lu   disc LED %s",
+    row(15, "  SPECTRUM %d bins/%d Hz  beats %lu  disc LED %s",
         v->n_bins, v->rate_max, (unsigned long)beat_total, led_state());
     draw_spectrum(v);
     draw_level(v);
   } else {
-    row(15, "  SPECTRUM  %s   disc LED %s",
-        ss.viz_role ? "waiting for stream..." : "role not activated", led_state());
+    row(15, "  SPECTRUM %s  disc LED %s",
+        ss.viz_role ? "waiting..." : "role off", led_state());
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  +&- LED test  A recon  B setup  HOME");
+  row(24, "  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME exit");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -304,7 +306,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(18, "    %.74s", token);
   row(19, "    %s", token + 74);
   blank(20);
-  row(21, "    Hold + and tap - to test the disc LED (1 s full brightness)");
+  row(21, "    Hold B + tap 2: disc LED on/off    Hold + tap -: 1 s test");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
@@ -325,7 +327,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.3");
+  row(1, "  SENDSPIN  Wii Player 1.4");
   rule(2);
   row(4, "  Starting up...");
 
@@ -338,14 +340,18 @@ int main(void) {
   log_open();
   viz_init();
 
-  disc_led_init();
-  disc_led_set_enabled(cfg.disc_light);
-
-  log_printf("build 1.3: disc LED only (screen flash removed)");
+  log_printf("build 1.4: vendor libwiilight, gated disc LED, warning-free");
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+
+  /* Only start the libwiilight worker thread if the user has opted in.
+     It cannot be stopped once running, so this must not happen by default. */
+  if (cfg.disc_light && disc_led_available()) disc_led_init();
+  disc_led_set_enabled(cfg.disc_light);
   if (!disc_led_available())
-    log_printf("WARN: disc LED inert - libwiilight was not present at build time");
+    log_printf("WARN: disc LED not built in - vendor/wiilight files missing");
+  else if (!cfg.disc_light)
+    log_printf("disc led: off by default; hold B + tap 2 to enable");
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();
@@ -397,11 +403,24 @@ int main(void) {
     u32 held = WPAD_ButtonsHeld(0);
     int dirty = 0;
 
-    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
-    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; dirty = 1; }
+    /* Hold B + tap 2: toggle disc-LED beat pulsing. Swallow the 2 bit so the
+       stats dump doesn't also fire. Runs before the plain-B page switch. */
+    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_2)) {
+      cfg.disc_light = !cfg.disc_light;
+      if (cfg.disc_light) disc_led_init();     /* idempotent */
+      disc_led_set_enabled(cfg.disc_light);
+      save_config();
+      snprintf(msg, sizeof msg, "Disc LED %s%s",
+               cfg.disc_light ? "ON" : "OFF",
+               disc_led_available() ? "" : " (libwiilight not built in)");
+      msg_until = now_us() + 4000000;
+      log_printf("disc LED toggled: %s", msg);
+      b &= ~WPAD_BUTTON_2;
+      dirty = 1;
+    }
 
-    /* Hold + and tap - (or the reverse) fires the LED self-test.
-       Runs before the volume handler so we can swallow the button bits. */
+    /* Hold + and tap - (or the reverse): 1 s full-brightness self-test.
+       Swallow both bits so volume is untouched. */
     if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
         ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
       disc_led_test();
@@ -411,6 +430,9 @@ int main(void) {
       b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
       dirty = 1;
     }
+
+    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; dirty = 1; }
 
     if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
       int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
