@@ -286,7 +286,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  3 light  A reconnect  B setup  HOME exit");
+  row(24, "  +/- vol  1 mute  2 stats  +&- light  A recon  B setup  HOME exit");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -331,7 +331,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   blank(21);
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
-  row(23, "  +/- vol  1 mute  2 stats  3 light  A reconnect  B player  HOME exit");
+  row(23, "  +/- vol  1 mute  2 stats  +&- light  A recon  B player  HOME exit");
   row(24, "  Log sd:/apps/sendspin-wii/log.txt");
 }
 
@@ -417,7 +417,23 @@ int main(void) {
   for (;;) {
     WPAD_ScanPads();
     u32 b = WPAD_ButtonsDown(0);
+    u32 held = WPAD_ButtonsHeld(0);
     int dirty = 0;
+
+    /* The Wiimote has no "3" button. Hold + and tap - (or hold - and tap +)
+       toggles the beat light. Must run before the volume handler so we can
+       swallow the button bits. */
+    if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
+        ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
+      cfg.beat_light = !cfg.beat_light;
+      if (!cfg.beat_light) { flash_frames = 0; flash_dirty = 1; }
+      save_config();
+      log_printf("beat light %s", cfg.beat_light ? "on" : "off");
+      snprintf(msg, sizeof msg, "Beat light %s", cfg.beat_light ? "on" : "off");
+      msg_until = now_us() + 3000000;
+      b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
+      dirty = 1;
+    }
 
     if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
     if (b & WPAD_BUTTON_B) {
@@ -445,15 +461,6 @@ int main(void) {
       audio_set_gain(ss.volume, m);
       if (!ss.thread_done) ss.cmd_mute = m;
       else { id.muted = m; identity_save(&id); }
-      dirty = 1;
-    }
-    if (b & WPAD_BUTTON_3) {
-      cfg.beat_light = !cfg.beat_light;
-      if (!cfg.beat_light) { flash_frames = 0; flash_dirty = 1; }
-      save_config();
-      log_printf("screen beat light %s", cfg.beat_light ? "on" : "off");
-      snprintf(msg, sizeof msg, "Screen light %s", cfg.beat_light ? "on" : "off");
-      msg_until = now_us() + 3000000;
       dirty = 1;
     }
     if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
