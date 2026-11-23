@@ -11,9 +11,7 @@ DATA     :=
 INCLUDES := src third_party
 
 # --- optional Wii disc-slot LED -------------------------------------------
-# Drop wiilight.h and libwiilight.a into third_party/wiilight/ to enable.
-# Without them everything still builds; the Setup page shows "not built".
-WIILIGHT_DIR := third_party/wiilight
+WIILIGHT_DIR  := third_party/wiilight
 HAVE_WIILIGHT := $(if $(and $(wildcard $(WIILIGHT_DIR)/wiilight.h),\
                             $(wildcard $(WIILIGHT_DIR)/libwiilight.a)),1,0)
 
@@ -56,7 +54,14 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 .PHONY: $(BUILD) clean wiilight-status
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
-	@echo "disc-slot LED support: $(HAVE_WIILIGHT) (1 = libwiilight found)"
+ifeq ($(HAVE_WIILIGHT),1)
+	@echo ">>> disc-slot LED: ENABLED (libwiilight found)"
+else
+	@echo ">>> disc-slot LED: DISABLED - the LED will not light."
+	@echo ">>> To enable, place these two files and rebuild:"
+	@echo ">>>   $(WIILIGHT_DIR)/wiilight.h"
+	@echo ">>>   $(WIILIGHT_DIR)/libwiilight.a"
+endif
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 wiilight-status:

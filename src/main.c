@@ -22,9 +22,6 @@
 #define SPEC_TOP  16
 #define SPEC_BINS VIZ_DEF_BINS
 
-#define FLASH_NORMAL 3
-#define FLASH_DOWN   7
-
 static void *xfb;
 static GXRModeObj *rmode;
 static sendspin_t ss;
@@ -36,19 +33,15 @@ static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
 
 static u8  beat_prev;
-static int flash_frames;
-static int flash_bright;
-static int flash_dirty;
 static u32 beat_total;
 
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
-  int allow_unpaired, auto_reconnect, latency_us, viz_color;
-  int beat_light, disc_light;
+  int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1, 1
+  AUDIO_LATENCY_DEFAULT_US, 1, 1
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -59,15 +52,14 @@ static void save_config(void) {
              "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
              "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
              "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
-             "# beat_light      -> 1 pulse the on-screen light bar on the beat\n"
-             "# disc_light      -> 1 pulse the real disc-slot LED (needs libwiilight\n"
-             "#                    at build time; no effect on Wii Mini / vWii / Dolphin)\n"
+             "# disc_light      -> 1 pulse the disc-slot LED on the beat\n"
+             "#                    (needs libwiilight at build time; hold + tap -\n"
+             "#                     on the Wiimote to test it)\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
              "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
-             "viz_color=%d\nbeat_light=%d\ndisc_light=%d\n",
+             "viz_color=%d\ndisc_light=%d\n",
              cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color,
-             cfg.beat_light, cfg.disc_light);
+             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.disc_light);
   fclose(f);
 }
 
@@ -88,7 +80,6 @@ static void load_config(void) {
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
     else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
-    else if (!strcmp(k, "beat_light")) cfg.beat_light = atoi(v);
     else if (!strcmp(k, "disc_light")) cfg.disc_light = atoi(v);
   }
   fclose(f);
@@ -112,25 +103,9 @@ static void rule(int r) {
 
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
 
-/* Single beat hook: screen bar + real disc LED. Main thread only. */
-static void beat_flash(int downbeat) {
-  beat_total++;
-  disc_led_beat(downbeat);
-  if (!cfg.beat_light) return;
-  flash_frames = downbeat ? FLASH_DOWN : FLASH_NORMAL;
-  flash_bright = downbeat;
-  flash_dirty = 1;
-}
-
-static void beat_light_bar(void) {
-  if (flash_frames > 0) {
-    printf("\x1b[%d;1H\x1b[%dm%79s\x1b[0m", 2, flash_bright ? 104 : 44, "");
-    flash_frames--;
-    if (flash_frames == 0) flash_dirty = 1;
-  } else if (flash_dirty) {
-    rule(2);
-    flash_dirty = 0;
-  }
+static const char *led_state(void) {
+  if (!disc_led_available()) return "not built";
+  return disc_led_enabled() ? "on" : "off";
 }
 
 static u32 stack_free_bytes(void) {
@@ -202,28 +177,68 @@ static void fmt_time(s64 ms, char *out, size_t cap) {
 
 static void position_line(char *out, size_t cap) {
   s64 pos = sendspin_position_ms(&ss);
-  if (pos < 0) { snprintf(out, cap, "live stream / no timeline"); return; }
+  if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
   s64 dur = ss.meta_cur.duration_ms;
   char a[24], b[24], bar[32];
   fmt_time(pos, a, sizeof a);
   fmt_time(dur > 0 ? dur : -1, b, sizeof b);
-  const int n = 24;
+  const int n = 16;
   int filled = (dur > 0) ? (int)((pos * n) / dur) : 0;
   if (filled < 0) filled = 0;
   if (filled > n) filled = n;
   for (int i = 0; i < n; i++) bar[i] = (i < filled) ? '#' : '-';
   bar[n] = 0;
-  snprintf(out, cap, "%s / %s  [%s]", a, b, bar);
+  snprintf(out, cap, "%s / %s [%s]", a, b, bar);
 }
 
-/* Row 2 belongs to beat_light_bar() on this page. */
+static void draw_spectrum(const viz_view_t *v) {
+  for (int r = 0; r < SPEC_ROWS; r++) {
+    int from_bottom = SPEC_ROWS - r;
+    printf("\x1b[%d;1H", SPEC_TOP + r);
+    for (int i = 0; i < SPEC_BINS; i++) {
+      int val = (i < v->n_bins) ? v->bins[i] : 0;
+      int pk  = (i < v->n_bins) ? v->peak[i] : 0;
+      int h  = (val * SPEC_ROWS + 32767) / 65535;
+      int ph = (pk  * SPEC_ROWS + 32767) / 65535;
+      if (h >= from_bottom) {
+        if (cfg.viz_color) {
+          const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
+          printf("%s## ", c);
+        } else printf("## ");
+      } else if (ph == from_bottom && ph > 0) {
+        if (cfg.viz_color) printf("\x1b[97m-- ");
+        else printf("-- ");
+      } else printf("   ");
+    }
+    if (cfg.viz_color) printf("\x1b[0m ");
+    else printf(" ");
+  }
+}
+
+static void draw_level(const viz_view_t *v) {
+  char bar[32], pk[8];
+  const int n = 20, pn = 5;
+  int f = (v->loudness * n + 32767) / 65535;
+  if (f > n) f = n;
+  for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
+  bar[n] = 0;
+  int pf = (v->peak_flash * pn + 127) / 255;
+  if (pf > pn) pf = pn;
+  for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
+  pk[pn] = 0;
+  row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz",
+      bar, v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ',
+      pk, (unsigned)v->f_hz);
+}
+
 static void draw_player(const char *msg, const viz_view_t *v) {
   audio_stats_t as; audio_get_stats(&as);
   char pos[80];
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
 
-  row(1, "  SENDSPIN  Wii Player 1.2                              [B] Setup");
+  row(1, "  SENDSPIN  Wii Player 1.3                              [B] Setup");
+  rule(2);
   row(3, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
   row(5, "    Artist    %s", hm ? dash(ss.meta_cur.artist) : "");
@@ -240,53 +255,17 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   blank(14);
 
   if (v->active) {
-    row(15, "  SPECTRUM  %d bins/%d Hz   beats %lu   screen %s   disc %s",
-        v->n_bins, v->rate_max, (unsigned long)beat_total,
-        cfg.beat_light ? "on" : "off",
-        !disc_led_available() ? "n/a" : (cfg.disc_light ? "on" : "off"));
-    for (int r = 0; r < SPEC_ROWS; r++) {
-      int from_bottom = SPEC_ROWS - r;
-      printf("\x1b[%d;1H", SPEC_TOP + r);
-      for (int i = 0; i < SPEC_BINS; i++) {
-        int val = (i < v->n_bins) ? v->bins[i] : 0;
-        int pk  = (i < v->n_bins) ? v->peak[i] : 0;
-        int h  = (val * SPEC_ROWS + 32767) / 65535;
-        int ph = (pk  * SPEC_ROWS + 32767) / 65535;
-        if (h >= from_bottom) {
-          if (cfg.viz_color) {
-            const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
-            printf("%s## ", c);
-          } else printf("## ");
-        } else if (ph == from_bottom && ph > 0) {
-          if (cfg.viz_color) printf("\x1b[97m-- ");
-          else printf("-- ");
-        } else printf("   ");
-      }
-      if (cfg.viz_color) printf("\x1b[0m ");
-      else printf(" ");
-    }
-    {
-      char bar[32], pk[8];
-      const int n = 20, pn = 5;
-      int f = (v->loudness * n + 32767) / 65535;
-      if (f > n) f = n;
-      for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
-      bar[n] = 0;
-      int pf = (v->peak_flash * pn + 127) / 255;
-      if (pf > pn) pf = pn;
-      for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
-      pk[pn] = 0;
-      row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz",
-          bar, v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ',
-          pk, (unsigned)v->f_hz);
-    }
+    row(15, "  SPECTRUM  %d bins/%d Hz   beats %lu   disc LED %s",
+        v->n_bins, v->rate_max, (unsigned long)beat_total, led_state());
+    draw_spectrum(v);
+    draw_level(v);
   } else {
-    row(15, "  SPECTRUM  %s", ss.viz_role ? "waiting for stream..." :
-        "visualizer role not activated");
+    row(15, "  SPECTRUM  %s   disc LED %s",
+        ss.viz_role ? "waiting for stream..." : "role not activated", led_state());
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  +&- light  A recon  B setup  HOME exit");
+  row(24, "  +/- vol  1 mute  2 stats  +&- LED test  A recon  B setup  HOME");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -310,28 +289,25 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(10, "    Synced %-4s   IP %s   Paired %d",
       ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
   blank(11);
-  row(12, "  AUDIO / VISUALIZER");
+  row(12, "  AUDIO / VISUALIZER / DISC LED");
   row(13, "    Played %lu   Late %lu   Gaps %lu   Underrun %lu",
       (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
       (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
-  row(14, "    Drops  late %lu  ahead %lu  order %lu  full %lu",
-      (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
-      (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap);
-  row(15, "    Viz rx %lu drop %lu late %lu   beats %lu   screen %s  disc %s",
-      (unsigned long)v->rx, (unsigned long)v->dropped, (unsigned long)v->late,
-      (unsigned long)beat_total, cfg.beat_light ? "on" : "off",
-      !disc_led_available() ? "not built" : (cfg.disc_light ? "on" : "off"));
-  row(16, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
+  row(14, "    Viz rx %lu drop %lu   beats %lu   disc LED %s",
+      (unsigned long)v->rx, (unsigned long)v->dropped,
+      (unsigned long)beat_total, led_state());
+  row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
-  row(17, "  PAIRING  -  enter this token in Music Assistant");
-  row(18, "    Client ID  %s", id.client_id);
-  row(19, "    %.74s", token);
-  row(20, "    %s", token + 74);
-  blank(21);
+  row(16, "  PAIRING  -  enter this token in Music Assistant");
+  row(17, "    Client ID  %s", id.client_id);
+  row(18, "    %.74s", token);
+  row(19, "    %s", token + 74);
+  blank(20);
+  row(21, "    Hold + and tap - to test the disc LED (1 s full brightness)");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
-  row(23, "  +/- vol  1 mute  2 stats  +&- light  A recon  B player  HOME exit");
+  row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
   row(24, "  Log sd:/apps/sendspin-wii/log.txt");
 }
 
@@ -349,7 +325,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.2");
+  row(1, "  SENDSPIN  Wii Player 1.3");
   rule(2);
   row(4, "  Starting up...");
 
@@ -362,13 +338,14 @@ int main(void) {
   log_open();
   viz_init();
 
-  /* libwiilight must be initialised after video/console setup. */
   disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
 
-  log_printf("build 1.2: beat-synced screen bar + disc-slot LED");
-  log_printf("config: url=%s latency_us=%d viz_color=%d beat_light=%d disc_light=%d",
-             cfg.url, cfg.latency_us, cfg.viz_color, cfg.beat_light, cfg.disc_light);
+  log_printf("build 1.3: disc LED only (screen flash removed)");
+  log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
+             cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+  if (!disc_led_available())
+    log_printf("WARN: disc LED inert - libwiilight was not present at build time");
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();
@@ -420,28 +397,18 @@ int main(void) {
     u32 held = WPAD_ButtonsHeld(0);
     int dirty = 0;
 
-    /* The Wiimote has no "3" button. Hold + and tap - (or hold - and tap +)
-       toggles the beat light. Must run before the volume handler so we can
-       swallow the button bits. */
+    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; dirty = 1; }
+
+    /* Hold + and tap - (or the reverse) fires the LED self-test.
+       Runs before the volume handler so we can swallow the button bits. */
     if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
         ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
-      cfg.beat_light = !cfg.beat_light;
-      if (!cfg.beat_light) { flash_frames = 0; flash_dirty = 1; }
-      save_config();
-      log_printf("beat light %s", cfg.beat_light ? "on" : "off");
-      snprintf(msg, sizeof msg, "Beat light %s", cfg.beat_light ? "on" : "off");
+      disc_led_test();
+      snprintf(msg, sizeof msg, "LED test: %s",
+               disc_led_available() ? "1 s pulse" : "libwiilight not built in");
       msg_until = now_us() + 3000000;
       b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
-      dirty = 1;
-    }
-
-    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
-    if (b & WPAD_BUTTON_B) {
-      page ^= 1;
-      printf("\x1b[2J");
-      frame = 0;
-      flash_frames = 0;
-      flash_dirty = 1;
       dirty = 1;
     }
 
@@ -499,15 +466,14 @@ int main(void) {
                  (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
                  (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
                  (unsigned long)a2.underrun_frames);
-      log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu late=%lu",
+      log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu",
                  (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
                  (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
-                 (unsigned long)vv.rx, (unsigned long)vv.dropped,
-                 (unsigned long)vv.late);
-      log_printf("USER STATS: beats=%lu screen=%d disc=%d/%d url=%s dly=%d lat=%d stk=%lu heap=%lu",
-                 (unsigned long)beat_total, cfg.beat_light,
-                 disc_led_available(), cfg.disc_light,
-                 resolved_url, ss.output_delay_ms, audio_get_latency_us(),
+                 (unsigned long)vv.rx, (unsigned long)vv.dropped);
+      log_printf("USER STATS: beats=%lu led_built=%d led_on=%d url=%s dly=%d lat=%d",
+                 (unsigned long)beat_total, disc_led_available(), disc_led_enabled(),
+                 resolved_url, ss.output_delay_ms, audio_get_latency_us());
+      log_printf("USER STATS: stk=%lu heap=%lu",
                  (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
@@ -545,8 +511,12 @@ int main(void) {
 
     if ((frame % 3) == 0) {
       viz_tick(&vv);
-      if (vv.beat > beat_prev + 40) beat_flash(vv.downbeat);
+      if (vv.beat > beat_prev + 40) {
+        beat_total++;
+        disc_led_beat(vv.downbeat);
+      }
       beat_prev = vv.beat;
+      if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
     if (dirty || (frame % 15) == 0) {
@@ -579,21 +549,20 @@ int main(void) {
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu beats=%lu",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu beats=%lu led=%d/%d",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
                    (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
                    (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
-                   (unsigned long)vv.rx, (unsigned long)beat_total);
+                   (unsigned long)vv.rx, (unsigned long)beat_total,
+                   disc_led_available(), disc_led_enabled());
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }
 
-    if (page == 0) beat_light_bar();
     disc_led_tick();
-
     frame++;
     VIDEO_WaitVSync();
   }

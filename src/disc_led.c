@@ -5,14 +5,17 @@
 #include <wiilight.h>
 #endif
 
-#define DECAY_US      200000      /* full fade-out time */
-#define LEVEL_STEPS   16          /* quantise so we don't spam IOS */
+#define BEAT_DECAY_US 200000
+#define TEST_DECAY_US 1000000
+#define LEVEL_STEPS   16
 #define PEAK_NORMAL   170
 #define PEAK_DOWNBEAT 255
 
 static int inited;
 static int enabled = 1;
-static s64 beat_us = -1;
+static int testing;
+static s64 pulse_us = -1;
+static s64 decay_us = BEAT_DECAY_US;
 static int peak;
 static int last_sent = -1;
 
@@ -34,7 +37,7 @@ void disc_led_init(void) {
   log_printf("disc led: libwiilight initialised");
 #else
   inited = 0;
-  log_printf("disc led: not built (third_party/wiilight missing)");
+  log_printf("disc led: NOT BUILT - add third_party/wiilight/{wiilight.h,libwiilight.a}");
 #endif
 }
 
@@ -46,14 +49,15 @@ void disc_led_shutdown(void) {
   }
 #endif
   inited = 0;
-  beat_us = -1;
+  testing = 0;
+  pulse_us = -1;
   last_sent = -1;
 }
 
 void disc_led_set_enabled(int on) {
   enabled = on ? 1 : 0;
-  if (!enabled) {
-    beat_us = -1;
+  if (!enabled && !testing) {
+    pulse_us = -1;
 #ifdef ENABLE_WIILIGHT
     if (inited) { WIILIGHT_SetLevel(0); WIILIGHT_TurnOff(); }
 #endif
@@ -65,31 +69,45 @@ void disc_led_set_enabled(int on) {
 int disc_led_enabled(void) { return enabled; }
 
 void disc_led_beat(int downbeat) {
-  if (!inited || !enabled) return;
-  beat_us = now_us();
+  if (!inited || !enabled || testing) return;
+  pulse_us = now_us();
+  decay_us = BEAT_DECAY_US;
   peak = downbeat ? PEAK_DOWNBEAT : PEAK_NORMAL;
+}
+
+void disc_led_test(void) {
+  if (!inited) {
+    log_printf("disc led test: unavailable (libwiilight not built in)");
+    return;
+  }
+  testing = 1;
+  pulse_us = now_us();
+  decay_us = TEST_DECAY_US;
+  peak = 255;
+  log_printf("disc led test: 1 s full-brightness pulse");
 }
 
 void disc_led_tick(void) {
 #ifdef ENABLE_WIILIGHT
-  if (!inited || !enabled) return;
+  if (!inited) return;
+  if (!enabled && !testing) return;
 
   int level = 0;
-  if (beat_us >= 0) {
-    s64 age = now_us() - beat_us;
+  if (pulse_us >= 0) {
+    s64 age = now_us() - pulse_us;
     if (age < 0) age = 0;
-    if (age >= DECAY_US) {
-      beat_us = -1;
+    if (age >= decay_us) {
+      pulse_us = -1;
+      testing = 0;
     } else {
-      /* linear fade; quantise to LEVEL_STEPS so IOS sees few transitions */
-      s64 l = (s64)peak * (DECAY_US - age) / DECAY_US;
+      s64 l = (s64)peak * (decay_us - age) / decay_us;
       level = (int)((l * LEVEL_STEPS / 255) * 255 / LEVEL_STEPS);
       if (level < 0) level = 0;
       if (level > 255) level = 255;
     }
   }
 
-  if (level == last_sent) return;
+  if (level == last_sent) return;   /* only talk to IOS when the step changes */
   last_sent = level;
 
   if (level > 0) {
