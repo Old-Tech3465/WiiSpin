@@ -3,12 +3,13 @@
 A [Sendspin](https://www.sendspin-audio.com/) client for the **Nintendo Wii**,
 written in C against libogc. Turns a 2006 games console into a sample-accurate
 multiroom audio endpoint for [Music Assistant](https://www.music-assistant.io/) —
-with track info and a live spectrum analyser on your TV.
+with track info, a live spectrum analyser on your TV, and a disc-slot light that
+fades in time with the music.
 
 Verified on two consoles, synchronised alongside two other speakers.
 
 ```
-  SENDSPIN  Wii Player 1.4                              [B] Setup
+  SENDSPIN  Wii Player 1.5                              [B] Setup
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -21,7 +22,7 @@ Verified on two consoles, synchronised alongside two other speakers.
     Vol  55%      Delay 1310 ms   Buf 169 kB   Clk ok
     Playing PCM 16-bit / 48000 Hz / stereo
 
-  SPECTRUM 26 bins/30 Hz  beats 412  disc LED off
+  SPECTRUM  26 bins / 30 Hz   disc LED on
                                   --  ##       ##
                         --  ##   ##  ##   ##  ##
                 --  ##  ##  ##   ##  ##   ##  ##
@@ -30,7 +31,7 @@ Verified on two consoles, synchronised alongside two other speakers.
     ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
     ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
-  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME exit
+  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME
 ```
 
 ## Features
@@ -45,7 +46,7 @@ Verified on two consoles, synchronised alongside two other speakers.
 | **Roles** | `player@v1`, `metadata@v1`, `visualizer@v1` |
 | **Discovery** | mDNS, falling back to a TCP probe of port 8927 |
 | **Control** | Volume / mute / output delay from Music Assistant *and* the Wiimote |
-| **Disc LED** | Optional beat-synced slot-light pulsing via libwiilight |
+| **Disc LED** | Beat-predictive fade, driven by direct GPIO — no third-party blob |
 | **Diagnostics** | Rotating SD log, 1 Hz heartbeat, heap + stack high-water marks |
 
 ## Requirements
@@ -82,7 +83,7 @@ Sendspin pairing screen. With `allow_unpaired=1` it plays without pairing too.
 | `auto_reconnect` | `1` | Retry with exponential backoff (1 s → 60 s) |
 | `latency_us` | `4000` | Wii DAC/DMA compensation. **`0` makes MA's delay slider the total delay** |
 | `viz_color` | `1` | ANSI colour bars; set `0` for plain ASCII |
-| `disc_light` | `0` | Pulse the disc-slot LED on the beat. See below |
+| `disc_light` | `1` | Fade the disc-slot LED in time with the beat |
 
 Volume, mute and output delay live in `identity.json` alongside the device keys.
 
@@ -95,8 +96,8 @@ Volume, mute and output delay live in `identity.json` alongside the device keys.
 | **2** | Write a stats snapshot to the log |
 | **A** | Reconnect now (re-runs discovery) |
 | **B** | Switch Player ↔ Setup & Diagnostics |
-| **Hold B, tap 2** | Disc-slot LED beat pulsing on/off (saved to config) |
-| **Hold +, tap −** | Disc-slot LED self-test: 1 s full brightness |
+| **Hold B, tap 2** | Disc-slot LED on/off (saved to config) |
+| **Hold +, tap −** | LED self-test: 4 × 1 s on / 1 s off |
 | **D-pad ← / →** | Output delay ∓/±10 ms (reported back to MA) |
 | **D-pad ↑ / ↓** | Wii hardware latency ±250 µs (saved to config) |
 | **HOME** | Exit to the Homebrew Channel |
@@ -109,40 +110,70 @@ Volume, mute and output delay live in `identity.json` alongside the device keys.
 3. Fine-tune with **D-pad ↑/↓** (250 µs steps); the value persists.
 4. Or set `latency_us=0` and do everything from MA with no hidden offset.
 
-## Disc-slot LED (optional)
+## Disc-slot LED
 
-The blue slot light can pulse on the beat: 170/255 brightness on normal beats,
-255/255 on downbeats, fading over 200 ms. It uses
-[libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf (Beta 1), based on
-Bool's wiilight demo.
+The blue slot light **fades up into each beat and down afterwards**, so the
+brightness peak lands on the beat rather than lagging behind it.
 
-**It is off by default, deliberately.** The prebuilt `libwiilight.a` was
-compiled in 2007 with devkitPPC release 15 (GCC 4.2.3). Its symbol table shows
-it calls `LWP_CreateThread` and `nanosleep`, and exports no way to stop that
-thread. The stack size is baked into the binary and unknown. So:
+### How it drives the hardware
 
-- `WIILIGHT_Init()` is only called when you opt in, and is idempotent — the
-  worker thread can never be started twice.
-- Enable it with **hold B, tap 2**, or set `disc_light=1`.
-- Verify with **hold +, tap −** before playing music. The log records
-  `SetLevel(255) -> N, GetLevel() = N`, so a dark LED is diagnosable.
-- All LED calls run on the main thread. They go through IOS IPC and may block,
-  so they are never made from the audio DMA interrupt.
+The slot LED is **bit 5 of the Hollywood GPIO output register at `0xCD0000C0`**
+(the uncached PPC mirror of `0x0D0000C0`). It is a plain binary output — there is
+no brightness register. `disc_led.c` does a single interrupt-guarded
+read-modify-write of that one bit; every other GPIO is preserved.
 
-Not available on Wii Mini, vWii or Dolphin — no controllable slot LED.
+Brightness comes from software PWM in a small worker thread we own:
+8 steps × 1 ms = an 8 ms period, so a ~125 Hz carrier with no visible flicker.
+The thread has an explicit 8 KB canary-checked stack, is created at most once,
+and is **stopped and joined** on exit with the pin forced low.
 
-### Enabling it in your own build
+No third-party library and no prebuilt binary are involved. Earlier revisions
+used `libwiilight`; see the note below.
 
-Commit these two files (they are **not** fetched by `fetch-deps.sh`):
+### How it times the fade
 
-```
-vendor/wiilight/wiilight.h
-vendor/wiilight/libwiilight.a
-```
+`disc_led_beat()` timestamps each beat and learns the inter-beat interval with
+an exponential moving average, rejecting intervals outside ±35 % of the current
+estimate so one dropped beat cannot shift the tempo by an octave. It then
+predicts the **next** beat and:
 
-`make wiilight-status` reports detection. A local devkitPro install
-(`libogc/include/wiilight.h` + `libogc/lib/wii/libwiilight.a`) also works.
-Without either, the project still builds and the LED code compiles to stubs.
+- ramps 0 → full over the **90 ms before** the predicted beat,
+- ramps full → 0 over the **200 ms after** the real beat (280 ms on downbeats).
+
+Only **one** beat is predicted ahead. If the real beat misses the prediction by
+more than 140 ms it becomes an ordinary decay and disarms; a tempo with no beat
+for 1.5 s is forgotten. It never free-runs during silence.
+
+The fade-in needs two beats to measure the interval, so the **first two beats
+after you press play still snap** — from the third onward it anticipates.
+
+### Tuning
+
+All at the top of `src/disc_led.c`:
+
+| Want | Change |
+|---|---|
+| Longer, softer lead-in | `ATTACK_US 90000` → `150000` |
+| Longer tail | `DECAY_US 200000` → `300000` |
+| Visible flicker at low brightness | `PWM_STEPS 8` → `4` (250 Hz carrier, 4 levels) |
+
+### Not available everywhere
+
+Wii Mini (top-loader), vWii on Wii U, and Dolphin have no controllable slot LED.
+Dolphin is detected via `/dev/dolphin` and the feature reports itself unavailable.
+
+### Why not libwiilight?
+
+Earlier revisions linked [libwiilight](https://wiibrew.org/wiki/Libwiilight) by
+Cboomf (based on Bool's wiilight demo). The prebuilt `.a` was compiled in 2007
+with devkitPPC release 15; it links against the modern toolchain but its worker
+thread dies with a Program exception on startup, and it exports no way to stop
+that thread. Its software PWM was also being raced by our fade updates, which
+latched the LED solid on.
+
+Reading it — and GlowWii — confirmed the register and bit, which is all we needed
+to replace it with ~150 lines we fully control. **No code was copied from either
+project**; they are credited as mechanism references only.
 
 ## How it works
 
@@ -154,10 +185,12 @@ Without either, the project still builds and the LED code compiles to stubs.
   spec's sample deletion/insertion strategy.
 - **Visualizer**: the server does the FFT and sends spectrum/loudness/beat/peak
   frames timestamped in its clock domain; the Wii releases them through the
-  same filter, so the bars move with what you actually hear.
+  same filter, so the bars move with what you actually hear. Beat events also
+  feed the LED envelope.
 - **Threading**: audio runs in the AI DMA interrupt, the protocol on an LWP
-  thread with a 128 KB stack (canary-checked), the UI on the main thread. The
-  IRQ never calls stdio or malloc — it posts binary events to a ring.
+  thread with a 128 KB stack, the LED PWM on an LWP thread with an 8 KB stack,
+  and the UI on the main thread. Both stacks are canary-checked and reported.
+  The IRQ never calls stdio or malloc — it posts binary events to a ring.
 
 ## Known limitations
 
@@ -169,6 +202,7 @@ Without either, the project still builds and the LED code compiles to stubs.
 - **Discovery**: libogc rejects UDP `sendto` on this build (`errno=22`), so
   mDNS falls back to a TCP probe of port 8927 — the hint host first, then a
   paced /24 sweep. Port and path are assumed to be the spec defaults.
+- **LED** is unavailable on Wii Mini, vWii and Dolphin.
 
 ## Building
 
@@ -182,7 +216,6 @@ Locally, with [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed:
 
 ```bash
 sh scripts/fetch-deps.sh   # cJSON, Monocypher, SHA-256/SHA-1
-make wiilight-status       # is the disc LED available?
 make                       # -> sendspin-wii.dol
 ```
 
@@ -191,6 +224,9 @@ Tag a release to produce the SD-ready zip:
 ```bash
 git tag v1.0 && git push origin v1.0
 ```
+
+There are no vendored binaries. Everything except the four fetched third-party
+sources is in `src/`.
 
 ## Source layout
 
@@ -201,13 +237,13 @@ src/noise.c       Noise KKpsk2 responder + transport ciphers
 src/crypto.c      HMAC/HKDF, RFC 8439 AEAD, jitter-seeded DRBG
 src/ws.c          RFC 6455 WebSocket client
 src/audio.c       AI DMA backend, chunk ring, timeline gating
-src/viz.c         visualizer frame ring, peak hold, flashes
-src/disc_led.c    libwiilight wrapper, beat envelope, self-test
+src/viz.c         visualizer frame ring, peak hold, beat edge counter
+src/disc_led.c    direct-GPIO slot LED, beat prediction, PWM worker
 src/mdns.c        mDNS + TCP discovery
 src/timefilter.c  Kalman offset/drift filter
 src/identity.c    keys, pairings, persisted player state
 src/log.c         rotating SD logger, IRQ-safe event ring
-vendor/wiilight/  prebuilt libwiilight (committed, optional)
+AGENTS.md         conventions and gotchas for AI coding assistants
 ```
 
 ## Credits & licences
@@ -216,8 +252,10 @@ vendor/wiilight/  prebuilt libwiilight (committed, optional)
 - [Monocypher](https://monocypher.org/) — CC0 / BSD-2-Clause
 - [cJSON](https://github.com/DaveGamble/cJSON) — MIT
 - SHA-256/SHA-1 by Brad Conte — public domain
-- [libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf, from Bool's wiilight demo
 - [devkitPro / libogc](https://github.com/devkitPro/libogc) — zlib-style
+- GPIO mechanism references (no code used):
+  [libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf / Bool's wiilight
+  demo, and GlowWii by larsenv (AGPL-3.0)
 
 Not affiliated with Nintendo or the Open Home Foundation. "Wii" is a trademark
 of Nintendo; "Sendspin" is a trademark of the Open Home Foundation.

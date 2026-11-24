@@ -1,0 +1,140 @@
+# AGENTS.md — guidance for AI coding assistants
+
+Read this before changing anything. This project has already been through a long
+debugging session on real hardware; most of the rules below exist because
+breaking them caused a specific, reproduced failure.
+
+## What this is
+
+A Sendspin multiroom-audio client for the Nintendo Wii, in C99 against libogc /
+devkitPPC. It is homebrew, not a hosted application: there is no OS, no libc
+entropy pool, no MMU protection, and a fixed memory map.
+
+Repo: `Theowilmans/Wii-Sendspin-Client`.
+
+## Build and verification
+
+There is **no local Android-style toolchain assumption** — CI is the source of
+truth. Every push builds in `devkitpro/devkitppc:20261102` via
+`.github/workflows/build.yml`, which runs:
+
+```bash
+sh scripts/fetch-deps.sh    # cJSON, Monocypher, SHA-256, SHA-1 into third_party/
+make -j"$(nproc)"           # -> sendspin-wii.dol, packaged as dist/apps/sendspin-wii/
+```
+
+The artifact is `sendspin-wii-hbc`. **The build must stay warning-free.** A new
+warning is a regression, not noise.
+
+`third_party/` is gitignored and populated by `fetch-deps.sh`. Do not commit
+fetched sources. There are currently **no vendored binaries** — keep it that way
+unless there is a strong reason.
+
+## Threading model
+
+| Context | Stack | What runs there | Rules |
+|---|---|---|---|
+| Main thread | libogc default | console UI, Wiimote, `disc_led_tick()`, `log_pump()` | 60 Hz, paced by `VIDEO_WaitVSync()` |
+| Net thread (LWP, prio 65) | 128 KB static, canary `0x5A` | WebSocket, Noise, protocol state machine | Only caller of `send_json()` / `noise_seal()` |
+| Audio AI DMA IRQ | n/a | `fill_block()` every 2 ms | **No stdio, no malloc, no SD, no blocking.** `log_event()` only |
+| LED PWM thread (LWP, prio 60) | 8 KB static, canary `0x5A` | GPIO bit store + `usleep` | Stoppable, joined on shutdown |
+
+Both LWP stacks are canary-checked and their high-water marks are logged. If you
+add a large local array to the net thread, you will overflow it — use a `static`
+buffer instead (see postmortems).
+
+## Invariants — do not break these
+
+1. **`now_us()` / `now_ns()` only.** `ticks_to_nanosecs()` overflows on the Wii
+   epoch (2000-01-01). `common.h` deliberately uses `ticks_to_microsecs`.
+2. **Never call stdio, malloc, or SD I/O from an interrupt handler.** The audio
+   IRQ posts integers to a ring via `log_event()`; `log_pump()` on the main
+   thread formats them.
+3. **`IRQ_Disable()` / `IRQ_Restore()` from `<irq.h>`.** Not `_CPU_ISR_Disable`.
+4. **`audio.c` is verified on two consoles.** Treat it as load-bearing. Do not
+   refactor it to satisfy a style preference. Any change needs a hardware retest
+   of sync and underrun counters.
+5. **The LED is never driven from the audio IRQ**, and `disc_led_*()` is a
+   main-thread-only API.
+6. **Large buffers are `static`, not stack.** `tx_ct[65536]` in `sendspin.c` and
+   `pt[65535]` in `noise.c` are static for a reason.
+7. **The Wiimote has no `3` button.** wiiuse defines `WPAD_BUTTON_1` and
+   `WPAD_BUTTON_2` only. Multi-button actions use `WPAD_ButtonsHeld()` combined
+   with `WPAD_ButtonsDown()`, and must clear the swallowed bits before the plain
+   handlers run.
+8. **No on-screen beat counter.** It was removed deliberately as debug-only
+   clutter. `viz.c`'s `beat_count` stays — it is the monotonic edge detector that
+   drives the LED, not a display. Do not re-add a counter to the UI.
+9. **`disc_led.c` owns exactly one worker thread**, created at most once per
+   start, stopped and joined on shutdown with the GPIO pin forced low.
+
+## Hardware facts confirmed on real consoles
+
+- **Disc-slot LED = bit 5 of `0xCD0000C0`** (uncached PPC mirror of the Hollywood
+  GPIO output register `0x0D0000C0`). Single 32-bit read-modify-write, IRQ-guarded,
+  touching only bit 5. Verified working.
+- It is a **binary output**. Brightness requires software PWM; there is no
+  brightness register.
+- No slot LED on Wii Mini, vWii, or Dolphin. Dolphin is detected by opening
+  `/dev/dolphin`.
+- Audio is **48 kHz / 16-bit** via raw AI DMA (`AUDIO_Init`,
+  `AUDIO_SetDSPSampleRate`, `AUDIO_RegisterDMACallback`, `AUDIO_InitDMA`,
+  `AUDIO_StartDMA`). **`AESND_*` does not link** in this toolchain.
+- UDP `sendto` fails with `errno=22` on this libogc build, so mDNS falls back to a
+  TCP probe of port 8927.
+
+## Postmortems — failures that already happened
+
+Do not reintroduce any of these.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `multiple definition of 'main'` | `main.c` contents pasted into `audio.c` | One `main()` only; verify with `grep -c "^int main" src/*.c` |
+| DSI crash, `DAR=0x4A5982xx` | 64 KB stack frame in `send_json()` overflowed the net thread into neighbouring `.bss` | `static u8 tx_ct[65536]` |
+| `undefined reference to AESND_Init` | aesndlib is not available | raw AI DMA backend |
+| `ld: unrecognised emulation mode: hard-float` | host `ld` used instead of the cross driver | `export LD := $(CC)` in the Makefile |
+| `implicit declaration of _CPU_ISR_Disable` | wrong API | `IRQ_Disable` / `IRQ_Restore` |
+| `'WPAD_BUTTON_3' undeclared` | invented constant | Wiimote has 1 and 2 only |
+| LED compiled to stubs while the banner said "BUILT IN" | relative `$(wildcard ...)` re-evaluated in the `build/` sub-make, where it fails; `CFLAGS`/`LIBS` are not exported between passes | derive `ROOT` from `$(firstword $(MAKEFILE_LIST))` **before** `include wii_rules` (after the include, `lastword` is `base_rules`) |
+| Library present locally but never in CI | files lived under gitignored `third_party/` | tracked location, or fetch in CI |
+| `Exception (Program)`, `PC 8009A004`, `CTR=0`, `Thrd != main` | 2007 `libwiilight.a` (devkitPPC r15) spawns an LWP thread that dies on a null indirect call; no stop export | replaced with in-tree direct GPIO |
+| LED solid on, never faded, stayed lit after stop | ~80 `SetLevel`/`TurnOn` calls per second raced libwiilight's PWM thread and latched the pin | our own PWM thread with a fixed 1 ms tick |
+| `-Wformat-truncation` in `position_line` | unbounded `%s` fields into an 80-byte buffer | clamped minutes + `%.7s`/`%.16s` precisions |
+| `noise_seal` could overflow its static plaintext | unbounded `len` | `if (len > sizeof pt - 1) return 0;` |
+| Visualizer frames silently discarded | `late` counter existed but was never displayed | surfaced on the Setup page, stats dump and heartbeat |
+
+## Style and delivery conventions
+
+- **C99**, `-g -O2 -Wall`, no exceptions, no new warnings.
+- Two-space indent, `snake_case`, `static` for anything file-local.
+- Prefer bounded `snprintf` with explicit precisions so GCC can prove the output
+  fits.
+- **Deliver whole files, not fragments.** Partial edits have been misapplied
+  repeatedly in this repo. If a change is genuinely small, give exact
+  find/replace anchors *and* a `grep` check.
+- Explain what a change does and why; note anything not verified on hardware.
+- Do not add a dependency without either fetching it in `scripts/fetch-deps.sh`
+  or vendoring the source into `src/`. Do not commit prebuilt `.a` files.
+
+## Adding or changing a feature
+
+1. Make the change; keep the build warning-free.
+2. Give the user a `grep`-based sanity check for the specific edit.
+3. State the expected log lines and the on-screen state.
+4. Ask for `sd:/apps/sendspin-wii/log.txt` (and `log.1.txt`) after the hardware
+   test. The heartbeat carries `rx / late / gap / und / dma / heap / stk / dly /
+   viz / vizlate / led`, which is usually enough to diagnose without guessing.
+5. Only then commit.
+
+## Things that are NOT verified
+
+Be explicit about these rather than asserting they work:
+
+- Anything not yet run on a real Wii by the user.
+- Behaviour on Wii Mini / vWii (no slot LED; untested paths).
+- Exact `usleep` granularity on libogc — the PWM carrier is nominally ~125 Hz but
+  scheduler overshoot may lower it. If low brightness flickers, reduce
+  `PWM_STEPS`.
+- Tempo prediction across abrupt tempo changes: the EMA needs a beat or two to
+  catch up, and the ±35 % gate plus one-beat-only rule limits the damage to a
+  single slightly-early pulse.
