@@ -2,10 +2,8 @@
 # server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
 # viz_color       -> 1 ANSI colour bars, 0 plain ASCII
-# disc_light      -> 1 pulse the disc-slot LED on the beat. Needs libwiilight
-#                    built in (vendor/wiilight). Off by default: the library
-#                    starts a worker thread that cannot be stopped.
-#                    Hold B + tap 2 toggles it, hold + tap - runs a 1 s test.
+# disc_light      -> 1 flash the disc-slot LED on the beat (direct GPIO, no
+#                    thread). Hold B + tap 2 toggles it, hold + tap - tests it.
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
@@ -13,4 +11,4 @@ allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
 viz_color=1
-disc_light=0
+disc_light=1

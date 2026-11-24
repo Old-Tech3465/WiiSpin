@@ -41,7 +41,7 @@ typedef struct {
 } config_t;
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 0
+  AUDIO_LATENCY_DEFAULT_US, 1, 1
 };
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
@@ -104,7 +104,7 @@ static void rule(int r) {
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
 
 static const char *led_state(void) {
-  if (!disc_led_available()) return "disabled";
+  if (!disc_led_available()) return "n/a";
   return disc_led_enabled() ? "on" : "off";
 }
 
@@ -304,7 +304,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(18, "    %.74s", token);
   row(19, "    %s", token + 74);
   blank(20);
-  row(21, "    Disc LED disabled: 2007 libwiilight binary crashes on this build");
+  row(21, "    Hold B + tap 2: LED on/off    Hold + tap -: 1 s LED test");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
@@ -343,13 +343,12 @@ int main(void) {
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
 
-  /* Only start the libwiilight worker thread on opt-in: it cannot be stopped. */
-  if (cfg.disc_light && disc_led_available()) disc_led_init();
+  if (disc_led_available()) disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
   if (!disc_led_available())
-    log_printf("WARN: disc LED inert - build/ pass did not see ENABLE_WIILIGHT");
+    log_printf("disc led: unavailable on this platform (Dolphin)");
   else if (!cfg.disc_light)
-    log_printf("disc led: off by default; hold B + tap 2 to enable");
+    log_printf("disc led: off; hold B + tap 2 to enable");
 
   row(4, "  Collecting entropy for the device key...");
   rand_init();

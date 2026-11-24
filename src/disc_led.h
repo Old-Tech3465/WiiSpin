@@ -2,22 +2,29 @@
 #define DISC_LED_H
 #include "common.h"
 
-/* Wii disc-slot LED via libwiilight (Cboomf, Beta 1).
-   The library runs a software-PWM LWP thread and is designed for slow
-   changes; hammering SetLevel races it and latches the pin on. We therefore
-   use binary on/off with a generous dwell, never a fast fade.
-   THREADING: main thread only, never from an interrupt handler. */
+/* Wii disc-slot LED, direct GPIO. No libwiilight, no worker thread.
+ *
+ * Slot LED = bit 5 of the Hollywood GPIO output register, 0xCD0000C0
+ * (uncached PPC mirror of 0x0D0000C0). Confirmed two ways: the vendored
+ * libwiilight.a imports ONLY LWP_CreateThread + nanosleep (no IOS_*), and
+ * GlowWii pokes the same register/bit. Both use a thread solely to fake
+ * brightness with software PWM; a beat flash is binary, so we just store
+ * the bit from the main loop and skip the thread entirely.
+ *
+ * Main-thread API only. led_write() is a single read-modify-write with
+ * interrupts disabled, so it cannot race libogc's own GPIO users.
+ */
 
-void disc_led_init(void);        /* idempotent - starts the thread once */
-void disc_led_shutdown(void);
+void disc_led_init(void);
+void disc_led_shutdown(void);      /* forces the LED off */
 void disc_led_set_enabled(int on);
 int  disc_led_enabled(void);
-int  disc_led_available(void);   /* 1 if built with libwiilight */
-int  disc_led_ready(void);       /* 1 if WIILIGHT_Init() has run */
-int  disc_led_hw_on(void);       /* last state we told the hardware */
+int  disc_led_available(void);     /* 0 on Dolphin (no slot LED) */
+int  disc_led_ready(void);
+int  disc_led_hw_on(void);
 
 void disc_led_beat(int downbeat);
-void disc_led_off(void);         /* force off now (stream end / idle) */
-void disc_led_test(void);        /* slow 1s on / 1s off x4, verbose log */
-void disc_led_tick(void);        /* call once per frame */
+void disc_led_off(void);
+void disc_led_test(void);          /* 4 x 1 s on / 1 s off, verbose */
+void disc_led_tick(void);          /* call once per frame */
 #endif
