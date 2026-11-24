@@ -32,8 +32,8 @@ static char ip_str[16] = "0.0.0.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
 
+/* Edge detector only - no on-screen beat counter any more. */
 static u32 beat_seen;
-static u32 beat_total;
 
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
@@ -52,9 +52,8 @@ static void save_config(void) {
              "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
              "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
              "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
-             "# disc_light      -> 1 pulse the disc-slot LED on the beat. Needs\n"
-             "#                    libwiilight built in. Hold B + tap 2 toggles it,\n"
-             "#                    hold + tap - runs a 1 s hardware test.\n"
+             "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
+             "#                    Hold B + tap 2 toggles it, hold + tap - tests it.\n"
              "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
              "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
              "viz_color=%d\ndisc_light=%d\n",
@@ -237,7 +236,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
 
-  row(1, "  SENDSPIN  Wii Player 1.4                              [B] Setup");
+  row(1, "  SENDSPIN  Wii Player 1.5                              [B] Setup");
   rule(2);
   row(3, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
@@ -255,17 +254,17 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   blank(14);
 
   if (v->active) {
-    row(15, "  SPECTRUM %d bins/%d Hz  beats %lu  disc LED %s",
-        v->n_bins, v->rate_max, (unsigned long)beat_total, led_state());
+    row(15, "  SPECTRUM  %d bins / %d Hz   disc LED %s",
+        v->n_bins, v->rate_max, led_state());
     draw_spectrum(v);
     draw_level(v);
   } else {
-    row(15, "  SPECTRUM %s  disc LED %s",
+    row(15, "  SPECTRUM  %s   disc LED %s",
         ss.viz_role ? "waiting..." : "role off", led_state());
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  +&- LED test  A recon  B setup  HOME");
+  row(24, "  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -293,9 +292,9 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(13, "    Played %lu   Late %lu   Gaps %lu   Underrun %lu",
       (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
       (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
-  row(14, "    Viz rx %lu drop %lu late %lu  beats %lu  LED %s",
-      (unsigned long)v->rx, (unsigned long)v->dropped, (unsigned long)v->late,
-      (unsigned long)beat_total, led_state());
+  row(14, "    Viz rx %lu drop %lu late %lu   LED %s",
+      (unsigned long)v->rx, (unsigned long)v->dropped,
+      (unsigned long)v->late, led_state());
   row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
@@ -325,7 +324,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
 
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.4");
+  row(1, "  SENDSPIN  Wii Player 1.5");
   rule(2);
   row(4, "  Starting up...");
 
@@ -338,15 +337,14 @@ int main(void) {
   log_open();
   viz_init();
 
-  log_printf("build 1.4: disc LED %s",
-             disc_led_available() ? "BUILT IN (libwiilight)" : "NOT BUILT (stubs)");
+  log_printf("build 1.5: predictive LED fade, beat counter removed");
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
 
-  if (disc_led_available()) disc_led_init();
+  if (cfg.disc_light && disc_led_available()) disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
   if (!disc_led_available())
-    log_printf("disc led: unavailable on this platform (Dolphin)");
+    log_printf("disc led: unavailable on this platform");
   else if (!cfg.disc_light)
     log_printf("disc led: off; hold B + tap 2 to enable");
 
@@ -400,13 +398,27 @@ int main(void) {
     u32 held = WPAD_ButtonsHeld(0);
     int dirty = 0;
 
+    /* Hold B + tap 2: toggle disc-LED beat pulsing. Swallow the 2 bit. */
+    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_2)) {
+      cfg.disc_light = !cfg.disc_light;
+      if (cfg.disc_light) disc_led_init();
+      disc_led_set_enabled(cfg.disc_light);
+      save_config();
+      snprintf(msg, sizeof msg, "Disc LED %s%s",
+               cfg.disc_light ? "ON" : "OFF",
+               disc_led_available() ? "" : " (no slot LED here)");
+      msg_until = now_us() + 4000000;
+      log_printf("disc LED toggled: %s", msg);
+      b &= ~WPAD_BUTTON_2;
+      dirty = 1;
+    }
 
     /* Hold + and tap - (or reverse): 1 s full-brightness hardware probe. */
     if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
         ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
       disc_led_test();
       snprintf(msg, sizeof msg, "LED test: %s",
-               disc_led_ready() ? "1 s pulse" : "libwiilight not built in");
+               disc_led_ready() ? "1 s pulse" : "unavailable");
       msg_until = now_us() + 3000000;
       b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
       dirty = 1;
@@ -473,10 +485,9 @@ int main(void) {
                  (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
                  (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
                  (unsigned long)vv.rx, (unsigned long)vv.dropped, (unsigned long)vv.late);
-      log_printf("USER STATS: beats=%lu led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
-                 (unsigned long)beat_total, disc_led_available(), disc_led_ready(),
-                 disc_led_enabled(), resolved_url, ss.output_delay_ms,
-                 audio_get_latency_us());
+      log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
+                 disc_led_available(), disc_led_ready(), disc_led_enabled(),
+                 resolved_url, ss.output_delay_ms, audio_get_latency_us());
       log_printf("USER STATS: stk=%lu heap=%lu",
                  (unsigned long)stack_free_bytes(),
                  (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
@@ -516,7 +527,6 @@ int main(void) {
     if ((frame % 3) == 0) {
       viz_tick(&vv);
       if (vv.beat_count != beat_seen) {
-        beat_total += vv.beat_count - beat_seen;
         beat_seen = vv.beat_count;
         disc_led_beat(vv.downbeat);
       }
@@ -555,7 +565,7 @@ int main(void) {
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu beats=%lu led=%d/%d",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d",
                    ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
                    (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
                    (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -563,7 +573,6 @@ int main(void) {
                    (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
                    (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
                    (unsigned long)vv.rx, (unsigned long)vv.late,
-                   (unsigned long)beat_total,
                    disc_led_available(), disc_led_enabled());
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
