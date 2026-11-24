@@ -104,7 +104,7 @@ static void rule(int r) {
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
 
 static const char *led_state(void) {
-  if (!disc_led_available()) return "not built";
+  if (!disc_led_available()) return "disabled";
   return disc_led_enabled() ? "on" : "off";
 }
 
@@ -265,7 +265,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME");
+  row(24, "  +/- vol  1 mute  2 stats  +&- LED test  A recon  B setup  HOME");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
@@ -304,7 +304,7 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(18, "    %.74s", token);
   row(19, "    %s", token + 74);
   blank(20);
-  row(21, "    Hold B + tap 2: LED on/off    Hold + tap -: 1 s LED test");
+  row(21, "    Disc LED disabled: 2007 libwiilight binary crashes on this build");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
@@ -401,20 +401,6 @@ int main(void) {
     u32 held = WPAD_ButtonsHeld(0);
     int dirty = 0;
 
-    /* Hold B + tap 2: toggle disc-LED beat pulsing. Swallow the 2 bit. */
-    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_2)) {
-      cfg.disc_light = !cfg.disc_light;
-      if (cfg.disc_light) disc_led_init();
-      disc_led_set_enabled(cfg.disc_light);
-      save_config();
-      snprintf(msg, sizeof msg, "Disc LED %s%s",
-               cfg.disc_light ? "ON" : "OFF",
-               disc_led_available() ? "" : " (libwiilight not built in)");
-      msg_until = now_us() + 4000000;
-      log_printf("disc LED toggled: %s", msg);
-      b &= ~WPAD_BUTTON_2;
-      dirty = 1;
-    }
 
     /* Hold + and tap - (or reverse): 1 s full-brightness hardware probe. */
     if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
