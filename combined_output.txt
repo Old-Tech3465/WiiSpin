@@ -1,0 +1,4257 @@
+﻿
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\.github\workflows\build.yml ===
+
+name: Build Sendspin Wii
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# Default for every job: read-only. The release job below elevates just itself.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:20261102
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure curl exists
+        run: command -v curl >/dev/null 2>&1 || (apt-get update && apt-get install -y curl ca-certificates)
+
+      - name: Fetch third-party sources
+        run: sh scripts/fetch-deps.sh
+
+      - name: Build boot.dol
+        run: make -j"$(nproc)"
+
+      - name: Package Homebrew Channel layout
+        run: |
+          mkdir -p dist/apps/sendspin-wii
+          cp sendspin-wii.dol dist/apps/sendspin-wii/boot.dol
+          cp hbc/meta.xml     dist/apps/sendspin-wii/meta.xml
+          cp hbc/config.txt   dist/apps/sendspin-wii/config.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sendspin-wii-hbc
+          path: dist
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    # Creating a GitHub Release requires write access to repository contents.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: sendspin-wii-hbc
+          path: dist
+
+      - name: Zip for SD card
+        run: cd dist && zip -r "../sendspin-wii-${GITHUB_REF_NAME}.zip" apps
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: sendspin-wii-*.zip
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\hbc\config.txt ===
+
+# Sendspin Wii player configuration
+# server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url
+# latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
+# viz_color       -> 1 ANSI colour bars, 0 plain ASCII
+# disc_light      -> 1 pulse the disc-slot LED on the beat. Needs libwiilight
+#                    built in (vendor/wiilight). Off by default: the library
+#                    starts a worker thread that cannot be stopped.
+#                    Hold B + tap 2 toggles it, hold + tap - runs a 1 s test.
+server_url=auto
+fallback_url=ws://10.0.0.100:8927/sendspin
+player_name=Wii Player
+allow_unpaired=1
+auto_reconnect=1
+latency_us=4000
+viz_color=1
+disc_light=0
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\hbc\meta.xml ===
+
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<app version="1">
+  <name>Sendspin Wii Player</name>
+  <coder>Theo</coder>
+  <version>1.0</version>
+  <release_date>20261118</release_date>
+  <short_description>Multiroom audio player</short_description>
+  <long_description>Turns your Wii into a Sendspin multiroom audio endpoint for
+Music Assistant. Noise-encrypted transport, sample-accurate sync, mDNS
+discovery, track metadata and a live spectrum analyser on your TV.
+
+Wiimote: +/- volume, 1 mute, 2 log stats, A reconnect, B switch page,
+D-pad delay/latency, HOME exit. Edit config.txt on the SD card.</long_description>
+</app>
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\scripts\fetch-deps.sh ===
+
+#!/bin/sh
+set -eu
+mkdir -p third_party
+cd third_party
+f() { curl -fsSL "$1" -o "$2"; echo "fetched $2"; }
+
+f https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.c cJSON.c
+f https://raw.githubusercontent.com/DaveGamble/cJSON/v1.7.18/cJSON.h cJSON.h
+f https://raw.githubusercontent.com/LoupVaillant/Monocypher/4.0.2/src/monocypher.c monocypher.c
+f https://raw.githubusercontent.com/LoupVaillant/Monocypher/4.0.2/src/monocypher.h monocypher.h
+f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c sha256.c
+f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h sha256.h
+f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.c sha1.c
+f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.h sha1.h
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\audio.c ===
+
+#include "audio.h"
+#include "log.h"
+#include <ogc/audio.h>
+#include <cache.h>
+#include <irq.h>
+#include <math.h>
+
+#define MAX_CHUNKS   1024
+#define DMA_BYTES    384            /* 96 stereo s16 frames = 2 ms @ 48 kHz */
+#define DMA_FRAMES   (DMA_BYTES / 4)
+#define FRAME_NS_NUM 125000         /* ns per frame = 125000/6, exact at 48 kHz */
+#define FRAME_NS_DEN 6
+#define RESYNC_SNAP_US 250000
+#define STARVE_REANCHOR 24000       /* 500 ms of empty queue -> re-anchor */
+
+typedef struct {
+  u32 off, len, consumed, frames;
+  s64 start_us, server_ts;
+  u8 ch;
+} chunk_t;
+
+static u8 arena[AUDIO_BUF_CAPACITY] ATTRIBUTE_ALIGN(32);
+static chunk_t chunks[MAX_CHUNKS];
+static volatile u32 head, tail, wr_pos, arena_used, acct_used;
+static volatile int active, anchored;
+static volatile s64 base_ns;
+static volatile u64 samples;
+static volatile s32 gain_cur = 65536, gain_target = 65536;
+static volatile audio_stats_t st;
+static volatile s64 latency_ns = (s64)AUDIO_LATENCY_DEFAULT_US * 1000;
+static volatile u32 dma_ctr;
+
+static u8 dma_buf[2][DMA_BYTES] ATTRIBUTE_ALIGN(32);
+static volatile u32 dma_idx;
+
+static inline s16 rd16(u32 o) {
+  u8 a = arena[o];
+  u8 b = arena[o + 1 < AUDIO_BUF_CAPACITY ? o + 1 : 0];
+  return (s16)((u16)a | ((u16)b << 8));      /* Sendspin PCM is little-endian */
+}
+
+static void pop_head(int counted) {
+  arena_used -= chunks[head].len;
+  acct_used  -= chunks[head].len + 13;
+  head = (head + 1) % MAX_CHUNKS;
+  if (counted) st.played_chunks++;
+}
+
+static void fill_block(u8 *out) {
+  static s16 last_l, last_r;
+  static u32 gap_run, starve_run;
+  dma_ctr++;
+
+  if (!active) { memset(out, 0, DMA_BYTES); return; }
+
+  /* Anchor the timeline to the first chunk we received. */
+  if (!anchored) {
+    if (head == tail) { memset(out, 0, DMA_BYTES); return; }
+    s64 target = chunks[head].start_us * 1000;
+    s64 now = now_ns();
+    if (target < now + latency_ns) target = now + latency_ns;
+    base_ns = target - latency_ns;
+    samples = 0;
+    anchored = 1;
+    starve_run = 0;
+    st.snap_events++;
+    st.first_target_us = target / 1000;
+    log_event(LEV_ANCHOR, target / 1000, now / 1000, (s32)acct_used);
+  }
+
+  /* HOLD: do not advance the playhead until wall-clock reaches the timeline
+     start. Without this the playhead runs ahead of real time by the first
+     chunk's lead, so every later chunk arrives "late" and gets dropped. */
+  if (now_ns() < base_ns) { memset(out, 0, DMA_BYTES); return; }
+
+  for (u32 i = 0; i < DMA_FRAMES; i++) {
+    s64 t = base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN);
+    s16 l = 0, r = 0;
+    int have = 0;
+    while (head != tail) {
+      chunk_t *c = &chunks[head];
+      s64 start = c->start_us * 1000;
+      s64 next  = start + (s64)c->consumed * FRAME_NS_NUM / FRAME_NS_DEN;
+      s64 end   = start + (s64)c->frames   * FRAME_NS_NUM / FRAME_NS_DEN;
+      if (t >= end) {
+        u32 left = c->frames - c->consumed;
+        if (left > 0) {
+          st.late_chunks++; st.late_frames += left;
+          if (st.late_chunks <= 5 || st.late_chunks % 200 == 0)
+            log_event(LEV_LATE, st.late_chunks, left, (s32)((t - end) / 1000000));
+        }
+        pop_head(left == 0);
+        continue;
+      }
+      if (t < next) break;                    /* early: pad */
+      if (t > next) {
+        u32 skip = (u32)(((t - next) * FRAME_NS_DEN) / FRAME_NS_NUM);
+        if (skip > c->frames - c->consumed) skip = c->frames - c->consumed;
+        if (skip) {
+          c->consumed += skip;
+          st.late_frames += skip; st.resync_frames += skip;
+        }
+      }
+      u32 fo = (c->off + c->consumed * 2 * c->ch) % AUDIO_BUF_CAPACITY;
+      l = rd16(fo);
+      r = (c->ch == 2) ? rd16((fo + 2) % AUDIO_BUF_CAPACITY) : l;
+      c->consumed++;
+      if (c->consumed == c->frames) pop_head(1);
+      have = 1;
+      break;
+    }
+    if (!have) {
+      gap_run++;
+      if (head == tail) { st.underrun_frames++; starve_run++; }
+      else { st.gap_frames++; starve_run = 0; }
+      if (gap_run == 480 && head == tail)
+        log_event(LEV_STARVE, st.underrun_frames, st.gap_frames, 0);
+      if (gap_run <= 4) { l = last_l; r = last_r; } else { l = 0; r = 0; }
+    } else { gap_run = 0; starve_run = 0; }
+
+    if (gain_cur < gain_target) {
+      gain_cur += 683;
+      if (gain_cur > gain_target) gain_cur = gain_target;
+    } else if (gain_cur > gain_target) {
+      gain_cur -= 683;
+      if (gain_cur < gain_target) gain_cur = gain_target;
+    }
+    l = (s16)(((s32)l * gain_cur) >> 16);
+    r = (s16)(((s32)r * gain_cur) >> 16);
+    last_l = l; last_r = r;
+    u32 o = i * 4;
+    out[o]   = (u8)((u16)l >> 8); out[o+1] = (u8)l;
+    out[o+2] = (u8)((u16)r >> 8); out[o+3] = (u8)r;
+    samples++;
+  }
+
+  /* Self-heal: half a second of empty queue means the timeline is wrong.
+     Drop the anchor; the next chunk re-anchors it properly and waits. */
+  if (starve_run > STARVE_REANCHOR) {
+    starve_run = 0;
+    anchored = 0;
+    log_event(LEV_STARVE, st.underrun_frames, st.gap_frames, 1);
+  }
+
+  st.timeline_us = (base_ns + (s64)(samples * FRAME_NS_NUM / FRAME_NS_DEN)) / 1000;
+  st.head_start_us = (head != tail) ? chunks[head].start_us : 0;
+}
+
+static void ai_dma_cb(void) {
+  dma_idx ^= 1;
+  u8 *b = dma_buf[dma_idx];
+  fill_block(b);
+  DCFlushRange(b, DMA_BYTES);
+  AUDIO_InitDMA((u32)b, DMA_BYTES);
+}
+
+void audio_init(void) {
+  AUDIO_Init(NULL);
+  AUDIO_SetDSPSampleRate(AI_SAMPLERATE_48KHZ);
+  AUDIO_RegisterDMACallback(ai_dma_cb);
+  memset(dma_buf, 0, sizeof dma_buf);
+  DCFlushRange(dma_buf, sizeof dma_buf);
+  dma_idx = 0;
+  AUDIO_InitDMA((u32)dma_buf[0], DMA_BYTES);
+  AUDIO_StartDMA();
+  log_printf("audio: raw AI DMA started (48 kHz, %d-byte blocks)", DMA_BYTES);
+}
+
+void audio_shutdown(void) {
+  AUDIO_StopDMA();
+  AUDIO_RegisterDMACallback(NULL);
+}
+
+void audio_set_latency_us(int us) {
+  if (us < 0) us = 0;
+  if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+  u32 lvl = IRQ_Disable();
+  latency_ns = (s64)us * 1000;
+  anchored = 0;
+  IRQ_Restore(lvl);
+  log_printf("audio: hardware latency set to %d us (re-anchor)", us);
+}
+
+int audio_get_latency_us(void) {
+  u32 lvl = IRQ_Disable();
+  int us = (int)(latency_ns / 1000);
+  IRQ_Restore(lvl);
+  return us;
+}
+
+void audio_shift_targets(s64 delta_us) {
+  if (delta_us == 0) return;
+  u32 lvl = IRQ_Disable();
+  u32 n = 0;
+  for (u32 i = head; i != tail; i = (i + 1) % MAX_CHUNKS) {
+    chunks[i].start_us += delta_us;
+    n++;
+  }
+  int snap = (delta_us > RESYNC_SNAP_US || delta_us < -RESYNC_SNAP_US);
+  if (snap) anchored = 0;
+  IRQ_Restore(lvl);
+  log_printf("audio: shifted %lu queued chunks by %lld us%s",
+             (unsigned long)n, (long long)delta_us, snap ? " (snap)" : "");
+}
+
+static void reset_queue_locked(void) {
+  head = tail = wr_pos = arena_used = acct_used = 0;
+  samples = 0; anchored = 0;
+  base_ns = now_ns();
+}
+
+void audio_begin(int channels) {
+  u32 lvl = IRQ_Disable();
+  reset_queue_locked();
+  active = 1;
+  IRQ_Restore(lvl);
+  log_printf("audio: begin (%s), queue cleared", channels == 1 ? "mono" : "stereo");
+}
+
+void audio_end(void) {
+  u32 lvl = IRQ_Disable();
+  active = 0;
+  reset_queue_locked();
+  IRQ_Restore(lvl);
+}
+
+void audio_clear(s64 from_ts, int has_from) {
+  u32 lvl = IRQ_Disable();
+  if (!has_from) {
+    reset_queue_locked();
+  } else {
+    while (tail != head) {
+      u32 last = (tail + MAX_CHUNKS - 1) % MAX_CHUNKS;
+      if (chunks[last].server_ts < from_ts) break;
+      wr_pos = chunks[last].off;
+      arena_used -= chunks[last].len;
+      acct_used  -= chunks[last].len + 13;
+      tail = last;
+    }
+  }
+  IRQ_Restore(lvl);
+  log_printf("audio: clear (%s)", has_from ? "from_timestamp" : "full");
+}
+
+int audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm, u32 len, int ch) {
+  if (len == 0 || len % (2 * ch)) return -3;
+  u32 lvl = IRQ_Disable();
+  if (acct_used + len + 13 > AUDIO_BUF_CAPACITY ||
+      arena_used + len > AUDIO_BUF_CAPACITY ||
+      (tail + 1) % MAX_CHUNKS == head) {
+    st.cap_drops++;
+    IRQ_Restore(lvl);
+    return -1;
+  }
+  u32 n1 = AUDIO_BUF_CAPACITY - wr_pos;
+  if (n1 > len) n1 = len;
+  memcpy(arena + wr_pos, pcm, n1);
+  if (len > n1) memcpy(arena, pcm + n1, len - n1);
+  chunk_t *c = &chunks[tail];
+  c->off = wr_pos; c->len = len; c->consumed = 0;
+  c->frames = len / (2 * ch);
+  c->start_us = local_start_us; c->server_ts = server_ts; c->ch = (u8)ch;
+  wr_pos = (wr_pos + len) % AUDIO_BUF_CAPACITY;
+  arena_used += len;
+  acct_used += len + 13;
+  tail = (tail + 1) % MAX_CHUNKS;
+  IRQ_Restore(lvl);
+  return 0;
+}
+
+void audio_set_gain(int volume, int muted) {
+  if (muted || volume <= 0) { gain_target = 0; return; }
+  if (volume > 100) volume = 100;
+  gain_target = (s32)(65536.0 * pow(volume / 100.0, 1.5));
+}
+
+u32 audio_dma_count(void) { return dma_ctr; }
+
+void audio_get_stats(audio_stats_t *s) {
+  u32 lvl = IRQ_Disable();
+  s->played_chunks   = st.played_chunks;
+  s->late_chunks     = st.late_chunks;
+  s->late_frames     = st.late_frames;
+  s->gap_frames      = st.gap_frames;
+  s->underrun_frames = st.underrun_frames;
+  s->cap_drops       = st.cap_drops;
+  s->dma_calls       = dma_ctr;
+  s->snap_events     = st.snap_events;
+  s->resync_frames   = st.resync_frames;
+  s->first_target_us = st.first_target_us;
+  s->timeline_us     = st.timeline_us;
+  s->head_start_us   = st.head_start_us;
+  s->latency_us      = (s32)(latency_ns / 1000);
+  s->queued_bytes    = acct_used;
+  s->queued_chunks   = (tail + MAX_CHUNKS - head) % MAX_CHUNKS;
+  IRQ_Restore(lvl);
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\audio.h ===
+
+#ifndef AUDIO_H
+#define AUDIO_H
+#include "common.h"
+#define AUDIO_BUF_CAPACITY (256 * 1024)
+
+#define AUDIO_LATENCY_DEFAULT_US 4000
+#define AUDIO_LATENCY_MAX_US     20000
+
+void audio_init(void);
+void audio_shutdown(void);
+void audio_begin(int channels);
+void audio_end(void);
+void audio_clear(s64 from_server_ts, int has_from);
+int  audio_enqueue(s64 local_start_us, s64 server_ts, const u8 *pcm_le, u32 len, int channels);
+void audio_set_gain(int volume, int muted);
+u32  audio_dma_count(void);
+
+/* Wii DAC/DMA compensation. 0 = let MA's delay slider be the total delay. */
+void audio_set_latency_us(int us);
+int  audio_get_latency_us(void);
+void audio_shift_targets(s64 delta_us);
+
+typedef struct {
+  u32 played_chunks, late_chunks, late_frames, gap_frames, underrun_frames;
+  u32 cap_drops, queued_bytes, queued_chunks;
+  u32 dma_calls, snap_events, resync_frames;
+  s32 latency_us;
+  s64 first_target_us, timeline_us, head_start_us;
+} audio_stats_t;
+void audio_get_stats(audio_stats_t *s);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\b64.c ===
+
+/* b64.c */
+#include "b64.h"
+
+static const char URLA[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+static const char STDA[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static void enc(const char *alpha, const u8 *in, size_t n, char *out, int pad) {
+  int buf = 0, bits = 0; size_t o = 0;
+  for (size_t i = 0; i < n; i++) {
+    buf = (buf << 8) | in[i]; bits += 8;
+    while (bits >= 6) { out[o++] = alpha[(buf >> (bits - 6)) & 63]; bits -= 6; }
+    buf &= bits ? (1 << bits) - 1 : 0;
+  }
+  if (bits) out[o++] = alpha[(buf << (6 - bits)) & 63];
+  if (pad) while (o % 4) out[o++] = '=';
+  out[o] = 0;
+}
+
+void b64url_encode(const u8 *in, size_t n, char *out) { enc(URLA, in, n, out, 0); }
+void b64std_encode(const u8 *in, size_t n, char *out) { enc(STDA, in, n, out, 1); }
+
+int b64url_decode(const char *in, u8 *out, size_t cap, size_t *outlen) {
+  size_t len = strlen(in), o = 0;
+  if (len % 4 == 1) return -1;
+  int buf = 0, bits = 0;
+  for (size_t i = 0; i < len; i++) {
+    const char *p = strchr(URLA, in[i]);
+    if (!p || in[i] == 0) return -1;
+    buf = (buf << 6) | (int)(p - URLA); bits += 6;
+    if (bits >= 8) {
+      if (o >= cap) return -1;
+      out[o++] = (u8)((buf >> (bits - 8)) & 255); bits -= 8;
+    }
+    buf &= bits ? (1 << bits) - 1 : 0;
+  }
+  if (bits && buf) return -1;   /* non-canonical trailing bits */
+  *outlen = o;
+  return 0;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\b64.h ===
+
+/* b64.h */
+#ifndef B64_H
+#define B64_H
+#include "common.h"
+void b64url_encode(const u8 *in, size_t n, char *out);           /* out: (n*8+5)/6 + 1 */
+int  b64url_decode(const char *in, u8 *out, size_t cap, size_t *outlen);
+void b64std_encode(const u8 *in, size_t n, char *out);           /* with '=' padding */
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\common.h ===
+
+#ifndef COMMON_H
+#define COMMON_H
+#include <gccore.h>
+#include <lwp_watchdog.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+/* Monotonic microseconds since the Wii epoch (2000-01-01). Integer math only,
+   safe in IRQ context. ticks_to_nanosecs() OVERFLOWS on this epoch - do not use. */
+static inline s64 now_us(void) { return (s64)ticks_to_microsecs(gettime()); }
+static inline s64 now_ns(void) { return now_us() * 1000; }
+
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\crypto.c ===
+
+/* crypto.c */
+#include "crypto.h"
+#include "monocypher.h"
+
+void hmac_sha256(const u8 *key, size_t klen, const u8 *data, size_t dlen, u8 out[32]) {
+  u8 k[64] = {0}, ipad[64], opad[64], inner[32];
+  SHA256_CTX c;
+  if (klen > 64) { sha256_init(&c); sha256_update(&c, key, klen); sha256_final(&c, k); }
+  else memcpy(k, key, klen);
+  for (int i = 0; i < 64; i++) { ipad[i] = k[i] ^ 0x36; opad[i] = k[i] ^ 0x5c; }
+  sha256_init(&c); sha256_update(&c, ipad, 64); sha256_update(&c, data, dlen); sha256_final(&c, inner);
+  sha256_init(&c); sha256_update(&c, opad, 64); sha256_update(&c, inner, 32); sha256_final(&c, out);
+}
+
+void hkdf(const u8 ck[32], const u8 *ikm, size_t ikmlen, u8 (*out)[32], int count) {
+  u8 temp[32], prev[33]; size_t plen = 0;
+  hmac_sha256(ck, 32, ikm, ikmlen, temp);
+  for (int i = 0; i < count; i++) {
+    prev[plen] = (u8)(i + 1);
+    hmac_sha256(temp, 32, prev, plen + 1, out[i]);
+    memcpy(prev, out[i], 32); plen = 32;
+  }
+}
+
+static void nonce12(u64 n, u8 out[12]) {
+  memset(out, 0, 12);
+  for (int i = 0; i < 8; i++) out[4 + i] = (u8)(n >> (8 * i));
+}
+
+static void poly_mac(const u8 pk[32], const u8 *ad, size_t adlen,
+                     const u8 *ct, size_t ctlen, u8 mac[16]) {
+  static const u8 zeros[16] = {0};
+  u8 lens[16]; crypto_poly1305_ctx p;
+  for (int i = 0; i < 8; i++) { lens[i] = (u8)((u64)adlen >> (8*i)); lens[8+i] = (u8)((u64)ctlen >> (8*i)); }
+  crypto_poly1305_init(&p, pk);
+  crypto_poly1305_update(&p, ad, adlen);
+  crypto_poly1305_update(&p, zeros, (16 - adlen % 16) % 16);
+  crypto_poly1305_update(&p, ct, ctlen);
+  crypto_poly1305_update(&p, zeros, (16 - ctlen % 16) % 16);
+  crypto_poly1305_update(&p, lens, 16);
+  crypto_poly1305_final(&p, mac);
+}
+
+size_t aead_seal(const u8 key[32], u64 nonce, const u8 *ad, size_t adlen,
+                 const u8 *pt, size_t ptlen, u8 *ct) {
+  u8 n[12], zeros[32] = {0}, pk[64];
+  nonce12(nonce, n);
+  crypto_chacha20_ietf(pk, zeros, 32, key, n, 0);      /* block 0 -> poly key */
+  crypto_chacha20_ietf(ct, pt, ptlen, key, n, 1);      /* message from block 1 */
+  poly_mac(pk, ad, adlen, ct, ptlen, ct + ptlen);
+  return ptlen + 16;
+}
+
+int aead_open(const u8 key[32], u64 nonce, const u8 *ad, size_t adlen,
+              const u8 *ct, size_t ctlen, u8 *pt) {
+  if (ctlen < 16) return -1;
+  size_t ptlen = ctlen - 16;
+  u8 n[12], zeros[32] = {0}, pk[64], mac[16];
+  nonce12(nonce, n);
+  crypto_chacha20_ietf(pk, zeros, 32, key, n, 0);
+  poly_mac(pk, ad, adlen, ct, ptlen, mac);
+  if (crypto_verify16(mac, ct + ptlen) != 0) return -1;
+  crypto_chacha20_ietf(pt, ct, ptlen, key, n, 1);
+  return (int)ptlen;
+}
+
+/* ---- DRBG: Wii homebrew has no OS entropy pool. Seed from timebase jitter
+   sampled across VSyncs, then SHA-256 counter mode with periodic reseed.
+   Adequate for a LAN music player; NOT a certified CSPRNG. ---- */
+static u8 drbg_seed[32];
+static u64 drbg_ctr;
+
+void rand_init(void) {
+  SHA256_CTX c; sha256_init(&c);
+  for (int i = 0; i < 64; i++) {
+    VIDEO_WaitVSync();
+    u64 t = gettime(); u32 tick = gettick();
+    sha256_update(&c, (u8*)&t, sizeof t);
+    sha256_update(&c, (u8*)&tick, sizeof tick);
+  }
+  sha256_final(&c, drbg_seed);
+  drbg_ctr = 0;
+}
+
+void rand_bytes(u8 *out, size_t n) {
+  SHA256_CTX c; u8 block[32];
+  while (n) {
+    u64 ctr = ++drbg_ctr;
+    sha256_init(&c);
+    sha256_update(&c, drbg_seed, 32);
+    sha256_update(&c, (u8*)&ctr, 8);
+    sha256_final(&c, block);
+    size_t take = n < 32 ? n : 32;
+    memcpy(out, block, take); out += take; n -= take;
+    /* reseed forward secrecy */
+    u64 t = gettime();
+    sha256_init(&c);
+    sha256_update(&c, drbg_seed, 32); sha256_update(&c, block, 32); sha256_update(&c, (u8*)&t, 8);
+    sha256_final(&c, drbg_seed);
+  }
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\crypto.h ===
+
+/* crypto.h */
+#ifndef CRYPTO_H
+#define CRYPTO_H
+#include "common.h"
+#include "sha256.h"
+
+void hmac_sha256(const u8 *key, size_t klen, const u8 *data, size_t dlen, u8 out[32]);
+void hkdf(const u8 ck[32], const u8 *ikm, size_t ikmlen, u8 (*out)[32], int count);
+
+/* RFC8439 AEAD. nonce = Noise 64-bit counter. seal returns ct len (ptlen+16). */
+size_t aead_seal(const u8 key[32], u64 nonce, const u8 *ad, size_t adlen,
+                 const u8 *pt, size_t ptlen, u8 *ct);
+int aead_open(const u8 key[32], u64 nonce, const u8 *ad, size_t adlen,
+              const u8 *ct, size_t ctlen, u8 *pt); /* returns pt len or -1 */
+
+void rand_init(void);            /* call after VIDEO_Init */
+void rand_bytes(u8 *out, size_t n);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\disc_led.c ===
+
+#include "disc_led.h"
+#include "log.h"
+
+#ifdef ENABLE_WIILIGHT
+#include <wiilight.h>
+#endif
+
+/* Timing chosen to be gentle on the library's PWM thread.
+   At 120 BPM (500 ms/beat) this gives a clear 120 ms flash per beat. */
+#define BEAT_ON_US    120000     /* hold on this long per beat */
+#define DOWN_ON_US    200000     /* downbeats get a longer flash */
+#define MIN_GAP_US     80000     /* minimum off time before the next on */
+#define IDLE_OFF_US   700000     /* no beat for this long -> force off */
+#define TEST_ON_US   1000000     /* slow probe: 1 s on */
+#define TEST_OFF_US  1000000     /* 1 s off */
+#define TEST_CYCLES        4
+
+#define LEVEL_NORMAL     200
+#define LEVEL_DOWNBEAT   255
+
+static int started;              /* WIILIGHT_Init() called - NEVER twice */
+static int enabled;
+static int hw_on;                /* last state we told the hardware */
+static s64 switch_us;            /* when we last changed it */
+static s64 last_beat_us = -1;
+static s64 hold_us = BEAT_ON_US;
+static int test_left;            /* remaining test cycles, 0 = not testing */
+
+int disc_led_available(void) {
+#ifdef ENABLE_WIILIGHT
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+int disc_led_ready(void) { return started; }
+int disc_led_enabled(void) { return enabled; }
+int disc_led_hw_on(void) { return hw_on; }
+
+#ifdef ENABLE_WIILIGHT
+static void hw_set(int on, int level, int verbose) {
+  if (on) {
+    int rc = WIILIGHT_SetLevel(level);
+    WIILIGHT_TurnOn();
+    if (verbose)
+      log_printf("led ON  SetLevel(%d)->%d GetLevel=%d IsOn=%d",
+                 level, rc, WIILIGHT_GetLevel(), WIILIGHT_IsOn());
+  } else {
+    WIILIGHT_SetLevel(0);
+    WIILIGHT_TurnOff();
+    /* the 2007 thread can leave the pin latched; IsOn/Toggle as a belt */
+    int still = WIILIGHT_IsOn();
+    if (still) WIILIGHT_Toggle();
+    if (verbose)
+      log_printf("led OFF GetLevel=%d IsOn=%d->%d",
+                 WIILIGHT_GetLevel(), still, WIILIGHT_IsOn());
+  }
+  hw_on = on;
+  switch_us = now_us();
+}
+#else
+static void hw_set(int on, int level, int verbose) {
+  (void)level; (void)verbose;
+  hw_on = on;
+  switch_us = now_us();
+}
+#endif
+
+void disc_led_init(void) {
+#ifdef ENABLE_WIILIGHT
+  if (started) return;
+  WIILIGHT_Init();
+  started = 1;
+  hw_set(0, 0, 1);
+  log_printf("disc led: libwiilight initialised (worker thread started)");
+#else
+  log_printf("disc led: NOT BUILT IN - check vendor/wiilight and that the "
+             "build/ pass reports ENABLE_WIILIGHT=1");
+#endif
+}
+
+void disc_led_off(void) {
+  test_left = 0;
+  last_beat_us = -1;
+  if (hw_on) hw_set(0, 0, 0);
+}
+
+void disc_led_shutdown(void) {
+  disc_led_off();
+  enabled = 0;
+  /* 'started' stays set: the library thread is alive and must not be re-inited */
+}
+
+void disc_led_set_enabled(int on) {
+  enabled = on ? 1 : 0;
+  if (!enabled) disc_led_off();
+  log_printf("disc led: beat pulsing %s", enabled ? "enabled" : "disabled");
+}
+
+void disc_led_test(void) {
+  if (!started) {
+    log_printf("disc led test: unavailable (hold B + tap 2 to enable first)");
+    return;
+  }
+  test_left = TEST_CYCLES;
+  log_printf("disc led test: %d cycles of 1 s on / 1 s off", TEST_CYCLES);
+  hw_set(1, 255, 1);
+}
+
+void disc_led_beat(int downbeat) {
+  if (!started || !enabled || test_left) return;
+  s64 now = now_us();
+  last_beat_us = now;
+  if (hw_on) {
+    /* already lit: extend a downbeat, otherwise let the tick end the flash */
+    if (downbeat) hold_us = DOWN_ON_US;
+    return;
+  }
+  if (now - switch_us < MIN_GAP_US) return;   /* respect the off gap */
+  hold_us = downbeat ? DOWN_ON_US : BEAT_ON_US;
+  hw_set(1, downbeat ? LEVEL_DOWNBEAT : LEVEL_NORMAL, 0);
+}
+
+void disc_led_tick(void) {
+  if (!started) return;
+  s64 now = now_us();
+
+  if (test_left) {
+    if (hw_on && now - switch_us >= TEST_ON_US) {
+      hw_set(0, 0, 1);
+    } else if (!hw_on && now - switch_us >= TEST_OFF_US) {
+      if (--test_left > 0) hw_set(1, 255, 1);
+      else log_printf("disc led test: done");
+    }
+    return;
+  }
+
+  if (!enabled) { if (hw_on) hw_set(0, 0, 0); return; }
+
+  if (hw_on) {
+    /* end the flash, or force off if beats have stopped arriving */
+    if (now - switch_us >= hold_us ||
+        (last_beat_us >= 0 && now - last_beat_us > IDLE_OFF_US)) {
+      hw_set(0, 0, 0);
+    }
+  }
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\disc_led.h ===
+
+#ifndef DISC_LED_H
+#define DISC_LED_H
+#include "common.h"
+
+/* Wii disc-slot LED via libwiilight (Cboomf, Beta 1).
+   The library runs a software-PWM LWP thread and is designed for slow
+   changes; hammering SetLevel races it and latches the pin on. We therefore
+   use binary on/off with a generous dwell, never a fast fade.
+   THREADING: main thread only, never from an interrupt handler. */
+
+void disc_led_init(void);        /* idempotent - starts the thread once */
+void disc_led_shutdown(void);
+void disc_led_set_enabled(int on);
+int  disc_led_enabled(void);
+int  disc_led_available(void);   /* 1 if built with libwiilight */
+int  disc_led_ready(void);       /* 1 if WIILIGHT_Init() has run */
+int  disc_led_hw_on(void);       /* last state we told the hardware */
+
+void disc_led_beat(int downbeat);
+void disc_led_off(void);         /* force off now (stream end / idle) */
+void disc_led_test(void);        /* slow 1s on / 1s off x4, verbose log */
+void disc_led_tick(void);        /* call once per frame */
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\identity.c ===
+
+/* identity.c */
+#include "identity.h"
+#include "crypto.h"
+#include "b64.h"
+#include "monocypher.h"
+#include "cJSON.h"
+#include <time.h>
+
+static char *read_file(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+  if (n < 0 || n > 65536) { fclose(f); return NULL; }
+  char *buf = malloc(n + 1);
+  if (buf && fread(buf, 1, n, f) != (size_t)n) { free(buf); buf = NULL; }
+  fclose(f);
+  if (buf) buf[n] = 0;
+  return buf;
+}
+
+int identity_save(const identity_t *id) {
+  cJSON *j = cJSON_CreateObject();
+  char b64[64];
+  b64url_encode(id->priv, 32, b64); cJSON_AddStringToObject(j, "client_private_key", b64);
+  b64url_encode(id->pairing_psk, 32, b64); cJSON_AddStringToObject(j, "pairing_psk", b64);
+  cJSON_AddNumberToObject(j, "player_volume", id->volume);
+  cJSON_AddBoolToObject(j, "player_muted", id->muted);
+  cJSON_AddNumberToObject(j, "output_delay_ms", id->output_delay_ms);
+  cJSON *arr = cJSON_AddArrayToObject(j, "long_term_pairings");
+  for (int i = 0; i < id->npairings; i++) {
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddStringToObject(r, "server_id", id->pairings[i].server_id);
+    b64url_encode(id->pairings[i].psk, 32, b64);
+    cJSON_AddStringToObject(r, "psk", b64);
+    cJSON_AddNumberToObject(r, "paired_at", (double)id->pairings[i].paired_at);
+    cJSON_AddItemToArray(arr, r);
+  }
+  char *txt = cJSON_PrintUnformatted(j);
+  cJSON_Delete(j);
+  if (!txt) return -1;
+  FILE *f = fopen(ID_PATH, "wb");
+  int ok = f && fputs(txt, f) >= 0;
+  if (f) fclose(f);
+  free(txt);
+  return ok ? 0 : -1;
+}
+
+int identity_load(identity_t *id) {
+  memset(id, 0, sizeof *id);
+  id->volume = 100; id->muted = 0; id->output_delay_ms = 0;
+  char *txt = read_file(ID_PATH);
+  int fresh = 0;
+  if (txt) {
+    cJSON *j = cJSON_Parse(txt); free(txt);
+    if (!j) return -1;
+    size_t n;
+    const cJSON *k = cJSON_GetObjectItem(j, "client_private_key");
+    const cJSON *p = cJSON_GetObjectItem(j, "pairing_psk");
+    if (!cJSON_IsString(k) || !cJSON_IsString(p) ||
+        b64url_decode(k->valuestring, id->priv, 32, &n) < 0 || n != 32 ||
+        b64url_decode(p->valuestring, id->pairing_psk, 32, &n) < 0 || n != 32) {
+      cJSON_Delete(j); return -1;
+    }
+    id->volume = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(j, "player_volume"));
+    if (id->volume < 0 || id->volume > 100) id->volume = 100;
+    id->muted = cJSON_IsTrue(cJSON_GetObjectItem(j, "player_muted"));
+    id->output_delay_ms = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(j, "output_delay_ms"));
+    if (id->output_delay_ms < 0 || id->output_delay_ms > 5000) id->output_delay_ms = 0;
+    const cJSON *arr = cJSON_GetObjectItem(j, "long_term_pairings");
+    if (cJSON_IsArray(arr)) {
+      const cJSON *r;
+      cJSON_ArrayForEach(r, arr) {
+        if (id->npairings >= ID_MAX_PAIRINGS) break;
+        const cJSON *sid = cJSON_GetObjectItem(r, "server_id");
+        const cJSON *psk = cJSON_GetObjectItem(r, "psk");
+        u8 tmp[32]; size_t tl;
+        if (!cJSON_IsString(sid) || !cJSON_IsString(psk) ||
+            strlen(sid->valuestring) > 43 ||
+            b64url_decode(psk->valuestring, tmp, 32, &tl) < 0 || tl != 32) continue;
+        strcpy(id->pairings[id->npairings].server_id, sid->valuestring);
+        memcpy(id->pairings[id->npairings].psk, tmp, 32);
+        id->pairings[id->npairings].paired_at =
+          (s64)cJSON_GetNumberValue(cJSON_GetObjectItem(r, "paired_at"));
+        id->npairings++;
+      }
+    }
+    cJSON_Delete(j);
+  } else {
+    fresh = 1;
+    rand_bytes(id->priv, 32);
+    rand_bytes(id->pairing_psk, 32);
+  }
+  crypto_x25519_public_key(id->pub, id->priv);
+  b64url_encode(id->pub, 32, id->client_id);
+  if (fresh && identity_save(id) < 0) return -1;
+  return 0;
+}
+
+void identity_token(const identity_t *id, char out[112]) {
+  static const char A[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  u8 raw[64]; memcpy(raw, id->pub, 32); memcpy(raw + 32, id->pairing_psk, 32);
+  memcpy(out, "SP:0", 4);
+  int buf = 0, bits = 0; size_t o = 4;
+  for (int i = 0; i < 64; i++) {
+    buf = (buf << 8) | raw[i]; bits += 8;
+    while (bits >= 5) {
+      char s = A[(buf >> (bits - 5)) & 31];
+      out[o++] = (s == '2') ? '9' : s;      /* Java quirk, required by the server */
+      bits -= 5;
+    }
+    buf &= bits ? (1 << bits) - 1 : 0;
+  }
+  if (bits) { char s = A[(buf << (5 - bits)) & 31]; out[o++] = (s == '2') ? '9' : s; }
+  out[o] = 0;
+}
+
+int identity_pair(identity_t *id, const char *server_id, const u8 psk[32]) {
+  int oldest = -1; s64 oldest_t = INT64_MAX;
+  for (int i = 0; i < id->npairings; i++) {
+    if (!strcmp(id->pairings[i].server_id, server_id)) {
+      memcpy(id->pairings[i].psk, psk, 32);
+      id->pairings[i].paired_at = time(NULL);
+      return 0;
+    }
+    if (id->pairings[i].paired_at < oldest_t) { oldest_t = id->pairings[i].paired_at; oldest = i; }
+  }
+  int slot;
+  if (id->npairings < ID_MAX_PAIRINGS) slot = id->npairings++;
+  else { slot = oldest; memmove(&id->pairings[slot], &id->pairings[slot+1],
+           (id->npairings - slot - 1) * sizeof id->pairings[0]); slot = id->npairings - 1; }
+  strcpy(id->pairings[slot].server_id, server_id);
+  memcpy(id->pairings[slot].psk, psk, 32);
+  id->pairings[slot].paired_at = time(NULL);
+  return 0;
+}
+
+int identity_unpair(identity_t *id, const char *server_id) {
+  for (int i = 0; i < id->npairings; i++) {
+    if (!strcmp(id->pairings[i].server_id, server_id)) {
+      memmove(&id->pairings[i], &id->pairings[i+1],
+              (id->npairings - i - 1) * sizeof id->pairings[0]);
+      id->npairings--;
+      return 0;
+    }
+  }
+  return 0;
+}
+
+int identity_candidates(const identity_t *id, noise_psk *out, int max) {
+  int n = 0;
+  if (n < max) { memcpy(out[n].category, "sn", 3); memcpy(out[n].psk, SENTINEL_PSK, 32);
+                 out[n].server_id[0] = 0; n++; }
+  if (n < max) { memcpy(out[n].category, "pr", 3); memcpy(out[n].psk, id->pairing_psk, 32);
+                 out[n].server_id[0] = 0; n++; }
+  for (int i = 0; i < id->npairings && n < max; i++, n++) {
+    memcpy(out[n].category, "lt", 3);
+    memcpy(out[n].psk, id->pairings[i].psk, 32);
+    strcpy(out[n].server_id, id->pairings[i].server_id);
+  }
+  return n;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\identity.h ===
+
+/* identity.h */
+#ifndef IDENTITY_H
+#define IDENTITY_H
+#include "common.h"
+#include "noise.h"
+#define ID_MAX_PAIRINGS 5
+#define ID_PATH "sd:/apps/sendspin-wii/identity.json"
+
+typedef struct {
+  u8 priv[32], pub[32];
+  char client_id[44];
+  u8 pairing_psk[32];
+  int volume, muted, output_delay_ms;
+  struct { char server_id[44]; u8 psk[32]; s64 paired_at; } pairings[ID_MAX_PAIRINGS];
+  int npairings;
+} identity_t;
+
+int  identity_load(identity_t *id);          /* loads or creates+persists */
+int  identity_save(const identity_t *id);
+void identity_token(const identity_t *id, char out[112]);
+int  identity_pair(identity_t *id, const char *server_id, const u8 psk[32]);
+int  identity_unpair(identity_t *id, const char *server_id);
+int  identity_candidates(const identity_t *id, noise_psk *out, int max);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\log.c ===
+
+#include "log.h"
+#include <stdarg.h>
+#include <irq.h>
+
+#define LINE_MAX     256
+#define ROTATE_BYTES (256 * 1024)
+#define EVT_RING     64
+
+typedef struct { u8 code; s64 x, y; s32 z; } evt_t;
+
+static FILE *lf;
+static u32 written;
+static char filebuf[4096];              /* pre-allocated: fwrite never mallocs */
+static mutex_t log_mu;
+static int mu_ready;
+
+static evt_t evts[EVT_RING];
+static volatile u32 ev_head, ev_tail, ev_lost;
+
+/* ---- callers must hold log_mu ---- */
+static void rotate_locked(void) {
+  if (!lf) return;
+  fclose(lf); lf = NULL;
+  remove(LOG_PATH1);
+  rename(LOG_PATH, LOG_PATH1);
+  lf = fopen(LOG_PATH, "w");
+  if (lf) setvbuf(lf, filebuf, _IOFBF, sizeof filebuf);
+  written = 0;
+}
+
+static void write_locked(const char *s, u32 n) {
+  if (!lf) return;
+  if (written > ROTATE_BYTES) rotate_locked();
+  if (!lf) return;
+  fwrite(s, 1, n, lf);
+  written += n;
+}
+
+void log_open(void) {
+  ev_head = ev_tail = ev_lost = 0;
+  written = 0;
+  LWP_MutexInit(&log_mu, false);
+  mu_ready = 1;
+  lf = fopen(LOG_PATH, "a");
+  if (lf) {
+    setvbuf(lf, filebuf, _IOFBF, sizeof filebuf);
+    fseek(lf, 0, SEEK_END);
+    long p = ftell(lf);
+    written = p > 0 ? (u32)p : 0;
+  }
+  log_printf("=== Sendspin Wii start ===");
+}
+
+void log_close(void) {
+  log_pump();
+  log_printf("=== Sendspin Wii exit ===");
+  if (mu_ready) LWP_MutexLock(log_mu);
+  if (lf) { fflush(lf); fclose(lf); lf = NULL; }
+  if (mu_ready) LWP_MutexUnlock(log_mu);
+  if (mu_ready) { LWP_MutexDestroy(log_mu); mu_ready = 0; }
+}
+
+static u32 stamp(char *buf, u32 cap) {
+  s64 us = now_us();
+  return (u32)snprintf(buf, cap, "[%5lld.%03lld] ",
+                       (long long)(us / 1000000), (long long)((us / 1000) % 1000));
+}
+
+void log_printf(const char *fmt, ...) {
+  if (!mu_ready) return;
+  char line[LINE_MAX];
+  u32 n = stamp(line, sizeof line);
+  va_list ap; va_start(ap, fmt);
+  n += (u32)vsnprintf(line + n, sizeof line - n - 1, fmt, ap);
+  va_end(ap);
+  if (n > sizeof line - 1) n = sizeof line - 1;
+  line[n++] = '\n';
+  LWP_MutexLock(log_mu);
+  write_locked(line, n);
+  LWP_MutexUnlock(log_mu);
+}
+
+/* IRQ context: integer math + ring store only. No stdio, no malloc, no SD. */
+void log_event(u8 code, s64 x, s64 y, s32 z) {
+  u32 lvl = IRQ_Disable();
+  u32 next = (ev_head + 1) % EVT_RING;
+  if (next == ev_tail) {
+    ev_lost++;
+  } else {
+    evts[ev_head].code = code;
+    evts[ev_head].x = x;
+    evts[ev_head].y = y;
+    evts[ev_head].z = z;
+    ev_head = next;
+  }
+  IRQ_Restore(lvl);
+}
+
+void log_pump(void) {
+  if (!mu_ready) return;
+  for (;;) {
+    evt_t e;
+    u32 lvl = IRQ_Disable();
+    if (ev_tail == ev_head) { IRQ_Restore(lvl); break; }
+    e = evts[ev_tail];
+    ev_tail = (ev_tail + 1) % EVT_RING;
+    IRQ_Restore(lvl);
+
+    switch (e.code) {
+    case LEV_ANCHOR:
+      log_printf("audio: anchor target=%lld us now=%lld us lead=%lld ms q=%d B",
+                 (long long)e.x, (long long)e.y,
+                 (long long)((e.x - e.y) / 1000), (int)e.z);
+      break;
+    case LEV_LATE:
+      log_printf("audio: late chunk #%lld skipped %lld frames (%d ms)",
+                 (long long)e.x, (long long)e.y, (int)e.z);
+      break;
+    case LEV_STARVE:
+      log_printf("audio: starvation 10ms (underrun=%lld gap=%lld)",
+                 (long long)e.x, (long long)e.y);
+      break;
+    default:
+      log_printf("audio: event %u", (unsigned)e.code);
+      break;
+    }
+  }
+  u32 lost = ev_lost;
+  if (lost) { ev_lost = 0; log_printf("log: %lu IRQ events lost", (unsigned long)lost); }
+
+  LWP_MutexLock(log_mu);
+  if (lf) fflush(lf);            /* now under the mutex (was a race with rotate) */
+  LWP_MutexUnlock(log_mu);
+}
+
+void log_flush(void) { log_pump(); }
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\log.h ===
+
+#ifndef LOG_H
+#define LOG_H
+#include "common.h"
+
+#define LOG_PATH  "sd:/apps/sendspin-wii/log.txt"
+#define LOG_PATH1 "sd:/apps/sendspin-wii/log.1.txt"
+
+/* IRQ-safe event codes: the audio interrupt only stores numbers, never printf. */
+#define LEV_ANCHOR   1   /* x=target_us y=now_us z=queued_bytes */
+#define LEV_LATE     2   /* x=late_chunk_# y=frames_skipped z=ms_late */
+#define LEV_STARVE   3   /* x=underrun_frames y=gap_frames */
+
+void log_open(void);
+void log_close(void);
+void log_printf(const char *fmt, ...);          /* threads only (uses newlib) */
+void log_event(u8 code, s64 x, s64 y, s32 z);   /* IRQ-safe: no stdio, no malloc */
+void log_pump(void);                            /* main thread: format + flush */
+void log_flush(void);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\main.c ===
+
+#include "common.h"
+#include "sendspin.h"
+#include "audio.h"
+#include "viz.h"
+#include "mdns.h"
+#include "disc_led.h"
+#include "crypto.h"
+#include "identity.h"
+#include "log.h"
+#include <console.h>
+#include <fat.h>
+#include <ogc/if_config.h>
+#include <wiiuse/wpad.h>
+#include <unistd.h>
+#include <stdarg.h>
+#include <strings.h>
+
+#define NET_STACK_SZ (128 * 1024)
+#define STACK_FILL   0x5A
+
+#define SPEC_ROWS 7
+#define SPEC_TOP  16
+#define SPEC_BINS VIZ_DEF_BINS
+
+static void *xfb;
+static GXRModeObj *rmode;
+static sendspin_t ss;
+static identity_t id;
+static lwp_t net_tid;
+static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
+static char ip_str[16] = "0.0.0.0";
+static char resolved_url[256] = "";
+static char discovery_info[96] = "manual";
+
+static u32 beat_seen;
+static u32 beat_total;
+
+typedef struct {
+  char url[256]; char fallback[256]; char name[64];
+  int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
+} config_t;
+static config_t cfg = {
+  "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
+  AUDIO_LATENCY_DEFAULT_US, 1, 0
+};
+#define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
+
+static void save_config(void) {
+  FILE *f = fopen(CFG_PATH, "w");
+  if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
+  fprintf(f, "# Sendspin Wii player configuration\n"
+             "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
+             "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
+             "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
+             "# disc_light      -> 1 pulse the disc-slot LED on the beat. Needs\n"
+             "#                    libwiilight built in. Hold B + tap 2 toggles it,\n"
+             "#                    hold + tap - runs a 1 s hardware test.\n"
+             "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
+             "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
+             "viz_color=%d\ndisc_light=%d\n",
+             cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
+             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+  fclose(f);
+}
+
+static void load_config(void) {
+  FILE *f = fopen(CFG_PATH, "r");
+  if (!f) { save_config(); return; }
+  char line[512];
+  while (fgets(line, sizeof line, f)) {
+    char *eq = strchr(line, '=');
+    if (!eq || line[0] == '#') continue;
+    *eq = 0;
+    char *k = line, *v = eq + 1;
+    v[strcspn(v, "\r\n")] = 0;
+    if (!strcmp(k, "server_url")) snprintf(cfg.url, sizeof cfg.url, "%s", v);
+    else if (!strcmp(k, "fallback_url")) snprintf(cfg.fallback, sizeof cfg.fallback, "%s", v);
+    else if (!strcmp(k, "player_name")) snprintf(cfg.name, sizeof cfg.name, "%s", v);
+    else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
+    else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
+    else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
+    else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
+    else if (!strcmp(k, "disc_light")) cfg.disc_light = atoi(v);
+  }
+  fclose(f);
+  if (cfg.latency_us < 0) cfg.latency_us = 0;
+  if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
+}
+
+static void row(int r, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("\x1b[%d;0H%-79.79s", r, buf);
+}
+
+static void blank(int r) { row(r, "%s", ""); }
+
+static void rule(int r) {
+  row(r, "  ------------------------------------------------------------------------");
+}
+
+static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
+
+static const char *led_state(void) {
+  if (!disc_led_available()) return "not built";
+  return disc_led_enabled() ? "on" : "off";
+}
+
+static u32 stack_free_bytes(void) {
+  u32 i = 0;
+  while (i < NET_STACK_SZ && net_stack[i] == STACK_FILL) i++;
+  return i;
+}
+
+static void resolve_server(void) {
+  if (strcasecmp(cfg.url, "auto") != 0) {
+    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
+    snprintf(discovery_info, sizeof discovery_info, "manual URL");
+    return;
+  }
+  char hint[64] = "";
+  const char *h = strstr(cfg.fallback, "://");
+  h = h ? h + 3 : cfg.fallback;
+  const char *e = h;
+  while (*e && *e != ':' && *e != '/') e++;
+  int n = (int)(e - h);
+  if (n > 0 && n < (int)sizeof hint) { memcpy(hint, h, n); hint[n] = 0; }
+
+  row(4, "  Searching for a Sendspin server...");
+  mdns_result_t m;
+  if (mdns_find_sendspin(&m, 12000, hint, ip_str) == 0) {
+    snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
+    snprintf(discovery_info, sizeof discovery_info, "%s: %s",
+             m.via_mdns ? "mDNS" : "TCP scan", m.name);
+  } else {
+    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
+    snprintf(discovery_info, sizeof discovery_info, "discovery failed -> fallback");
+  }
+}
+
+static void start_session(void) {
+  resolve_server();
+  snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
+  snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
+  ss.allow_unpaired = cfg.allow_unpaired;
+  ss.id = &id;
+  ss.volume = id.volume;
+  ss.muted = id.muted;
+  ss.output_delay_ms = id.output_delay_ms;
+  ss.stop_req = 0;
+  ss.thread_done = 0;
+  ss.cmd_volume = ss.cmd_mute = ss.cmd_delay = -1;
+  snprintf(ss.status, sizeof ss.status, "Connecting...");
+  audio_set_gain(ss.volume, ss.muted);
+  memset(net_stack, STACK_FILL, NET_STACK_SZ);
+  log_printf("net thread start, stack %d KB, url %s", NET_STACK_SZ / 1024, ss.url);
+  LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, NET_STACK_SZ, 65);
+}
+
+static s64 backoff_us(int attempts) {
+  int e = attempts > 6 ? 6 : attempts;
+  s64 ms = 1000LL << e;
+  if (ms > 60000) ms = 60000;
+  return (ms + (gettick() % 500)) * 1000;
+}
+
+static void fmt_time(s64 ms, char *out, size_t cap) {
+  if (ms < 0) { snprintf(out, cap, "--:--"); return; }
+  s64 total_s = ms / 1000;
+  int mins = (int)(total_s / 60);
+  int secs = (int)(total_s % 60);
+  if (mins > 999) mins = 999;
+  snprintf(out, cap, "%d:%02d", mins, secs);
+}
+
+static void position_line(char *out, size_t cap) {
+  s64 pos = sendspin_position_ms(&ss);
+  if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
+  s64 dur = ss.meta_cur.duration_ms;
+  char a[16], b[16], bar[20];
+  fmt_time(pos, a, sizeof a);
+  fmt_time(dur > 0 ? dur : -1, b, sizeof b);
+  const int n = 16;
+  int filled = (dur > 0) ? (int)((pos * n) / dur) : 0;
+  if (filled < 0) filled = 0;
+  if (filled > n) filled = n;
+  for (int i = 0; i < n; i++) bar[i] = (i < filled) ? '#' : '-';
+  bar[n] = 0;
+  snprintf(out, cap, "%.7s / %.7s [%.16s]", a, b, bar);
+}
+
+static void draw_spectrum(const viz_view_t *v) {
+  for (int r = 0; r < SPEC_ROWS; r++) {
+    int from_bottom = SPEC_ROWS - r;
+    printf("\x1b[%d;1H", SPEC_TOP + r);
+    for (int i = 0; i < SPEC_BINS; i++) {
+      int val = (i < v->n_bins) ? v->bins[i] : 0;
+      int pk  = (i < v->n_bins) ? v->peak[i] : 0;
+      int h  = (val * SPEC_ROWS + 32767) / 65535;
+      int ph = (pk  * SPEC_ROWS + 32767) / 65535;
+      if (h >= from_bottom) {
+        if (cfg.viz_color) {
+          const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
+          printf("%s## ", c);
+        } else printf("## ");
+      } else if (ph == from_bottom && ph > 0) {
+        if (cfg.viz_color) printf("\x1b[97m-- ");
+        else printf("-- ");
+      } else printf("   ");
+    }
+    if (cfg.viz_color) printf("\x1b[0m ");
+    else printf(" ");
+  }
+}
+
+static void draw_level(const viz_view_t *v) {
+  char bar[24], pk[8];
+  const int n = 20, pn = 5;
+  int f = (v->loudness * n + 32767) / 65535;
+  if (f > n) f = n;
+  for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
+  bar[n] = 0;
+  int pf = (v->peak_flash * pn + 127) / 255;
+  if (pf > pn) pf = pn;
+  for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
+  pk[pn] = 0;
+  row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz",
+      bar, v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ',
+      pk, (unsigned)v->f_hz);
+}
+
+static void draw_player(const char *msg, const viz_view_t *v) {
+  audio_stats_t as; audio_get_stats(&as);
+  char pos[80];
+  int hm = ss.meta_cur.valid;
+  position_line(pos, sizeof pos);
+
+  row(1, "  SENDSPIN  Wii Player 1.4                              [B] Setup");
+  rule(2);
+  row(3, "  NOW PLAYING");
+  row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
+  row(5, "    Artist    %s", hm ? dash(ss.meta_cur.artist) : "");
+  row(6, "    Album     %s", hm ? dash(ss.meta_cur.album) : "");
+  row(7, "    Position  %s", hm ? pos : "");
+  blank(8);
+  row(9,  "    Server    %-24s  State  %s", ss.server_name, ss.playback_state);
+  row(10, "    Group     %s", dash(ss.group_name));
+  row(11, "    Vol %3d%%%s   Delay %d ms   Buf %lu kB   Clk %s",
+      ss.volume, ss.muted ? " MUTE" : "     ", ss.output_delay_ms,
+      (unsigned long)(as.queued_bytes / 1024), ss.clock_synced ? "ok" : "..");
+  row(12, "    %s", ss.status);
+  row(13, "  %s", msg);
+  blank(14);
+
+  if (v->active) {
+    row(15, "  SPECTRUM %d bins/%d Hz  beats %lu  disc LED %s",
+        v->n_bins, v->rate_max, (unsigned long)beat_total, led_state());
+    draw_spectrum(v);
+    draw_level(v);
+  } else {
+    row(15, "  SPECTRUM %s  disc LED %s",
+        ss.viz_role ? "waiting..." : "role off", led_state());
+    for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
+    blank(23);
+  }
+  row(24, "  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME");
+}
+
+static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
+                       const char *msg, const viz_view_t *v) {
+  audio_stats_t as; audio_get_stats(&as);
+  char token[112]; identity_token(&id, token);
+  s64 err = ss.clock_error_us;
+  if (err < 0) err = 0;
+
+  row(1,  "  SETUP & DIAGNOSTICS                                  [B] Player");
+  rule(2);
+  row(3,  "  SERVER");
+  row(4,  "    URL        %s", resolved_url);
+  row(5,  "    Discovery  %-22s Cred %-4s", discovery_info, ss.category);
+  row(6,  "    Roles      %s", ss.roles);
+  blank(7);
+  row(8,  "  CLOCK");
+  row(9,  "    Offset %lld s   Drift %lld ppm   Error %lld.%02lld ms",
+      (long long)(ss.clock_offset_us / 1000000), (long long)ss.clock_drift_ppm,
+      (long long)(err / 1000), (long long)((err % 1000) / 10));
+  row(10, "    Synced %-4s   IP %s   Paired %d",
+      ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
+  blank(11);
+  row(12, "  AUDIO / VISUALIZER / DISC LED");
+  row(13, "    Played %lu   Late %lu   Gaps %lu   Underrun %lu",
+      (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
+      (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
+  row(14, "    Viz rx %lu drop %lu late %lu  beats %lu  LED %s",
+      (unsigned long)v->rx, (unsigned long)v->dropped, (unsigned long)v->late,
+      (unsigned long)beat_total, led_state());
+  row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
+      (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
+      (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
+  row(16, "  PAIRING  -  enter this token in Music Assistant");
+  row(17, "    Client ID  %s", id.client_id);
+  row(18, "    %.74s", token);
+  row(19, "    %s", token + 74);
+  blank(20);
+  row(21, "    Hold B + tap 2: LED on/off    Hold + tap -: 1 s LED test");
+  if (msg[0]) row(22, "  %s", msg);
+  else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
+  row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
+  row(24, "  Log sd:/apps/sendspin-wii/log.txt");
+}
+
+int main(void) {
+  VIDEO_Init();
+  WPAD_Init();
+  rmode = VIDEO_GetPreferredMode(NULL);
+  xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+  CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight, rmode->fbWidth * VI_DISPLAY_PIX_SZ);
+  VIDEO_Configure(rmode);
+  VIDEO_SetNextFramebuffer(xfb);
+  VIDEO_SetBlack(FALSE);
+  VIDEO_Flush();
+  VIDEO_WaitVSync();
+  if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
+
+  printf("\x1b[2J");
+  row(1, "  SENDSPIN  Wii Player 1.4");
+  rule(2);
+  row(4, "  Starting up...");
+
+  if (!fatInitDefault()) {
+    row(4, "  SD card / FAT init failed. Insert the card, HOME to exit.");
+    for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
+      if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
+  }
+  load_config();
+  log_open();
+  viz_init();
+
+  log_printf("build 1.4: disc LED %s",
+             disc_led_available() ? "BUILT IN (libwiilight)" : "NOT BUILT (stubs)");
+  log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
+             cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+
+  /* Only start the libwiilight worker thread on opt-in: it cannot be stopped. */
+  if (cfg.disc_light && disc_led_available()) disc_led_init();
+  disc_led_set_enabled(cfg.disc_light);
+  if (!disc_led_available())
+    log_printf("WARN: disc LED inert - build/ pass did not see ENABLE_WIILIGHT");
+  else if (!cfg.disc_light)
+    log_printf("disc led: off by default; hold B + tap 2 to enable");
+
+  row(4, "  Collecting entropy for the device key...");
+  rand_init();
+  if (identity_load(&id) < 0) {
+    log_printf("FATAL: identity storage error");
+    log_flush();
+    row(4, "  Identity storage error on SD card. HOME to exit.");
+    for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
+      if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) {
+        disc_led_shutdown(); log_close(); return 0;
+      }
+    }
+  }
+  log_printf("identity: client_id=%s pairings=%d vol=%d muted=%d delay=%d",
+             id.client_id, id.npairings, id.volume, id.muted, id.output_delay_ms);
+  audio_init();
+  audio_set_latency_us(cfg.latency_us);
+
+  row(4, "  Initializing network (DHCP)...");
+  char mask[16], gw[16];
+  for (;;) {
+    int rc = if_config(ip_str, mask, gw, true, 10);
+    log_printf("if_config rc=%d ip=%s mask=%s gw=%s", rc, ip_str, mask, gw);
+    if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) break;
+    row(4, "  Network init failed.   A = retry,   HOME = exit.");
+    for (;;) {
+      VIDEO_WaitVSync(); WPAD_ScanPads();
+      u32 b = WPAD_ButtonsDown(0);
+      if (b & WPAD_BUTTON_HOME) { disc_led_shutdown(); log_close(); return 0; }
+      if (b & WPAD_BUTTON_A) break;
+    }
+    row(4, "  Initializing network (DHCP)...");
+  }
+
+  printf("\x1b[2J");
+  start_session();
+
+  int attempts = 0, manual = 0, was_ready = 0, user_exit = 0, page = 0;
+  s64 next_try = 0;
+  u32 frame = 0, last_dma = 0, stack_low = NET_STACK_SZ, heap_low = 0xFFFFFFFFu;
+  u32 heap_free = 0, stk = NET_STACK_SZ;
+  char msg[120] = "";
+  s64 msg_until = 0;
+  viz_view_t vv; memset(&vv, 0, sizeof vv);
+
+  for (;;) {
+    WPAD_ScanPads();
+    u32 b = WPAD_ButtonsDown(0);
+    u32 held = WPAD_ButtonsHeld(0);
+    int dirty = 0;
+
+    /* Hold B + tap 2: toggle disc-LED beat pulsing. Swallow the 2 bit. */
+    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_2)) {
+      cfg.disc_light = !cfg.disc_light;
+      if (cfg.disc_light) disc_led_init();
+      disc_led_set_enabled(cfg.disc_light);
+      save_config();
+      snprintf(msg, sizeof msg, "Disc LED %s%s",
+               cfg.disc_light ? "ON" : "OFF",
+               disc_led_available() ? "" : " (libwiilight not built in)");
+      msg_until = now_us() + 4000000;
+      log_printf("disc LED toggled: %s", msg);
+      b &= ~WPAD_BUTTON_2;
+      dirty = 1;
+    }
+
+    /* Hold + and tap - (or reverse): 1 s full-brightness hardware probe. */
+    if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
+        ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
+      disc_led_test();
+      snprintf(msg, sizeof msg, "LED test: %s",
+               disc_led_ready() ? "1 s pulse" : "libwiilight not built in");
+      msg_until = now_us() + 3000000;
+      b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
+      dirty = 1;
+    }
+
+    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; dirty = 1; }
+
+    if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
+      int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
+      if (v < 0) v = 0;
+      if (v > 100) v = 100;
+      ss.volume = v;
+      audio_set_gain(v, ss.muted);
+      if (!ss.thread_done) ss.cmd_volume = v;
+      else { id.volume = v; identity_save(&id); }
+      dirty = 1;
+    }
+    if (b & WPAD_BUTTON_1) {
+      int m = !ss.muted;
+      ss.muted = m;
+      audio_set_gain(ss.volume, m);
+      if (!ss.thread_done) ss.cmd_mute = m;
+      else { id.muted = m; identity_save(&id); }
+      dirty = 1;
+    }
+    if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+      int d = ss.output_delay_ms + ((b & WPAD_BUTTON_RIGHT) ? 10 : -10);
+      if (d < 0) d = 0;
+      if (d > 5000) d = 5000;
+      if (d != ss.output_delay_ms) {
+        int old = ss.output_delay_ms;
+        ss.output_delay_ms = d;
+        audio_shift_targets((s64)(old - d) * 1000);
+        log_printf("Wiimote output delay %d -> %d ms", old, d);
+        if (!ss.thread_done) ss.cmd_delay = d;
+        else { id.output_delay_ms = d; identity_save(&id); }
+        snprintf(msg, sizeof msg, "Output delay %d ms", d);
+        msg_until = now_us() + 3000000;
+      }
+      dirty = 1;
+    }
+    if (b & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
+      int us = cfg.latency_us + ((b & WPAD_BUTTON_UP) ? 250 : -250);
+      if (us < 0) us = 0;
+      if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+      if (us != cfg.latency_us) {
+        cfg.latency_us = us;
+        audio_set_latency_us(us);
+        save_config();
+        snprintf(msg, sizeof msg, "Wii latency %d.%03d ms saved", us / 1000, us % 1000);
+        msg_until = now_us() + 3000000;
+      }
+      dirty = 1;
+    }
+    if (b & WPAD_BUTTON_2) {
+      audio_stats_t a2; audio_get_stats(&a2);
+      log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
+                 (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
+                 (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
+                 (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
+                 (unsigned long)a2.underrun_frames);
+      log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu late=%lu",
+                 (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
+                 (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
+                 (unsigned long)vv.rx, (unsigned long)vv.dropped, (unsigned long)vv.late);
+      log_printf("USER STATS: beats=%lu led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
+                 (unsigned long)beat_total, disc_led_available(), disc_led_ready(),
+                 disc_led_enabled(), resolved_url, ss.output_delay_ms,
+                 audio_get_latency_us());
+      log_printf("USER STATS: stk=%lu heap=%lu",
+                 (unsigned long)stack_free_bytes(),
+                 (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
+      log_flush();
+      snprintf(msg, sizeof msg, "Stats written to log.txt");
+      msg_until = now_us() + 3000000;
+      dirty = 1;
+    }
+    if (b & WPAD_BUTTON_A) {
+      log_printf("manual reconnect requested");
+      manual = 1;
+      if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
+      else next_try = now_us();
+      dirty = 1;
+    }
+
+    if (ss.state == SS_READY && !was_ready) { attempts = 0; was_ready = 1; }
+    if (ss.state != SS_READY) was_ready = 0;
+    if (user_exit && ss.thread_done) break;
+
+    int reconnecting = 0;
+    if (ss.thread_done && !user_exit && (cfg.auto_reconnect || manual)) {
+      reconnecting = 1;
+      if (now_us() >= next_try) {
+        attempts++;
+        next_try = now_us() + backoff_us(attempts);
+        manual = 0;
+        reconnecting = 0;
+        log_printf("reconnect attempt %d", attempts);
+        start_session();
+        dirty = 1;
+      }
+    }
+
+    log_pump();
+
+    if ((frame % 3) == 0) {
+      viz_tick(&vv);
+      if (vv.beat_count != beat_seen) {
+        beat_total += vv.beat_count - beat_seen;
+        beat_seen = vv.beat_count;
+        disc_led_beat(vv.downbeat);
+      }
+      /* stream ended / visualizer closed -> make sure the LED is dark */
+      if (!vv.active) disc_led_off();
+      if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
+    }
+
+    if (dirty || (frame % 15) == 0) {
+      audio_stats_t as; audio_get_stats(&as);
+      heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
+      if (heap_free < heap_low) heap_low = heap_free;
+      stk = ss.thread_done ? stack_low : stack_free_bytes();
+      if (stk < stack_low) stack_low = stk;
+
+      if (as.dma_calls == last_dma && ss.state == SS_READY)
+        log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
+      last_dma = as.dma_calls;
+
+      char line[120];
+      if (msg_until > now_us() && msg[0]) {
+        snprintf(line, sizeof line, "%s", msg);
+      } else if (reconnecting) {
+        s64 secs = (next_try - now_us() + 999999) / 1000000;
+        if (secs < 0) secs = 0;
+        snprintf(line, sizeof line, "Reconnecting in %lld s (attempt %d)",
+                 (long long)secs, attempts);
+      } else if (ss.thread_done && !user_exit) {
+        snprintf(line, sizeof line, "Disconnected - press A to reconnect");
+      } else {
+        line[0] = 0;
+      }
+
+      if (page == 0) draw_player(line, &vv);
+      else draw_setup(heap_free, heap_low, stk, line, &vv);
+
+      static u32 hb;
+      if ((hb++ % 4) == 0)
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu beats=%lu led=%d/%d",
+                   ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
+                   (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
+                   (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
+                   (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
+                   (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
+                   (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
+                   (unsigned long)vv.rx, (unsigned long)vv.late,
+                   (unsigned long)beat_total,
+                   disc_led_available(), disc_led_enabled());
+      if (stk < 8192 && !ss.thread_done)
+        log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
+    }
+
+    disc_led_tick();
+    frame++;
+    VIDEO_WaitVSync();
+  }
+
+  disc_led_shutdown();
+  audio_shutdown();
+  log_close();
+  return 0;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\mdns.c ===
+
+#include "mdns.h"
+#include "log.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <strings.h>
+#include <errno.h>
+
+#ifndef INADDR_NONE
+#define INADDR_NONE 0xffffffffUL
+#endif
+
+#define MDNS_ADDR "224.0.0.251"
+#define MDNS_PORT 5353
+#define SVC       "_sendspin-server._tcp.local"
+#define QUERY_ID  0x1234
+#define SPIN_PORT 8927          /* spec-recommended Sendspin server port */
+#define BATCH     6             /* concurrent TCP probes (lwIP conn limit) */
+
+typedef struct {
+  char instance[256], target[256];
+  int  port;
+  char path[128], name[64];
+  u32  addr;
+  int  have_ptr, have_srv, have_a;
+} ctx_t;
+
+/* ---------- DNS helpers ---------- */
+static int put_name(u8 *p, int cap, int off, const char *name) {
+  const char *s = name;
+  while (*s) {
+    const char *dot = strchr(s, '.');
+    int n = dot ? (int)(dot - s) : (int)strlen(s);
+    if (n <= 0 || n > 63 || off + 1 + n >= cap) return -1;
+    p[off++] = (u8)n;
+    memcpy(p + off, s, n);
+    off += n;
+    s = dot ? dot + 1 : s + n;
+  }
+  if (off >= cap) return -1;
+  p[off++] = 0;
+  return off;
+}
+
+static int get_name(const u8 *pkt, int len, int off, char *out, int cap, int *next) {
+  int o = off, pos = 0, jumps = 0, jumped = 0;
+  out[0] = 0;
+  for (;;) {
+    if (o < 0 || o >= len) return -1;
+    u8 l = pkt[o];
+    if (l == 0) {
+      o++;
+      if (!jumped && next) *next = o;
+      break;
+    }
+    if ((l & 0xC0) == 0xC0) {
+      if (o + 1 >= len) return -1;
+      int ptr = ((l & 0x3F) << 8) | pkt[o + 1];
+      if (!jumped && next) *next = o + 2;
+      jumped = 1;
+      if (++jumps > 16 || ptr < 0 || ptr >= len) return -1;
+      o = ptr;
+      continue;
+    }
+    if (l > 63 || o + 1 + l > len) return -1;
+    if (pos && pos < cap - 1) out[pos++] = '.';
+    for (int i = 0; i < l && pos < cap - 1; i++) out[pos++] = (char)pkt[o + 1 + i];
+    o += 1 + l;
+  }
+  out[pos < cap ? pos : cap - 1] = 0;
+  return 0;
+}
+
+static int build_query(u8 *q, int cap, const char *name, int qtype) {
+  if (cap < 512) return -1;
+  memset(q, 0, 12);
+  q[0] = (u8)(QUERY_ID >> 8); q[1] = (u8)QUERY_ID;
+  q[5] = 1;
+  int off = put_name(q, cap, 12, name);
+  if (off < 0 || off + 4 > cap) return -1;
+  q[off++] = 0; q[off++] = (u8)qtype;
+  q[off++] = 0; q[off++] = 1;
+  return off;
+}
+
+static void txt_pair(ctx_t *c, const u8 *kv, int l) {
+  if (l > 5 && !memcmp(kv, "path=", 5)) {
+    int n = l - 5;
+    if (n > (int)sizeof c->path - 1) n = (int)sizeof c->path - 1;
+    memcpy(c->path, kv + 5, n);
+    c->path[n] = 0;
+  } else if (l > 5 && !memcmp(kv, "name=", 5)) {
+    int n = l - 5;
+    if (n > (int)sizeof c->name - 1) n = (int)sizeof c->name - 1;
+    memcpy(c->name, kv + 5, n);
+    c->name[n] = 0;
+  }
+}
+
+static void parse_response(const u8 *pkt, int len, ctx_t *c) {
+  if (len < 12) return;
+  int qd = (pkt[4] << 8) | pkt[5];
+  int an = (pkt[6] << 8) | pkt[7];
+  int ns = (pkt[8] << 8) | pkt[9];
+  int ar = (pkt[10] << 8) | pkt[11];
+  int off = 12;
+  char tmp[256];
+  for (int i = 0; i < qd; i++) {
+    int nx;
+    if (get_name(pkt, len, off, tmp, sizeof tmp, &nx) < 0) return;
+    off = nx + 4;
+    if (off > len) return;
+  }
+  int total = an + ns + ar;
+  for (int i = 0; i < total; i++) {
+    char nm[256];
+    int nx;
+    if (get_name(pkt, len, off, nm, sizeof nm, &nx) < 0) return;
+    off = nx;
+    if (off + 10 > len) return;
+    int type  = (pkt[off] << 8) | pkt[off + 1];
+    int rdlen = (pkt[off + 8] << 8) | pkt[off + 9];
+    off += 10;
+    if (rdlen < 0 || off + rdlen > len) return;
+    int rd = off;
+    off += rdlen;
+    if (type == 12 && !strcasecmp(nm, SVC)) {
+      if (get_name(pkt, len, rd, c->instance, sizeof c->instance, NULL) == 0)
+        c->have_ptr = 1;
+    } else if (type == 33 && c->have_ptr && !strcasecmp(nm, c->instance)) {
+      if (rdlen >= 7) {
+        c->port = (pkt[rd + 4] << 8) | pkt[rd + 5];
+        if (get_name(pkt, len, rd + 6, c->target, sizeof c->target, NULL) == 0)
+          c->have_srv = 1;
+      }
+    } else if (type == 16 && c->have_ptr && !strcasecmp(nm, c->instance)) {
+      int p = rd, end = rd + rdlen;
+      while (p < end) {
+        int l = pkt[p++];
+        if (l == 0 || p + l > end) break;
+        txt_pair(c, pkt + p, l);
+        p += l;
+      }
+    } else if (type == 1 && rdlen == 4 && c->have_srv && !strcasecmp(nm, c->target)) {
+      memcpy(&c->addr, pkt + rd, 4);
+      c->have_a = 1;
+    }
+  }
+}
+
+static void fill_from_ctx(mdns_result_t *r, const ctx_t *c) {
+  const u8 *a = (const u8*)&c->addr;
+  snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+  r->port = c->port;
+  snprintf(r->path, sizeof r->path, "%s", c->path[0] ? c->path : "/sendspin");
+  snprintf(r->name, sizeof r->name, "%s", c->name[0] ? c->name : r->host);
+  r->via_mdns = 1;
+}
+
+/* ---------- stage 1: mDNS over UDP ---------- */
+static int try_mdns(mdns_result_t *r, int budget_ms, u32 hint, u32 local) {
+  ctx_t c;
+  memset(&c, 0, sizeof c);
+
+  int s = socket(AF_INET, SOCK_DGRAM, 0);
+  if (s < 0) { log_printf("mdns: UDP socket failed errno=%d", errno); return -1; }
+
+  /* Bind to the real interface address, not 0.0.0.0 - lwIP needs a source IP. */
+  struct sockaddr_in la;
+  memset(&la, 0, sizeof la);
+  la.sin_family = AF_INET;
+  la.sin_addr.s_addr = local ? local : htonl(INADDR_ANY);
+  la.sin_port = 0;
+  if (bind(s, (struct sockaddr*)&la, sizeof la) < 0)
+    log_printf("mdns: bind failed errno=%d (continuing)", errno);
+
+  struct sockaddr_in dst;
+  memset(&dst, 0, sizeof dst);
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(MDNS_PORT);
+  dst.sin_addr.s_addr = hint ? hint : inet_addr(MDNS_ADDR);
+
+  u8 q[512];
+  int qlen = build_query(q, sizeof q, SVC, 12);
+  if (qlen < 0) { close(s); return -1; }
+
+  int sent_ok = 0;
+  /* Attempt A: connected UDP + send() (different lwIP path than sendto). */
+  if (connect(s, (struct sockaddr*)&dst, sizeof dst) == 0) {
+    if (send(s, q, qlen, 0) == qlen) sent_ok = 1;
+    else log_printf("mdns: connected send failed errno=%d", errno);
+  } else {
+    log_printf("mdns: UDP connect failed errno=%d", errno);
+  }
+  /* Attempt B: classic sendto to the multicast group. */
+  struct sockaddr_in mc;
+  memset(&mc, 0, sizeof mc);
+  mc.sin_family = AF_INET;
+  mc.sin_port = htons(MDNS_PORT);
+  mc.sin_addr.s_addr = inet_addr(MDNS_ADDR);
+  if (sendto(s, q, qlen, 0, (struct sockaddr*)&mc, sizeof mc) == qlen) sent_ok = 1;
+  else if (!sent_ok) log_printf("mdns: sendto failed errno=%d", errno);
+
+  if (!sent_ok) {
+    log_printf("mdns: UDP unavailable, switching to TCP discovery");
+    close(s);
+    return -1;
+  }
+  log_printf("mdns: query sent, listening %d ms", budget_ms);
+
+  s64 deadline = now_us() + (s64)budget_ms * 1000;
+  int rc = -1;
+  while (now_us() < deadline) {
+    struct pollfd pf;
+    pf.fd = s; pf.events = POLLIN; pf.revents = 0;
+    if (poll(&pf, 1, 100) <= 0 || !(pf.revents & POLLIN)) continue;
+    u8 pkt[1500];
+    struct sockaddr_in from;
+    socklen_t fl = sizeof from;
+    int n = recvfrom(s, pkt, sizeof pkt, 0, (struct sockaddr*)&from, &fl);
+    if (n < 12) continue;
+    const u8 *fa = (const u8*)&from.sin_addr;
+    log_printf("mdns: reply %d B from %u.%u.%u.%u", n, fa[0], fa[1], fa[2], fa[3]);
+    parse_response(pkt, n, &c);
+    if (c.have_srv && c.have_a && c.port > 0) {
+      fill_from_ctx(r, &c);
+      log_printf("mdns: %s -> %s:%d%s", r->name, r->host, r->port, r->path);
+      rc = 0;
+      break;
+    }
+  }
+  close(s);
+  if (rc < 0)
+    log_printf("mdns: no answer (ptr=%d srv=%d a=%d)", c.have_ptr, c.have_srv, c.have_a);
+  return rc;
+}
+
+/* ---------- stage 2: TCP probe of port 8927 ---------- */
+static int nb_socket(void) {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return -1;
+  int fl = fcntl(s, F_GETFL, 0);
+  if (fl < 0 || fcntl(s, F_SETFL, fl | O_NONBLOCK) < 0) {
+    close(s);
+    return -1;
+  }
+  return s;
+}
+
+static void addr_in(struct sockaddr_in *sa, u32 addr, int port) {
+  memset(sa, 0, sizeof *sa);
+  sa->sin_family = AF_INET;
+  sa->sin_port = htons((u16)port);
+  sa->sin_addr.s_addr = addr;
+}
+
+/* Blocking single probe - used for the hint, where the host is likely alive. */
+static int tcp_probe_blocking(u32 addr, int port) {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return -1;
+  struct sockaddr_in sa;
+  addr_in(&sa, addr, port);
+  int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
+  close(s);
+  return rc == 0 ? 0 : -1;
+}
+
+static void fill_from_tcp(mdns_result_t *r, u32 addr) {
+  const u8 *a = (const u8*)&addr;
+  snprintf(r->host, sizeof r->host, "%u.%u.%u.%u", a[0], a[1], a[2], a[3]);
+  r->port = SPIN_PORT;
+  snprintf(r->path, sizeof r->path, "/sendspin");
+  snprintf(r->name, sizeof r->name, "Sendspin @ %.52s", r->host);
+  r->via_mdns = 0;
+  log_printf("tcp discovery: %s:%d%s (port/path assumed)", r->host, r->port, r->path);
+}
+
+static int tcp_discover(mdns_result_t *r, s64 deadline, u32 hint, u32 local) {
+  if (hint) {
+    if (tcp_probe_blocking(hint, SPIN_PORT) == 0) {
+      fill_from_tcp(r, hint);
+      return 0;
+    }
+    log_printf("tcp discovery: hint host not listening on %d", SPIN_PORT);
+  }
+  if (!local) {
+    log_printf("tcp discovery: no local IP, cannot sweep");
+    return -1;
+  }
+
+  const u8 *lb = (const u8*)&local;
+  int self_last = lb[3];
+  log_printf("tcp discovery: sweeping %u.%u.%u.1-254 port %d", lb[0], lb[1], lb[2], SPIN_PORT);
+
+  int host = 1;
+  while (host <= 254 && now_us() < deadline) {
+    int socks[BATCH];
+    u32 addrs[BATCH];
+    int n = 0;
+    for (; n < BATCH && host <= 254; host++) {
+      if (host == self_last) continue;
+      u32 a = local;
+      ((u8*)&a)[3] = (u8)host;
+      if (a == hint) continue;
+      int s = nb_socket();
+      if (s < 0) continue;
+      struct sockaddr_in sa;
+      addr_in(&sa, a, SPIN_PORT);
+      int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
+      if (rc == 0) {
+        close(s);
+        for (int k = 0; k < n; k++) close(socks[k]);
+        fill_from_tcp(r, a);
+        return 0;
+      }
+      if (errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EAGAIN) {
+        socks[n] = s;
+        addrs[n] = a;
+        n++;
+      } else {
+        close(s);
+      }
+    }
+    if (n == 0) continue;
+
+    struct pollfd pf[BATCH];
+    for (int k = 0; k < n; k++) {
+      pf[k].fd = socks[k];
+      pf[k].events = POLLOUT;
+      pf[k].revents = 0;
+    }
+    poll(pf, n, 150);
+    int found = -1;
+    for (int k = 0; k < n; k++) {
+      int err = -1;
+      socklen_t el = sizeof err;
+      if (getsockopt(socks[k], SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0)
+        found = k;
+      close(socks[k]);
+    }
+    if (found >= 0) {
+      fill_from_tcp(r, addrs[found]);
+      return 0;
+    }
+  }
+  log_printf("tcp discovery: nothing listening on port %d", SPIN_PORT);
+  return -1;
+}
+
+int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
+                       const char *hint_host, const char *local_ip) {
+  memset(r, 0, sizeof *r);
+  u32 hint = 0, local = 0;
+  if (hint_host && hint_host[0]) {
+    hint = inet_addr(hint_host);
+    if (hint == INADDR_NONE) hint = 0;
+  }
+  if (local_ip && local_ip[0]) {
+    local = inet_addr(local_ip);
+    if (local == INADDR_NONE) local = 0;
+  }
+
+  s64 deadline = now_us() + (s64)timeout_ms * 1000;
+  if (try_mdns(r, 1200, hint, local) == 0) return 0;
+  return tcp_discover(r, deadline, hint, local);
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\mdns.h ===
+
+#ifndef MDNS_H
+#define MDNS_H
+#include "common.h"
+
+typedef struct {
+  char host[64];
+  int  port;
+  char path[128];
+  char name[64];
+  int  via_mdns;    /* 1 = full mDNS answer, 0 = TCP probe (port/path assumed) */
+} mdns_result_t;
+
+/* Discover a Sendspin server.
+   Stage 1: mDNS (UDP, bound to local_ip, unicast hint + multicast).
+   Stage 2: TCP probe of port 8927 - hint first, then the local /24.
+   local_ip is the Wii's own address (from if_config); may be NULL.
+   Returns 0 on success, -1 if nothing found. */
+int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
+                       const char *hint_host, const char *local_ip);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\noise.c ===
+
+#include "noise.h"
+#include "crypto.h"
+#include "b64.h"
+#include "monocypher.h"
+#include "cJSON.h"
+
+const u8 SENTINEL_PSK[32] = {
+  0x1b,0x5e,0x24,0xdb,0xc1,0xae,0xd9,0x5f,0xc2,0xa5,0xa3,0x38,0xa9,0x0c,0x05,0xdf,
+  0x44,0xbd,0x10,0xf5,0xec,0x1f,0x4c,0xd6,0x6c,0xbf,0x86,0x27,0x27,0x67,0xb9,0xd3
+}; /* SHA256("sendspin-sentinel-psk-v1") - verified against spec + Android app */
+
+static const char PROTO[] = "Noise_KKpsk2_25519_ChaChaPoly_SHA256"; /* 36 bytes > 32 */
+
+typedef struct { u8 h[32], ck[32], k[32]; u64 n; int has_key; } sym_t;
+
+static void mix_hash(sym_t *s, const u8 *d, size_t n) {
+  SHA256_CTX c; sha256_init(&c);
+  sha256_update(&c, s->h, 32); sha256_update(&c, d, n); sha256_final(&c, s->h);
+}
+
+static void mix_key(sym_t *s, const u8 *ikm, size_t n) {
+  u8 out[2][32]; hkdf(s->ck, ikm, n, out, 2);
+  memcpy(s->ck, out[0], 32); memcpy(s->k, out[1], 32); s->n = 0; s->has_key = 1;
+}
+
+static void mix_key_and_hash(sym_t *s, const u8 *ikm, size_t n) {
+  u8 out[3][32]; hkdf(s->ck, ikm, n, out, 3);
+  memcpy(s->ck, out[0], 32); mix_hash(s, out[1], 32);
+  memcpy(s->k, out[2], 32); s->n = 0; s->has_key = 1;
+}
+
+static int dh(const u8 priv[32], const u8 pub[32], u8 shared[32]) {
+  crypto_x25519(shared, priv, pub);
+  u8 nz = 0;
+  for (int i = 0; i < 32; i++) nz |= shared[i];
+  return nz ? 0 : -1;   /* reject all-zero shared secret, like the Java code */
+}
+
+static int enc_hash(sym_t *s, const u8 *pt, size_t n, u8 *ct, size_t *ctlen) {
+  if (!s->has_key) { memcpy(ct, pt, n); *ctlen = n; }
+  else *ctlen = aead_seal(s->k, s->n, s->h, 32, pt, n, ct);
+  s->n++;
+  mix_hash(s, ct, *ctlen);
+  return 0;
+}
+
+static int dec_hash(sym_t *s, const u8 *ct, size_t n, u8 *pt, int *ptlen) {
+  if (!s->has_key) { memcpy(pt, ct, n); *ptlen = (int)n; }
+  else {
+    *ptlen = aead_open(s->k, s->n, s->h, 32, ct, n, pt);
+    if (*ptlen < 0) return -1;
+  }
+  s->n++;
+  mix_hash(s, ct, n);
+  return 0;
+}
+
+static void psk_id(const u8 psk[32], char out[44]) {
+  SHA256_CTX c; u8 h[32];
+  sha256_init(&c);
+  sha256_update(&c, (const u8*)"sendspin-psk-id-v1", 18);
+  sha256_update(&c, psk, 32);
+  sha256_final(&c, h);
+  b64url_encode(h, 32, out);
+}
+
+int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
+                    const u8 *prologue, size_t prologue_len, const char *msg1_b64,
+                    const noise_psk *cands, int ncands, int allow_fallback,
+                    char *msg2_b64, size_t cap, noise_session *out) {
+  sym_t s; memset(&s, 0, sizeof s);
+  SHA256_CTX c; sha256_init(&c);
+  sha256_update(&c, (const u8*)PROTO, sizeof PROTO - 1); sha256_final(&c, s.h);
+  memcpy(s.ck, s.h, 32);
+  mix_hash(&s, prologue, prologue_len);
+
+  u8 client_pub[32]; crypto_x25519_public_key(client_pub, client_priv);
+  mix_hash(&s, server_pub, 32);       /* KK pre-message: initiator (server) static */
+  mix_hash(&s, client_pub, 32);       /* then responder (client) static */
+
+  static u8 frame[2048]; size_t flen;
+  if (b64url_decode(msg1_b64, frame, sizeof frame, &flen) < 0 || flen < 48) return -1;
+  const u8 *re = frame;
+  u8 shared[32], payload[1024]; int plen;
+  if (flen - 32 > sizeof payload - 1) return -1;   /* bound msg1 payload before decrypt */
+
+  /* -> e, es, ss */
+  mix_hash(&s, re, 32);
+  mix_key(&s, re, 32);
+  if (dh(client_priv, re, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  if (dh(client_priv, server_pub, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  if (dec_hash(&s, frame + 32, flen - 32, payload, &plen) < 0) return -1;
+  payload[plen] = 0;
+
+  cJSON *j = cJSON_Parse((char*)payload);
+  if (!j) return -1;
+  const cJSON *jid = cJSON_GetObjectItem(j, "psk_id");
+  const cJSON *jcat = cJSON_GetObjectItem(j, "psk_category");
+  if (!cJSON_IsString(jid) || !cJSON_IsString(jcat)) { cJSON_Delete(j); return -1; }
+  const char *cat = jcat->valuestring;
+  if (strcmp(cat,"lt") && strcmp(cat,"pr") && strcmp(cat,"sn")) { cJSON_Delete(j); return -1; }
+
+  const noise_psk *sel = NULL;
+  char id[44], sid[44];
+  b64url_encode(server_pub, 32, sid);
+  for (int i = 0; i < ncands; i++) {
+    if (strcmp(cands[i].category, cat)) continue;
+    psk_id(cands[i].psk, id);
+    if (!strcmp(id, jid->valuestring)) { sel = &cands[i]; break; }
+  }
+  cJSON_Delete(j);
+
+  const u8 *psk = sel ? sel->psk : SENTINEL_PSK;
+  int mismatch = sel == NULL;
+  if (mismatch && !allow_fallback) return -1;         /* no fallback on re-handshake */
+  if (sel && !strcmp(sel->category, "lt") && strcmp(sel->server_id, sid)) return -1;
+
+  /* <- e, ee, se, psk2 */
+  u8 e_priv[32], e_pub[32];
+  rand_bytes(e_priv, 32); crypto_x25519_public_key(e_pub, e_priv);
+  mix_hash(&s, e_pub, 32);
+  mix_key(&s, e_pub, 32);
+  if (dh(e_priv, re, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  if (dh(e_priv, server_pub, shared) < 0) return -1;
+  mix_key(&s, shared, 32);
+  mix_key_and_hash(&s, psk, 32);
+
+  u8 resp[64 + 18]; size_t rlen;
+  memcpy(resp, e_pub, 32);
+  enc_hash(&s, (const u8*)"{}", 2, resp + 32, &rlen);
+  if ((rlen + 32) * 8 / 6 + 2 > cap) return -1;
+  b64url_encode(resp, 32 + rlen, msg2_b64);
+
+  u8 keys[2][32]; hkdf(s.ck, (const u8*)"", 0, keys, 2);
+  memcpy(out->recv.key, keys[0], 32); out->recv.n = 0;
+  memcpy(out->send.key, keys[1], 32); out->send.n = 0;
+  memcpy(out->h, s.h, 32);
+  memcpy(out->category, mismatch ? "sn" : sel->category, 3);
+  out->mismatch = mismatch;
+  return 0;
+}
+
+/* transport: plaintext = [type byte][payload], AD empty. net thread only. */
+size_t noise_seal(noise_cipher *c, u8 type, const u8 *payload, size_t len, u8 *out) {
+  static u8 pt[65535];
+  if (len > sizeof pt - 1) return 0;    /* caller must treat 0 as failure */
+  pt[0] = type;
+  memcpy(pt + 1, payload, len);
+  size_t n = aead_seal(c->key, c->n, NULL, 0, pt, len + 1, out);
+  c->n++;
+  return n;
+}
+
+int noise_open(noise_cipher *c, const u8 *in, size_t inlen, u8 *out, u8 *type) {
+  static u8 pt[65535];
+  if (inlen > 65535 || inlen < 17) return -1;
+  int n = aead_open(c->key, c->n, NULL, 0, in, inlen, pt);
+  if (n < 1) return -1;
+  c->n++;
+  *type = pt[0];
+  memcpy(out, pt + 1, n - 1);
+  return n - 1;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\noise.h ===
+
+/* noise.h */
+#ifndef NOISE_H
+#define NOISE_H
+#include "common.h"
+
+extern const u8 SENTINEL_PSK[32];
+
+typedef struct { u8 key[32]; u64 n; } noise_cipher;
+
+typedef struct {
+  noise_cipher recv, send;   /* split(): c1 = server->client, c2 = client->server */
+  u8 h[32];                  /* handshake hash (prologue for re-handshake) */
+  char category[3];          /* matched "lt"/"pr", or "sn" on fallback */
+  int mismatch;              /* sentinel fallback used */
+} noise_session;
+
+typedef struct {
+  char category[3];
+  u8 psk[32];
+  char server_id[44];        /* lt records only, else "" */
+} noise_psk;
+
+/* Runs the full responder side. msg2_b64 cap >= 160. 0 on success. */
+int noise_responder(const u8 client_priv[32], const u8 server_pub[32],
+                    const u8 *prologue, size_t prologue_len, const char *msg1_b64,
+                    const noise_psk *cands, int ncands, int allow_fallback,
+                    char *msg2_b64, size_t cap, noise_session *out);
+
+/* Single-thread (net thread) use only. */
+size_t noise_seal(noise_cipher *c, u8 type, const u8 *payload, size_t len, u8 *out);
+int    noise_open(noise_cipher *c, const u8 *in, size_t inlen, u8 *out, u8 *type);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\sendspin.c ===
+
+#include "sendspin.h"
+#include "audio.h"
+#include "viz.h"
+#include "crypto.h"
+#include "b64.h"
+#include "log.h"
+#include "cJSON.h"
+#include <stdarg.h>
+
+/* Ciphertext buffer: static, NOT stack (a 64 KB stack frame here caused the
+   DSI crash). Only the net thread calls send_json(). */
+static u8 tx_ct[65536];
+
+static void set_status(sendspin_t *ss, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(ss->status, sizeof ss->status, fmt, ap);
+  va_end(ap);
+  ss->status_seq++;
+  log_printf("STATE: %s", ss->status);
+}
+
+static void fatal(sendspin_t *ss, const char *fmt, ...) {
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(ss->status, sizeof ss->status, fmt, ap);
+  va_end(ap);
+  ss->status_seq++;
+  ss->fatal = 1;
+  log_printf("FATAL: %s", ss->status);
+  log_flush();
+}
+
+static s64 jnum(const cJSON *o, const char *k, s64 def) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  return cJSON_IsNumber(i) ? (s64)i->valuedouble : def;
+}
+
+static const char *jstr(const cJSON *o, const char *k, const char *def) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  return cJSON_IsString(i) ? i->valuestring : def;
+}
+
+static s64 rd_be64(const u8 *p) {
+  s64 v = 0;
+  for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
+  return v;
+}
+
+static u32 rd_be32(const u8 *p) {
+  u32 v = 0;
+  for (int i = 0; i < 4; i++) v = (v << 8) | p[i];
+  return v;
+}
+
+static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
+  cJSON *env = cJSON_CreateObject();
+  cJSON_AddStringToObject(env, "type", type);
+  cJSON_AddItemToObject(env, "payload", payload);
+  char *txt = cJSON_PrintUnformatted(env);
+  cJSON_Delete(env);
+  if (!txt) { log_printf("send_json: out of memory building %s", type); return -1; }
+  size_t len = strlen(txt);
+  if (len + 17 > sizeof tx_ct) {
+    log_printf("send_json: %s too large (%u B), dropped", type, (unsigned)len);
+    free(txt);
+    return -1;
+  }
+  size_t n = noise_seal(&ss->sess.send, 0, (u8*)txt, len, tx_ct);
+  free(txt);
+  int rc = ws_send_binary(&ss->ws, tx_ct, (u32)n);
+  if (rc < 0) log_printf("send_json: ws send failed for %s", type);
+  return rc;
+}
+
+static cJSON *viz_state_obj(void) {
+  cJSON *v = cJSON_CreateObject();
+  cJSON *types = cJSON_AddArrayToObject(v, "types");
+  cJSON_AddItemToArray(types, cJSON_CreateString("spectrum"));
+  cJSON_AddItemToArray(types, cJSON_CreateString("loudness"));
+  cJSON_AddItemToArray(types, cJSON_CreateString("beat"));
+  cJSON_AddItemToArray(types, cJSON_CreateString("peak"));
+  cJSON_AddItemToArray(types, cJSON_CreateString("f_peak"));
+  cJSON_AddNumberToObject(v, "rate_max", VIZ_RATE_MAX);
+  cJSON *sp = cJSON_AddObjectToObject(v, "spectrum");
+  cJSON_AddNumberToObject(sp, "n_disp_bins", VIZ_DEF_BINS);
+  cJSON_AddStringToObject(sp, "scale", "mel");
+  cJSON_AddNumberToObject(sp, "f_min", 40);
+  cJSON_AddNumberToObject(sp, "f_max", 16000);
+  return v;
+}
+
+static void send_state(sendspin_t *ss, int available) {
+  cJSON *stt = cJSON_CreateObject();
+  cJSON_AddBoolToObject(stt, "available", available);
+  if (ss->player_active) {
+    cJSON *p = cJSON_CreateObject();
+    cJSON_AddNumberToObject(p, "volume", ss->volume);
+    cJSON_AddBoolToObject(p, "muted", ss->muted);
+    cJSON_AddNumberToObject(p, "output_delay_ms", ss->output_delay_ms);
+    cJSON_AddNumberToObject(p, "required_lead_time_ms", 250);
+    cJSON_AddNumberToObject(p, "min_buffer_ms", 500);
+    cJSON *cmds = cJSON_AddArrayToObject(p, "supported_commands");
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("volume"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("mute"));
+    cJSON_AddItemToArray(cmds, cJSON_CreateString("set_output_delay"));
+    cJSON_AddItemToObject(stt, "player", p);
+  }
+  if (ss->viz_role) cJSON_AddItemToObject(stt, "visualizer", viz_state_obj());
+  send_json(ss, "client/state", stt);
+}
+
+static void send_probe(sendspin_t *ss) {
+  if (ss->outstanding_tx >= 0 || !ss->clock_needed) return;
+  ss->outstanding_tx = now_us();
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddNumberToObject(p, "client_transmitted", (double)ss->outstanding_tx);
+  if (send_json(ss, "client/time", p) < 0) fatal(ss, "Clock probe send failed");
+}
+
+static void start_burst(sendspin_t *ss) {
+  ss->burst_n = 0; ss->have_best = 0; ss->outstanding_tx = -1;
+  send_probe(ss);
+}
+
+static void apply_volume(sendspin_t *ss, int v, const char *src) {
+  if (v < 0) v = 0;
+  if (v > 100) v = 100;
+  ss->volume = v; ss->id->volume = v;
+  audio_set_gain(v, ss->muted);
+  identity_save(ss->id);
+  set_status(ss, "%s set volume to %d%%", src, v);
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void apply_mute(sendspin_t *ss, int m, const char *src) {
+  ss->muted = m ? 1 : 0; ss->id->muted = ss->muted;
+  audio_set_gain(ss->volume, ss->muted);
+  identity_save(ss->id);
+  set_status(ss, "%s %s playback", src, ss->muted ? "muted" : "unmuted");
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void apply_output_delay(sendspin_t *ss, int d, const char *src) {
+  if (d < 0) d = 0;
+  if (d > 5000) d = 5000;
+  if (d == ss->output_delay_ms) return;
+  int old = ss->output_delay_ms;
+  ss->output_delay_ms = d;
+  ss->id->output_delay_ms = d;
+  identity_save(ss->id);
+  audio_shift_targets((s64)(old - d) * 1000);
+  set_status(ss, "%s set output delay %d ms (was %d)", src, d, old);
+  if (ss->player_active) send_state(ss, ss->clock_synced);
+}
+
+static void handle_command(sendspin_t *ss, const cJSON *p) {
+  const cJSON *pc = cJSON_GetObjectItem(p, "player");
+  if (!pc) return;
+  const char *cmd = jstr(pc, "command", "");
+  log_printf("server/command: %s", cmd);
+  if (!strcmp(cmd, "volume"))
+    apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
+  else if (!strcmp(cmd, "mute"))
+    apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
+  else if (!strcmp(cmd, "set_output_delay"))
+    apply_output_delay(ss, (int)jnum(pc, "output_delay_ms", ss->output_delay_ms),
+                       "Music Assistant");
+}
+
+static void handle_time(sendspin_t *ss, const cJSON *p) {
+  s64 recv_us = now_us();
+  s64 tx = jnum(p, "client_transmitted", -1);
+  if (ss->outstanding_tx < 0 || tx != ss->outstanding_tx) return;
+  s64 sr = jnum(p, "server_received", 0), stt = jnum(p, "server_transmitted", 0);
+  s64 rtt = (recv_us - tx) - (stt - sr);
+  if (rtt > 0) {
+    s64 off = ((sr - tx) + (stt - recv_us)) / 2, err = rtt / 2;
+    if (!ss->have_best || err < ss->best_err) {
+      ss->best_off = off; ss->best_err = err; ss->best_t = recv_us; ss->have_best = 1;
+    }
+  }
+  ss->outstanding_tx = -1;
+  if (++ss->burst_n < 8) { send_probe(ss); return; }
+  if (ss->have_best && tf_update(&ss->tf, ss->best_off, ss->best_err, ss->best_t)) {
+    ss->clock_offset_us = tf_offset_us(&ss->tf);
+    ss->clock_drift_ppm = tf_drift_ppm(&ss->tf);
+    ss->clock_error_us  = tf_error_us(&ss->tf);
+    log_printf("clock: offset %lld us drift %lld ppm err %lld us (best rtt %lld us)",
+               (long long)ss->clock_offset_us, (long long)ss->clock_drift_ppm,
+               (long long)ss->clock_error_us, (long long)(ss->best_err * 2));
+    if (!ss->clock_synced) {
+      ss->clock_synced = 1;
+      ss->state = SS_READY;
+      set_status(ss, "Player ready; clock synchronized");
+    }
+    send_state(ss, 1);
+    ss->next_burst_us = now_us() + 10000000;
+  } else {
+    log_printf("clock: burst produced no usable sample, retrying");
+    ss->next_burst_us = now_us() + 200000;
+  }
+  ss->burst_n = 0; ss->have_best = 0;
+}
+
+static int contains_str(const cJSON *arr, const char *v) {
+  const cJSON *i;
+  cJSON_ArrayForEach(i, arr)
+    if (cJSON_IsString(i) && !strcmp(i->valuestring, v)) return 1;
+  return 0;
+}
+
+static void handle_activate(sendspin_t *ss, const cJSON *p) {
+  const cJSON *acts = cJSON_GetObjectItem(p, "activities");
+  if (!cJSON_IsArray(acts)) { fatal(ss, "server/activate missing activities"); return; }
+  int pairing = contains_str(acts, "pairing"), playback = contains_str(acts, "playback");
+  const cJSON *a;
+  cJSON_ArrayForEach(a, acts) {
+    if (!cJSON_IsString(a) ||
+        (strcmp(a->valuestring, "pairing") && strcmp(a->valuestring, "playback"))) {
+      cJSON *g = cJSON_CreateObject();
+      cJSON_AddStringToObject(g, "reason", "unauthorized");
+      send_json(ss, "client/goodbye", g);
+      fatal(ss, "Unsupported activity"); return;
+    }
+  }
+  const cJSON *roles = cJSON_GetObjectItem(p, "active_roles");
+  int have_roles = cJSON_IsArray(roles);
+  if (ss->first_activation && !have_roles) { have_roles = 1; roles = NULL; }
+  ss->first_activation = 0;
+  if (have_roles && roles) {
+    char *t = cJSON_PrintUnformatted(roles);
+    snprintf(ss->roles, sizeof ss->roles, "%s", t ? t : "[]");
+    free(t);
+  } else if (have_roles) {
+    snprintf(ss->roles, sizeof ss->roles, "[]");
+  }
+  ss->awaiting_activate = 0;
+  log_printf("activate: pairing=%d playback=%d roles=%s cred=%s",
+             pairing, playback, ss->roles, ss->category);
+
+  int playback_capable = !strcmp(ss->sess.category, "lt") || ss->allow_unpaired;
+  if (!strcmp(ss->sess.category, "lt") && pairing) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Long-term credential cannot pair"); return;
+  }
+  if (strcmp(ss->sess.category, "lt") && playback && !ss->allow_unpaired) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "pairing_required");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Pair this player or enable unpaired access"); return;
+  }
+  if (have_roles && roles && cJSON_GetArraySize(roles) > 0 && !playback_capable) {
+    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
+    send_json(ss, "client/goodbye", g);
+    fatal(ss, "Active roles not allowed for this credential"); return;
+  }
+  if (!playback_capable) snprintf(ss->roles, sizeof ss->roles, "[]");
+
+  int player = strstr(ss->roles, "player@v1") != NULL;
+  int meta   = strstr(ss->roles, "metadata@v1") != NULL;
+  int viz    = strstr(ss->roles, "visualizer@v1") != NULL;
+
+  const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
+  if (pairing) {
+    int idx = ss->pairing_index++;
+    const char *method = pi ? jstr(pi, "method", "") : "";
+    if (strcmp(method, "pairing_psk") || strcmp(ss->sess.category, "pr")) {
+      cJSON *ab = cJSON_CreateObject();
+      cJSON_AddStringToObject(ab, "reason", "method_not_supported");
+      send_json(ss, "pair/abort", ab);
+    } else {
+      cJSON *init = cJSON_CreateObject();
+      cJSON_AddNumberToObject(init, "pairing_index", idx);
+      send_json(ss, "client/pair-init", init);
+      rand_bytes(ss->pending_psk, 32);
+      char b64[44]; b64url_encode(ss->pending_psk, 32, b64);
+      cJSON *fin = cJSON_CreateObject();
+      cJSON_AddStringToObject(fin, "long_term_psk", b64);
+      send_json(ss, "client/pair-finalize", fin);
+      ss->pairing_pending = 1;
+      ss->pairing_deadline = now_us() + 120000000;
+      set_status(ss, "Pairing: awaiting server confirmation");
+    }
+  } else if (ss->pairing_pending) {
+    ss->pairing_pending = 0;
+  }
+
+  ss->player_active = player;
+  ss->meta_active = meta;
+  ss->viz_role = viz;
+  ss->clock_needed = player || meta || viz;
+  if (!player) { audio_end(); ss->stream_active = 0; }
+  if (!viz) viz_stream_end();
+  if (!meta) {
+    memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
+    memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
+    ss->meta_seq++;
+  }
+  if (ss->clock_needed) {
+    if (!ss->clock_synced) {
+      start_burst(ss);
+      set_status(ss, "Roles active; synchronizing clock");
+    } else {
+      send_state(ss, 1);
+    }
+  } else {
+    ss->clock_synced = 0;
+    set_status(ss, "Connected; no active roles");
+  }
+}
+
+static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
+  const cJSON *v = cJSON_GetObjectItem(p, "visualizer");
+  if (v && ss->viz_role) {
+    const cJSON *sp = cJSON_GetObjectItem(v, "spectrum");
+    int nb = sp ? (int)jnum(sp, "n_disp_bins", VIZ_DEF_BINS) : VIZ_DEF_BINS;
+    int rm = (int)jnum(v, "rate_max", VIZ_RATE_MAX);
+    int td = cJSON_IsTrue(cJSON_GetObjectItem(v, "tracks_downbeats"));
+    viz_stream_start(nb, rm, sp != NULL, td);
+  }
+
+  const cJSON *f = cJSON_GetObjectItem(p, "player");
+  if (!f) return;                      /* visualizer-only start */
+  if (strcmp(jstr(f, "codec", ""), "pcm") || jnum(f, "bit_depth", -1) != 16 ||
+      jnum(f, "sample_rate", 0) != 48000) {
+    fatal(ss, "Server picked an unsupported format (need PCM 48kHz/16)"); return;
+  }
+  int ch = (int)jnum(f, "channels", 0);
+  if (ch != 1 && ch != 2) { fatal(ss, "Unsupported channel count"); return; }
+  if (ss->stream_active) {
+    log_printf("stream/start: in-place update, channels %d -> %d", ss->stream_ch, ch);
+    ss->stream_ch = ch;
+    return;
+  }
+  audio_begin(ch);
+  ss->stream_active = 1; ss->stream_ch = ch; ss->last_ts = -1;
+  set_status(ss, "Playing PCM 16-bit / 48000 Hz / %s", ch == 1 ? "mono" : "stereo");
+}
+
+static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
+  if (len < 12) { fatal(ss, "Audio chunk shorter than header"); return; }
+  s64 ts = rd_be64(p);
+  u32 ahead = rd_be32(p + 8);
+  u32 plen = len - 12;
+  const u8 *pcm = p + 12;
+
+  if (!ss->stream_active || !ss->clock_synced) {
+    ss->drop_late++;
+    if (ss->drop_late <= 3 || ss->drop_late % 200 == 0)
+      log_printf("audio drop: no stream/clock (#%lu)", (unsigned long)ss->drop_late);
+    return;
+  }
+  int ch = ss->stream_ch;
+  if (plen == 0 || plen % (2 * ch) || ts < 0 ||
+      (s64)plen * 1000000 / (48000LL * 2 * ch) > 150000) {
+    fatal(ss, "Invalid PCM chunk (len=%lu ch=%d)", (unsigned long)plen, ch); return;
+  }
+  s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  s64 arrival = now_us();
+  s64 lead = local - arrival;
+
+  if (lead <= 0) {
+    ss->drop_late++;
+    if (ss->drop_late <= 5 || ss->drop_late % 200 == 0)
+      log_printf("audio drop LATE #%lu by %lld ms", (unsigned long)ss->drop_late,
+                 (long long)(-lead / 1000));
+    return;
+  }
+  if (lead > 3000000) {
+    ss->drop_ahead++;
+    if (ss->drop_ahead <= 5 || ss->drop_ahead % 200 == 0)
+      log_printf("audio drop AHEAD #%lu by %lld ms", (unsigned long)ss->drop_ahead,
+                 (long long)(lead / 1000));
+    return;
+  }
+  if (ss->last_ts >= 0 && ts < ss->last_ts) {
+    ss->drop_order++;
+    if (ss->drop_order <= 5 || ss->drop_order % 200 == 0)
+      log_printf("audio drop ORDER #%lu", (unsigned long)ss->drop_order);
+    return;
+  }
+  if (audio_enqueue(local, ts, pcm, plen, ch) < 0) {
+    ss->drop_cap++;
+    if (ss->drop_cap <= 5 || ss->drop_cap % 200 == 0)
+      log_printf("audio drop CAPACITY #%lu", (unsigned long)ss->drop_cap);
+    return;
+  }
+  ss->last_ts = ts;
+  ss->rx_chunks++;
+  if (ss->rx_chunks == 1 || ss->rx_chunks % 200 == 0)
+    log_printf("audio #%lu: %lu B lead=%lld ms send_ahead=%lu ms",
+               (unsigned long)ss->rx_chunks, (unsigned long)plen,
+               (long long)(lead / 1000), (unsigned long)(ahead / 1000));
+}
+
+/* Visualizer frames: [timestamp:8][data]. Shift by output_delay so the bars
+   line up with what this Wii is actually emitting. */
+static void handle_viz(sendspin_t *ss, int type, const u8 *p, u32 len) {
+  if (len < 8) { fatal(ss, "Visualizer frame shorter than timestamp"); return; }
+  if (!ss->clock_synced) return;
+  s64 ts = rd_be64(p);
+  s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  viz_push(type, local, p + 8, len - 8);
+}
+
+static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
+  memset(out, 0, sizeof *out);
+  snprintf(out->title,  sizeof out->title,  "%s", jstr(m, "title", ""));
+  snprintf(out->artist, sizeof out->artist, "%s", jstr(m, "artist", ""));
+  snprintf(out->album,  sizeof out->album,  "%s", jstr(m, "album", ""));
+  out->year  = (int)jnum(m, "year", 0);
+  out->track = (int)jnum(m, "track", 0);
+  out->local_ts_us = tf_client_time(&ss->tf, jnum(m, "timestamp", 0));
+  const cJSON *pr = cJSON_GetObjectItem(m, "progress");
+  if (pr) {
+    out->has_progress = 1;
+    out->progress_ms = jnum(pr, "track_progress", 0);
+    out->duration_ms = jnum(pr, "track_duration", 0);
+    out->speed = (int)jnum(pr, "playback_speed", 1000);
+  }
+  out->valid = 1;
+}
+
+static void handle_server_state(sendspin_t *ss, const cJSON *p) {
+  const cJSON *m = cJSON_GetObjectItem(p, "metadata");
+  if (!m) return;
+  meta_t nm;
+  meta_from_json(ss, m, &nm);
+  s64 now = now_us();
+  if (nm.local_ts_us > now + 20000) {
+    ss->meta_pend = nm;
+    log_printf("metadata: scheduled '%s' in %lld ms", nm.title,
+               (long long)((nm.local_ts_us - now) / 1000));
+  } else {
+    ss->meta_cur = nm;
+    ss->meta_pend.valid = 0;
+    ss->meta_seq++;
+    log_printf("metadata: '%s' - '%s' [%s] dur=%lld ms speed=%d",
+               nm.title, nm.artist, nm.album, (long long)nm.duration_ms, nm.speed);
+  }
+}
+
+static void handle_group_update(sendspin_t *ss, const cJSON *p) {
+  const char *st = jstr(p, "playback_state", "");
+  if (st[0]) snprintf(ss->playback_state, sizeof ss->playback_state, "%s", st);
+  const char *gn = jstr(p, "group_name", "");
+  if (gn[0]) snprintf(ss->group_name, sizeof ss->group_name, "%s", gn);
+  log_printf("group: state=%s name=%s", ss->playback_state, ss->group_name);
+}
+
+s64 sendspin_position_ms(const sendspin_t *ss) {
+  if (!ss->meta_cur.valid || !ss->meta_cur.has_progress) return -1;
+  s64 elapsed = now_us() - ss->meta_cur.local_ts_us;
+  s64 pos = ss->meta_cur.progress_ms + elapsed * ss->meta_cur.speed / 1000000;
+  if (pos < 0) pos = 0;
+  if (ss->meta_cur.duration_ms > 0 && pos > ss->meta_cur.duration_ms)
+    pos = ss->meta_cur.duration_ms;
+  return pos;
+}
+
+static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
+  cJSON *j = cJSON_ParseWithLength((const char*)buf, len);
+  if (!j) { fatal(ss, "Bad application JSON (%lu bytes)", (unsigned long)len); return; }
+  const char *type = jstr(j, "type", "");
+  const cJSON *p = cJSON_GetObjectItem(j, "payload");
+  cJSON *empty = NULL;
+  if (!p) { empty = cJSON_CreateObject(); p = empty; }
+
+  if (ss->awaiting_activate && strcmp(type, "server/activate")) {
+    fatal(ss, "Expected server/activate after key rotation, got %s", type); goto out;
+  }
+
+  if (!strcmp(type, "noise/handshake")) {
+    noise_psk cands[ID_MAX_PAIRINGS + 2];
+    int n = identity_candidates(ss->id, cands, ARRAY_SIZE(cands));
+    char resp[160]; noise_session ns;
+    if (noise_responder(ss->id->priv, ss->server_pub, ss->sess.h, 32,
+                        jstr(p, "data", ""), cands, n, 0, resp, sizeof resp, &ns) < 0) {
+      fatal(ss, "Re-handshake failed"); goto out;
+    }
+    cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
+    send_json(ss, "noise/handshake", r);
+    ss->sess = ns;
+    memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
+    ss->awaiting_activate = 1;
+    set_status(ss, "Transport keys rotated (%s)", ss->category);
+  }
+  else if (!strcmp(type, "server/hello")) {
+    snprintf(ss->server_name, sizeof ss->server_name, "%s", jstr(p, "name", "Sendspin server"));
+    if (!ss->sent_hello) {
+      cJSON *h = cJSON_CreateObject();
+      cJSON_AddStringToObject(h, "name", ss->name);
+      cJSON *di = cJSON_AddObjectToObject(h, "device_info");
+      cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
+      cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
+      cJSON_AddStringToObject(di, "software_version", "1.0");
+      cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
+      cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("visualizer@v1"));
+      cJSON *sup = cJSON_AddObjectToObject(h, "player@v1_support");
+      cJSON *fmts = cJSON_AddArrayToObject(sup, "supported_formats");
+      for (int ch = 2; ch >= 1; ch--) {
+        cJSON *f = cJSON_CreateObject();
+        cJSON_AddStringToObject(f, "codec", "pcm");
+        cJSON_AddNumberToObject(f, "channels", ch);
+        cJSON_AddNumberToObject(f, "sample_rate", 48000);
+        cJSON_AddNumberToObject(f, "bit_depth", 16);
+        cJSON_AddItemToArray(fmts, f);
+      }
+      cJSON_AddNumberToObject(sup, "buffer_capacity", AUDIO_BUF_CAPACITY);
+      cJSON *vsup = cJSON_AddObjectToObject(h, "visualizer@v1_support");
+      cJSON_AddNumberToObject(vsup, "buffer_capacity", VIZ_BUF_CAP);
+      cJSON *pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
+      cJSON_AddObjectToObject(pm, "pairing_psk");
+      cJSON *ua = cJSON_AddObjectToObject(h, "unpaired_access");
+      cJSON_AddBoolToObject(ua, "enabled", ss->allow_unpaired);
+      send_json(ss, "client/hello", h);
+      ss->sent_hello = 1;
+      set_status(ss, "Securely connected to %s", ss->server_name);
+    }
+  }
+  else if (!strcmp(type, "server/activate")) handle_activate(ss, p);
+  else if (!strcmp(type, "server/time"))     handle_time(ss, p);
+  else if (!strcmp(type, "stream/start"))    handle_stream_start(ss, p);
+  else if (!strcmp(type, "stream/clear")) {
+    const cJSON *rl = cJSON_GetObjectItem(p, "roles");
+    int do_player = !cJSON_IsArray(rl) || contains_str(rl, "player");
+    int do_viz    = !cJSON_IsArray(rl) || contains_str(rl, "visualizer");
+    const cJSON *ft = cJSON_GetObjectItem(p, "from_timestamp");
+    log_printf("stream/clear player=%d viz=%d%s", do_player, do_viz,
+               cJSON_IsNumber(ft) ? " (from_timestamp)" : "");
+    if (do_player) {
+      audio_clear(cJSON_IsNumber(ft) ? (s64)ft->valuedouble : 0, cJSON_IsNumber(ft));
+      ss->last_ts = -1;
+    }
+    if (do_viz) viz_clear();
+  }
+  else if (!strcmp(type, "stream/end")) {
+    log_printf("stream/end");
+    audio_end(); ss->stream_active = 0;
+    viz_stream_end();
+    set_status(ss, "Stream ended");
+  }
+  else if (!strcmp(type, "server/state"))  handle_server_state(ss, p);
+  else if (!strcmp(type, "group/update"))  handle_group_update(ss, p);
+  else if (!strcmp(type, "server/pair-finalize")) {
+    if (ss->pairing_pending) {
+      identity_pair(ss->id, ss->server_id, ss->pending_psk);
+      identity_save(ss->id);
+      ss->pairing_pending = 0;
+      set_status(ss, "Paired with %s", ss->server_name);
+    }
+  }
+  else if (!strcmp(type, "server/unpair")) {
+    identity_unpair(ss->id, ss->server_id);
+    identity_save(ss->id);
+    set_status(ss, "Server removed the pairing");
+  }
+  else if (!strcmp(type, "server/command")) handle_command(ss, p);
+  else if (!strcmp(type, "server/goodbye"))
+    fatal(ss, "Server ended session: %s", jstr(p, "reason", "?"));
+  else log_printf("ignored app message: %s", type);
+out:
+  if (empty) cJSON_Delete(empty);
+  cJSON_Delete(j);
+}
+
+static void dispatch(sendspin_t *ss, int type, const u8 *buf, u32 len) {
+  if (type == 0) handle_app(ss, buf, len);
+  else if (type == 4) handle_audio(ss, buf, len);
+  else if (type >= VIZ_T_LOUDNESS && type <= VIZ_T_PEAK) handle_viz(ss, type, buf, len);
+  /* artwork types 8-11 are no longer advertised; anything else is ignored */
+}
+
+static void on_binary(void *ctx, const u8 *data, u32 len) {
+  sendspin_t *ss = ctx;
+  if (!ss->transport_up) { fatal(ss, "Binary before handshake"); return; }
+  u8 type;
+  int n = noise_open(&ss->sess.recv, data, len, ss->scratch, &type);
+  if (n < 0) { fatal(ss, "Noise authentication failed (len=%lu)", (unsigned long)len); return; }
+  if (ss->awaiting_activate && type != 0) { fatal(ss, "Expected activate after rotation"); return; }
+  if (type == 1) {
+    if (n < 1) { fatal(ss, "Bad fragment"); return; }
+    u8 flags = ss->scratch[0];
+    if (flags & 0xFC) { fatal(ss, "Reserved fragment bits"); return; }
+    if (flags & 2) {
+      if (ss->frag_inflight || n < 2 || ss->scratch[1] == 1) {
+        fatal(ss, "Bad first fragment"); return;
+      }
+      ss->frag_type = ss->scratch[1];
+      ss->frag_len = n - 2;
+      memcpy(ss->frag, ss->scratch + 2, ss->frag_len);
+      ss->frag_inflight = 1;
+    } else {
+      if (!ss->frag_inflight || ss->frag_len + (u32)n - 1 > sizeof ss->frag) {
+        fatal(ss, "Bad continuation fragment"); return;
+      }
+      memcpy(ss->frag + ss->frag_len, ss->scratch + 1, n - 1);
+      ss->frag_len += n - 1;
+    }
+    if (flags & 1) { ss->frag_inflight = 0; dispatch(ss, ss->frag_type, ss->frag, ss->frag_len); }
+  } else {
+    if (ss->frag_inflight) { fatal(ss, "Non-fragment during reassembly"); return; }
+    dispatch(ss, type, ss->scratch, (u32)n);
+  }
+}
+
+static void on_text(void *ctx, const char *msg, u32 len) {
+  sendspin_t *ss = ctx;
+  (void)len;
+  if (ss->transport_up) { fatal(ss, "Cleartext after transport began"); return; }
+  cJSON *j = cJSON_Parse(msg);
+  if (!j) { fatal(ss, "Bad cleartext JSON"); return; }
+  const char *type = jstr(j, "type", "");
+  const cJSON *p = cJSON_GetObjectItem(j, "payload");
+
+  if (!strcmp(type, "server/init")) {
+    if (!ss->client_init_raw || ss->server_init_raw || jnum(p, "version", -1) != 1) {
+      fatal(ss, "Unexpected/unsupported server/init"); cJSON_Delete(j); return;
+    }
+    snprintf(ss->server_id, sizeof ss->server_id, "%s", jstr(p, "server_id", ""));
+    size_t n;
+    if (b64url_decode(ss->server_id, ss->server_pub, 32, &n) < 0 || n != 32) {
+      fatal(ss, "Bad server identity key"); cJSON_Delete(j); return;
+    }
+    ss->server_init_raw = strdup(msg);
+    log_printf("recv server/init, server_id=%s", ss->server_id);
+  }
+  else if (!strcmp(type, "noise/handshake") && ss->server_init_raw) {
+    size_t cl = strlen(ss->client_init_raw), sl = strlen(ss->server_init_raw);
+    u8 *prologue = malloc(cl + sl);
+    if (!prologue) { fatal(ss, "Out of memory for prologue"); cJSON_Delete(j); return; }
+    memcpy(prologue, ss->client_init_raw, cl);
+    memcpy(prologue + cl, ss->server_init_raw, sl);
+    noise_psk cands[ID_MAX_PAIRINGS + 2];
+    int nc = identity_candidates(ss->id, cands, ARRAY_SIZE(cands));
+    char resp[160]; noise_session ns;
+    int rc = noise_responder(ss->id->priv, ss->server_pub, prologue, cl + sl,
+                             jstr(p, "data", ""), cands, nc, 1, resp, sizeof resp, &ns);
+    free(prologue);
+    if (rc < 0) { fatal(ss, "Noise handshake failed"); cJSON_Delete(j); return; }
+    cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
+    cJSON *env = cJSON_CreateObject();
+    cJSON_AddStringToObject(env, "type", "noise/handshake");
+    cJSON_AddItemToObject(env, "payload", r);
+    char *txt = cJSON_PrintUnformatted(env);
+    cJSON_Delete(env);
+    ws_send_text(&ss->ws, txt);
+    free(txt);
+    ss->sess = ns;
+    ss->transport_up = 1;
+    memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
+    ss->state = SS_CONNECTED;
+    tf_reset(&ss->tf);
+    ss->clock_synced = 0; ss->clock_error_us = -1;
+    ss->outstanding_tx = -1; ss->burst_n = 0; ss->have_best = 0;
+    set_status(ss, "Encrypted transport established (%s%s)", ss->category,
+               ns.mismatch ? ", sentinel fallback" : "");
+  }
+  else if (!strcmp(type, "server/error")) {
+    fatal(ss, "Server rejected init: %s", jstr(p, "reason", "unknown"));
+  }
+  else fatal(ss, "Unexpected cleartext message: %s", type);
+  cJSON_Delete(j);
+}
+
+void *sendspin_thread(void *arg) {
+  sendspin_t *ss = arg;
+  memset(&ss->ws, 0, sizeof ss->ws);
+  ss->ws.fd = -1;
+  ss->ws.on_text = on_text; ss->ws.on_binary = on_binary; ss->ws.ctx = ss;
+  LWP_MutexInit(&ss->ws.send_mu, false);
+  ss->transport_up = ss->fatal = 0;
+  ss->sent_hello = 0; ss->first_activation = 1; ss->awaiting_activate = 0;
+  ss->stream_active = 0; ss->last_ts = -1;
+  ss->pairing_pending = 0; ss->pairing_index = 0;
+  ss->frag_inflight = 0; ss->frag_len = 0;
+  ss->outstanding_tx = -1; ss->next_burst_us = 0;
+  ss->client_init_raw = ss->server_init_raw = NULL;
+  ss->clock_synced = 0; ss->player_active = 0;
+  ss->meta_active = 0; ss->viz_role = 0; ss->clock_needed = 0;
+  ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
+  ss->cmd_volume = ss->cmd_mute = ss->cmd_delay = -1;
+  memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
+  memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
+  ss->meta_seq++;
+  snprintf(ss->server_name, sizeof ss->server_name, "unknown");
+  snprintf(ss->category, sizeof ss->category, "none");
+  snprintf(ss->roles, sizeof ss->roles, "[]");
+  snprintf(ss->playback_state, sizeof ss->playback_state, "idle");
+  snprintf(ss->group_name, sizeof ss->group_name, "-");
+  tf_reset(&ss->tf);
+  viz_reset();
+
+  log_printf("--- session start: %s (allow_unpaired=%d) ---", ss->url, ss->allow_unpaired);
+  ss->state = SS_CONNECTING;
+  set_status(ss, "Connecting to %s", ss->url);
+  if (ws_connect(&ss->ws, ss->url) < 0) {
+    set_status(ss, "Connection failed (check URL / Wi-Fi / server)");
+    ss->state = SS_FAILED; ss->thread_done = 1;
+    LWP_MutexDestroy(ss->ws.send_mu);
+    log_flush();
+    return NULL;
+  }
+  log_printf("websocket upgrade OK");
+
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "client_id", ss->id->client_id);
+  cJSON_AddNumberToObject(p, "version", 1);
+  cJSON_AddStringToObject(p, "suite", "25519_ChaChaPoly_SHA256");
+  cJSON *env = cJSON_CreateObject();
+  cJSON_AddStringToObject(env, "type", "client/init");
+  cJSON_AddItemToObject(env, "payload", p);
+  ss->client_init_raw = cJSON_PrintUnformatted(env);
+  cJSON_Delete(env);
+  ws_send_text(&ss->ws, ss->client_init_raw);
+  ss->state = SS_HANDSHAKE;
+  set_status(ss, "WebSocket connected; starting Noise handshake");
+
+  while (!ss->stop_req && !ss->fatal) {
+    if (ws_poll(&ss->ws, 100) < 0) { log_printf("ws_poll: connection closed/error"); break; }
+
+    if (ss->cmd_volume >= 0) {
+      int v = ss->cmd_volume; ss->cmd_volume = -1;
+      if (ss->transport_up) apply_volume(ss, v, "Wiimote");
+    }
+    if (ss->cmd_mute >= 0) {
+      int m = ss->cmd_mute; ss->cmd_mute = -1;
+      if (ss->transport_up) apply_mute(ss, m, "Wiimote");
+    }
+    if (ss->cmd_delay >= 0) {
+      int d = ss->cmd_delay; ss->cmd_delay = -1;
+      if (ss->transport_up) apply_output_delay(ss, d, "Wiimote");
+    }
+    if (ss->meta_pend.valid && now_us() >= ss->meta_pend.local_ts_us) {
+      ss->meta_cur = ss->meta_pend;
+      ss->meta_pend.valid = 0;
+      ss->meta_seq++;
+      log_printf("metadata: applied scheduled '%s'", ss->meta_cur.title);
+    }
+    if (ss->clock_needed && ss->clock_synced && ss->outstanding_tx < 0 &&
+        now_us() >= ss->next_burst_us) start_burst(ss);
+    if (ss->pairing_pending && now_us() > ss->pairing_deadline) {
+      cJSON *ab = cJSON_CreateObject();
+      cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
+      send_json(ss, "pair/abort", ab);
+      ss->pairing_pending = 0;
+      set_status(ss, "Pairing attempt timed out");
+    }
+  }
+
+  log_printf("session loop exit: stop=%d fatal=%d rx=%lu L=%lu A=%lu O=%lu C=%lu",
+             ss->stop_req, ss->fatal, (unsigned long)ss->rx_chunks,
+             (unsigned long)ss->drop_late, (unsigned long)ss->drop_ahead,
+             (unsigned long)ss->drop_order, (unsigned long)ss->drop_cap);
+  ws_close(&ss->ws);
+  audio_end();
+  viz_stream_end();
+  ss->stream_active = 0; ss->player_active = 0;
+  ss->clock_synced = 0; ss->clock_needed = 0; ss->viz_role = 0;
+  free(ss->client_init_raw); free(ss->server_init_raw);
+  ss->client_init_raw = ss->server_init_raw = NULL;
+  if (!ss->fatal && !ss->stop_req) set_status(ss, "Disconnected");
+  if (ss->stop_req) set_status(ss, "Disconnected by user");
+  ss->state = ss->fatal ? SS_FAILED : SS_DONE;
+  LWP_MutexDestroy(ss->ws.send_mu);
+  ss->thread_done = 1;
+  log_flush();
+  return NULL;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\sendspin.h ===
+
+#ifndef SENDSPIN_H
+#define SENDSPIN_H
+#include "common.h"
+#include "identity.h"
+#include "ws.h"
+#include "noise.h"
+#include "timefilter.h"
+
+enum { SS_CONNECTING, SS_HANDSHAKE, SS_CONNECTED, SS_READY, SS_DONE, SS_FAILED };
+
+typedef struct {
+  char title[96], artist[96], album[96];
+  int year, track;
+  s64 local_ts_us;
+  s64 progress_ms, duration_ms;
+  int speed;
+  int has_progress;
+  int valid;
+} meta_t;
+
+typedef struct {
+  /* config */
+  char url[256], name[64];
+  int allow_unpaired;
+  identity_t *id;
+  /* shared with UI */
+  volatile int state, thread_done, stop_req;
+  volatile int volume, muted, output_delay_ms;
+  volatile int clock_synced, player_active, meta_active, viz_role;
+  volatile int clock_needed;
+  volatile s64 clock_offset_us, clock_error_us, clock_drift_ppm;
+  volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
+  volatile u32 status_seq, meta_seq;
+  volatile int cmd_volume, cmd_mute, cmd_delay;
+  char status[160], server_name[64], category[8], roles[128];
+  char playback_state[24], group_name[64];
+  meta_t meta_cur, meta_pend;
+  /* net-thread internals */
+  ws_client ws;
+  noise_session sess;
+  int transport_up, fatal;
+  char *client_init_raw, *server_init_raw;
+  u8 server_pub[32]; char server_id[44];
+  timefilter_t tf;
+  int sent_hello, first_activation, awaiting_activate;
+  s64 outstanding_tx, best_off, best_err, best_t, next_burst_us;
+  int burst_n, have_best;
+  int stream_active, stream_ch; s64 last_ts;
+  u8 pending_psk[32]; int pairing_pending; s64 pairing_deadline; int pairing_index;
+  u8 frag[WS_MAX_MSG]; u32 frag_len; int frag_type, frag_inflight;
+  u8 scratch[WS_MAX_MSG];
+} sendspin_t;
+
+void *sendspin_thread(void *arg);
+s64 sendspin_position_ms(const sendspin_t *ss);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\timefilter.c ===
+
+/* timefilter.c */
+#include "timefilter.h"
+#include <math.h>
+
+#define DRIFT_PROCESS_VAR   1e-22
+#define FORGET_FACTOR       4.0
+#define FORGET_CUTOFF       3.0
+#define MIN_SAMPLES_FORGET  100
+#define DRIFT_SIGNIF_SQ     4.0
+#define MAX_ERROR_SCALE     0.5
+
+void tf_reset(timefilter_t *f) { memset(f, 0, sizeof *f); }
+
+int tf_update(timefilter_t *f, s64 meas, s64 maxerr, s64 t) {
+  if (t <= f->last_update_us || maxerr <= 0) return 0;
+  double dt = (double)(t - f->last_update_us), dt2 = dt * dt;
+  f->last_update_us = t;
+  double sd = maxerr * MAX_ERROR_SCALE, mv = sd * sd;
+
+  if (f->count == 0) {
+    f->count = 1; f->offset = (double)meas; f->off_cov = mv; f->drift = 0; return 1;
+  }
+  if (f->count == 1) {
+    f->count = 2;
+    f->drift = ((double)meas - f->offset) / dt;
+    f->offset = (double)meas;
+    f->drift_cov = (f->off_cov + mv) / dt2;
+    f->off_cov = mv;
+    return 1;
+  }
+  double pred = f->offset + f->drift * dt;
+  double ndc = f->drift_cov + dt * DRIFT_PROCESS_VAR;
+  double nodc = f->off_drift_cov + f->drift_cov * dt;
+  double noc = f->off_cov + 2 * f->off_drift_cov * dt + f->drift_cov * dt2;
+  double resid = (double)meas - pred;
+  if (f->count < MIN_SAMPLES_FORGET) f->count++;
+  else if (fabs(resid) > maxerr * FORGET_CUTOFF) {
+    ndc *= FORGET_FACTOR; nodc *= FORGET_FACTOR; noc *= FORGET_FACTOR;
+  }
+  double unc = 1.0 / (noc + mv);
+  double og = noc * unc, dg = nodc * unc;
+  f->offset = pred + og * resid;
+  f->drift += dg * resid;
+  f->drift_cov = ndc - dg * nodc;
+  f->off_drift_cov = nodc - dg * noc;
+  f->off_cov = noc - og * noc;
+  f->use_drift = f->drift * f->drift > DRIFT_SIGNIF_SQ * f->drift_cov;
+  return 1;
+}
+
+s64 tf_client_time(timefilter_t *f, s64 server_us) {
+  double d = f->use_drift ? f->drift : 0;
+  return (s64)llround(((double)server_us - f->offset + d * (double)f->last_update_us) / (1.0 + d));
+}
+s64 tf_offset_us(timefilter_t *f)  { return (s64)llround(f->offset); }
+s64 tf_drift_ppm(timefilter_t *f)  { return (s64)llround(f->drift * 1e6); }
+s64 tf_error_us(timefilter_t *f)   { return f->count ? (s64)llround(sqrt(f->off_cov)) : -1; }
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\timefilter.h ===
+
+/* timefilter.h */
+#ifndef TIMEFILTER_H
+#define TIMEFILTER_H
+#include "common.h"
+typedef struct {
+  int count; s64 last_update_us;
+  double offset, drift, off_cov, off_drift_cov, drift_cov;
+  int use_drift;
+} timefilter_t;
+void tf_reset(timefilter_t *f);
+int  tf_update(timefilter_t *f, s64 meas_us, s64 max_err_us, s64 t_us);
+s64  tf_client_time(timefilter_t *f, s64 server_us);
+s64  tf_offset_us(timefilter_t *f);
+s64  tf_drift_ppm(timefilter_t *f);
+s64  tf_error_us(timefilter_t *f);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\viz.c ===
+
+#include "viz.h"
+#include "log.h"
+#include <mutex.h>
+
+typedef struct {
+  u8  type;
+  s64 t_us;
+  u16 n, amp, hz;
+  u16 bins[VIZ_MAX_BINS];
+} vframe_t;
+
+static vframe_t ring[VIZ_RING];
+static u32 r_head, r_tail;
+static mutex_t viz_mu;
+static int mu_ok;
+
+static int active, n_bins = VIZ_DEF_BINS, rate_max = VIZ_RATE_MAX, downbeats;
+static u16 cur_bins[VIZ_MAX_BINS], cur_peak[VIZ_MAX_BINS];
+static u16 cur_loud, cur_hz, cur_amp;
+static s64 beat_us = -1, peak_us = -1, last_tick;
+static u8 beat_down, peak_str;
+static u32 rx, dropped, late;
+
+/* Process-wide, NOT reset by viz_reset(), so the UI can diff it across
+   reconnects without underflow. */
+static u32 beat_total;
+
+#define BEAT_FLASH_US 180000
+#define PEAK_FLASH_US 120000
+#define PEAK_FALL_US  700000
+
+static u16 be16(const u8 *p) { return (u16)(((u16)p[0] << 8) | p[1]); }
+
+void viz_init(void) {
+  if (!mu_ok) { LWP_MutexInit(&viz_mu, false); mu_ok = 1; }
+  viz_reset();
+}
+
+void viz_reset(void) {
+  if (!mu_ok) return;
+  LWP_MutexLock(viz_mu);
+  r_head = r_tail = 0;
+  active = 0; n_bins = VIZ_DEF_BINS; rate_max = VIZ_RATE_MAX; downbeats = 0;
+  memset(cur_bins, 0, sizeof cur_bins);
+  memset(cur_peak, 0, sizeof cur_peak);
+  cur_loud = cur_hz = cur_amp = 0;
+  beat_us = peak_us = -1; last_tick = 0;
+  beat_down = peak_str = 0;
+  rx = dropped = late = 0;
+  LWP_MutexUnlock(viz_mu);
+}
+
+void viz_stream_start(int nb, int rm, int has_spectrum, int td) {
+  if (nb < 1) nb = 1;
+  if (nb > VIZ_MAX_BINS) nb = VIZ_MAX_BINS;
+  if (rm < 1) rm = 1;
+  LWP_MutexLock(viz_mu);
+  r_head = r_tail = 0;
+  memset(cur_bins, 0, sizeof cur_bins);
+  memset(cur_peak, 0, sizeof cur_peak);
+  n_bins = nb; rate_max = rm; downbeats = td;
+  active = 1;                   /* stream open even if only events requested */
+  LWP_MutexUnlock(viz_mu);
+  log_printf("viz: stream start bins=%d rate=%d spectrum=%d downbeats=%d",
+             nb, rm, has_spectrum, td);
+}
+
+void viz_stream_end(void) {
+  LWP_MutexLock(viz_mu);
+  active = 0;
+  r_head = r_tail = 0;
+  memset(cur_bins, 0, sizeof cur_bins);
+  memset(cur_peak, 0, sizeof cur_peak);
+  cur_loud = cur_hz = cur_amp = 0;
+  LWP_MutexUnlock(viz_mu);
+  log_printf("viz: stream end");
+}
+
+void viz_clear(void) {
+  LWP_MutexLock(viz_mu);
+  r_head = r_tail = 0;
+  memset(cur_bins, 0, sizeof cur_bins);
+  memset(cur_peak, 0, sizeof cur_peak);
+  LWP_MutexUnlock(viz_mu);
+  log_printf("viz: cleared");
+}
+
+int viz_is_active(void) {
+  LWP_MutexLock(viz_mu);
+  int a = active;
+  LWP_MutexUnlock(viz_mu);
+  return a;
+}
+
+void viz_push(int type, s64 local_us, const u8 *d, u32 len) {
+  vframe_t f;
+  memset(&f, 0, sizeof f);
+  f.type = (u8)type;
+  f.t_us = local_us;
+
+  switch (type) {
+  case VIZ_T_LOUDNESS:
+    if (len < 2) return;
+    f.amp = be16(d);
+    break;
+  case VIZ_T_BEAT:
+    if (len < 1) return;
+    f.amp = d[0];
+    break;
+  case VIZ_T_FPEAK:
+    if (len < 4) return;
+    f.hz = be16(d);
+    f.amp = be16(d + 2);
+    break;
+  case VIZ_T_SPECTRUM: {
+    if (len < 2) return;
+    u32 n = len / 2;
+    if (n > VIZ_MAX_BINS) n = VIZ_MAX_BINS;
+    f.n = (u16)n;
+    for (u32 i = 0; i < n; i++) f.bins[i] = be16(d + 2 * i);
+    break;
+  }
+  case VIZ_T_PEAK:
+    if (len < 1) return;
+    f.amp = d[0];
+    break;
+  default:
+    return;
+  }
+
+  LWP_MutexLock(viz_mu);
+  if (!active) { dropped++; LWP_MutexUnlock(viz_mu); return; }
+  /* Spec: data already past on arrival is dropped. If MA's output delay for
+     this Wii exceeds the server's viz lead, EVERY frame lands here - the
+     'late' counter is now shown on the Setup page and in the heartbeat. */
+  if (local_us <= now_us()) { late++; LWP_MutexUnlock(viz_mu); return; }
+  u32 next = (r_head + 1) % VIZ_RING;
+  if (next == r_tail) { dropped++; LWP_MutexUnlock(viz_mu); return; }
+  ring[r_head] = f;
+  r_head = next;
+  rx++;
+  LWP_MutexUnlock(viz_mu);
+}
+
+void viz_tick(viz_view_t *o) {
+  s64 now = now_us();
+  if (!mu_ok) { memset(o, 0, sizeof *o); return; }
+  LWP_MutexLock(viz_mu);
+
+  while (r_tail != r_head) {
+    vframe_t *f = &ring[r_tail];
+    if (f->t_us > now) break;
+    switch (f->type) {
+    case VIZ_T_SPECTRUM: {
+      int n = f->n;
+      if (n > VIZ_MAX_BINS) n = VIZ_MAX_BINS;
+      n_bins = n;
+      for (int i = 0; i < n; i++) {
+        cur_bins[i] = f->bins[i];
+        if (f->bins[i] > cur_peak[i]) cur_peak[i] = f->bins[i];
+      }
+      for (int i = n; i < VIZ_MAX_BINS; i++) { cur_bins[i] = 0; cur_peak[i] = 0; }
+      break;
+    }
+    case VIZ_T_LOUDNESS: cur_loud = f->amp; break;
+    case VIZ_T_FPEAK:    cur_hz = f->hz; cur_amp = f->amp; break;
+    case VIZ_T_BEAT:
+      beat_us = f->t_us;
+      beat_down = (u8)(f->amp & 1);
+      beat_total++;                       /* deterministic edge for the UI */
+      break;
+    case VIZ_T_PEAK:
+      peak_us = f->t_us;
+      peak_str = (u8)(f->amp & 0xFF);
+      break;
+    }
+    r_tail = (r_tail + 1) % VIZ_RING;
+  }
+
+  s64 dt = last_tick ? (now - last_tick) : 0;
+  last_tick = now;
+  if (dt < 0) dt = 0;
+  if (dt > 200000) dt = 200000;
+  u32 fall = (u32)((65535LL * dt) / PEAK_FALL_US);
+  for (int i = 0; i < VIZ_MAX_BINS; i++) {
+    cur_peak[i] = (cur_peak[i] > fall) ? (u16)(cur_peak[i] - fall) : 0;
+    if (cur_peak[i] < cur_bins[i]) cur_peak[i] = cur_bins[i];
+  }
+
+  o->active = active;
+  o->n_bins = n_bins;
+  o->rate_max = rate_max;
+  o->tracks_downbeats = downbeats;
+  memcpy(o->bins, cur_bins, sizeof cur_bins);
+  memcpy(o->peak, cur_peak, sizeof cur_peak);
+  o->loudness = cur_loud;
+  o->f_hz = cur_hz;
+  o->f_amp = cur_amp;
+
+  o->beat = 0; o->downbeat = 0;
+  if (beat_us >= 0) {
+    s64 age = now - beat_us;
+    if (age >= 0 && age < BEAT_FLASH_US) {
+      o->beat = (u8)(255 - (age * 255) / BEAT_FLASH_US);
+      o->downbeat = beat_down;
+    }
+  }
+  o->peak_flash = 0;
+  if (peak_us >= 0) {
+    s64 age = now - peak_us;
+    if (age >= 0 && age < PEAK_FLASH_US)
+      o->peak_flash = (u8)((peak_str * (PEAK_FLASH_US - age)) / PEAK_FLASH_US);
+  }
+  o->beat_count = beat_total;
+  o->rx = rx; o->dropped = dropped; o->late = late;
+  LWP_MutexUnlock(viz_mu);
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\viz.h ===
+
+#ifndef VIZ_H
+#define VIZ_H
+#include "common.h"
+
+#define VIZ_MAX_BINS  32
+#define VIZ_DEF_BINS  26
+#define VIZ_RATE_MAX  30
+#define VIZ_BUF_CAP   4096
+#define VIZ_RING      128
+
+#define VIZ_T_LOUDNESS 16
+#define VIZ_T_BEAT     17
+#define VIZ_T_FPEAK    18
+#define VIZ_T_SPECTRUM 19
+#define VIZ_T_PEAK     20
+
+typedef struct {
+  int active;
+  int n_bins;
+  int rate_max;
+  int tracks_downbeats;
+  u16 bins[VIZ_MAX_BINS];
+  u16 peak[VIZ_MAX_BINS];
+  u16 loudness;
+  u16 f_hz, f_amp;
+  u8  beat;
+  u8  downbeat;
+  u8  peak_flash;
+  u32 beat_count;             /* monotonic, process-wide: every applied beat */
+  u32 rx, dropped, late;
+} viz_view_t;
+
+void viz_init(void);
+void viz_reset(void);
+void viz_stream_start(int n_bins, int rate_max, int has_spectrum, int tracks_downbeats);
+void viz_stream_end(void);
+void viz_clear(void);
+void viz_push(int type, s64 local_us, const u8 *data, u32 len);
+void viz_tick(viz_view_t *out);
+int  viz_is_active(void);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\ws.c ===
+
+#include "ws.h"
+#include "crypto.h"
+#include "b64.h"
+#include "sha1.h"
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <poll.h>
+#include <unistd.h>
+#include <errno.h>
+
+#ifndef INADDR_NONE
+#define INADDR_NONE 0xffffffffUL
+#endif
+
+#define GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+static u8 tx[WS_MAX_MSG + 14];   /* net thread only */
+
+static int send_all(ws_client *w, const u8 *p, u32 n) {
+  while (n) {
+    int s = send(w->fd, p, n, 0);
+    if (s <= 0) { w->closed = 1; return -1; }
+    p += s; n -= s;
+  }
+  return 0;
+}
+
+static int fail(ws_client *w) { w->closed = 1; return -1; }
+
+static int ci_find(const char *hay, const char *needle) {
+  int nl = strlen(needle);
+  for (int i = 0; hay[i]; i++) {
+    int k = 0;
+    while (k < nl && hay[i+k]) {
+      char a = hay[i+k], b = needle[k];
+      if (a >= 'A' && a <= 'Z') a += 32;
+      if (b >= 'A' && b <= 'Z') b += 32;
+      if (a != b) break;
+      k++;
+    }
+    if (k == nl) return i;
+  }
+  return -1;
+}
+
+static int ws_ctrl(ws_client *w) {
+  if (w->opcode == 9) {           /* ping -> pong */
+    u8 hdr[6]; u8 mask[4]; rand_bytes(mask, 4);
+    hdr[0] = 0x8A; hdr[1] = 0x80 | (u8)w->pay_len;
+    memcpy(hdr + 2, mask, 4);
+    if (send_all(w, hdr, 6) < 0) return -1;
+    for (u32 i = 0; i < w->pay_len; i++) tx[i] = w->ctrl[i] ^ mask[i & 3];
+    return send_all(w, tx, (u32)w->pay_len);
+  }
+  if (w->opcode == 8) {           /* close: echo best-effort */
+    u8 hdr[6] = {0x88, 0x80, 0, 0, 0, 0};
+    send_all(w, hdr, 6);
+    w->closed = 1;
+    return -1;
+  }
+  return 0;                       /* pong: ignore */
+}
+
+static int ws_feed(ws_client *w, const u8 *p, u32 n) {
+  for (u32 i = 0; i < n; i++) {
+    u8 b = p[i];
+    switch (w->state) {
+    case 0:
+      if (b & 0x70) return fail(w);
+      w->fin = b & 0x80; w->opcode = b & 0x0F;
+      w->state = 1;
+      break;
+    case 1: {
+      if (b & 0x80) return fail(w);            /* server frames must be unmasked */
+      u64 l = b & 0x7F;
+      if (w->opcode >= 8) {
+        if (l > 125 || !w->fin) return fail(w);
+        w->pay_len = l; w->pay_got = 0; w->state = 3;
+        if (l == 0) { if (ws_ctrl(w) < 0) return -1; w->state = 0; }
+      } else if (l == 126) { w->len_need = 2; w->len_bytes = 0; w->state = 2; }
+      else if (l == 127)   { w->len_need = 8; w->len_bytes = 0; w->state = 2; }
+      else { w->pay_len = l; w->pay_got = 0; w->state = 3; }
+      break;
+    }
+    case 2:
+      w->len_buf[w->len_bytes++] = b;
+      if (w->len_bytes == w->len_need) {
+        u64 l = 0;
+        for (int k = 0; k < w->len_need; k++) l = (l << 8) | w->len_buf[k];
+        w->pay_len = l; w->pay_got = 0; w->state = 3;
+      }
+      break;
+    case 3:
+      if (w->opcode >= 8) w->ctrl[w->pay_got] = b;
+      else {
+        if (w->msg_len >= WS_MAX_MSG) return fail(w);
+        w->msg[w->msg_len++] = b;
+      }
+      w->pay_got++;
+      if (w->pay_got == w->pay_len) {
+        if (w->opcode >= 8) {
+          if (ws_ctrl(w) < 0) return -1;
+        } else {
+          int op = w->opcode ? w->opcode : w->frag_opcode;
+          if (w->opcode == 0 && !w->in_fragment) return fail(w);
+          if (w->opcode == 1 || w->opcode == 2) {
+            if (w->in_fragment) return fail(w);
+            w->frag_opcode = w->opcode;
+          }
+          if (w->fin) {
+            w->in_fragment = 0;
+            w->msg[w->msg_len] = 0;
+            if (op == 1 && w->on_text) w->on_text(w->ctx, (char*)w->msg, w->msg_len);
+            else if (op == 2 && w->on_binary) w->on_binary(w->ctx, w->msg, w->msg_len);
+            else return fail(w);
+            w->msg_len = 0;
+            if (w->closed) return -1;
+          } else w->in_fragment = 1;
+        }
+        w->state = 0;
+      }
+      break;
+    }
+  }
+  return 0;
+}
+
+static int ws_send_frame(ws_client *w, int opcode, const u8 *data, u32 len) {
+  LWP_MutexLock(w->send_mu);
+  int rc = -1;
+  if (w->closed) goto out;
+  u8 hdr[14]; u32 hl = 0;
+  hdr[hl++] = 0x80 | (u8)opcode;
+  if (len < 126) hdr[hl++] = 0x80 | (u8)len;
+  else if (len < 65536) {
+    hdr[hl++] = 0x80 | 126; hdr[hl++] = (u8)(len >> 8); hdr[hl++] = (u8)len;
+  } else {
+    hdr[hl++] = 0x80 | 127;
+    for (int i = 7; i >= 0; i--) hdr[hl++] = (u8)((u64)len >> (8 * i));
+  }
+  u8 mask[4]; rand_bytes(mask, 4);
+  memcpy(hdr + hl, mask, 4); hl += 4;
+  if (send_all(w, hdr, hl) < 0) goto out;
+  u32 off = 0;
+  while (off < len) {
+    u32 chunk = len - off; if (chunk > 4096) chunk = 4096;
+    for (u32 k = 0; k < chunk; k++) tx[k] = data[off + k] ^ mask[(off + k) & 3];
+    if (send_all(w, tx, chunk) < 0) goto out;
+    off += chunk;
+  }
+  rc = 0;
+out:
+  LWP_MutexUnlock(w->send_mu);
+  return rc;
+}
+
+int ws_send_text(ws_client *w, const char *s) { return ws_send_frame(w, 1, (const u8*)s, strlen(s)); }
+int ws_send_binary(ws_client *w, const u8 *d, u32 n) { return ws_send_frame(w, 2, d, n); }
+
+int ws_poll(ws_client *w, int timeout_ms) {
+  if (w->closed) return -1;
+  int first = 1;
+  for (int iter = 0; iter < 64; iter++) {
+    struct pollfd pf; pf.fd = w->fd; pf.events = POLLIN; pf.revents = 0;
+    int rc = poll(&pf, 1, first ? timeout_ms : 0);
+    first = 0;
+    if (rc < 0) return fail(w);
+    if (rc == 0) break;
+    if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) return fail(w);
+    int n = recv(w->fd, w->rx, sizeof w->rx, 0);
+    if (n <= 0) return fail(w);
+    if (ws_feed(w, w->rx, (u32)n) < 0) return -1;
+  }
+  return 0;
+}
+
+void ws_close(ws_client *w) {
+  if (w->fd >= 0) { shutdown(w->fd, SHUT_RDWR); close(w->fd); w->fd = -1; }
+  w->closed = 1;
+}
+
+int ws_connect(ws_client *w, const char *url) {
+  w->fd = -1; w->closed = 1;
+  w->state = w->msg_len = w->in_fragment = w->frag_opcode = 0;
+  if (strncmp(url, "ws://", 5)) return -1;   /* spec mandates plain ws:// (Noise inside) */
+  const char *h = url + 5, *slash = strchr(h, '/'), *colon = strchr(h, ':');
+  if (colon && slash && colon > slash) colon = NULL;
+  int hlen = (int)((slash ? slash : h + strlen(h)) - h);
+  if (colon) hlen = (int)(colon - h);
+  if (hlen <= 0 || hlen >= (int)sizeof w->host) return -1;
+  memcpy(w->host, h, hlen); w->host[hlen] = 0;
+  w->port = colon ? atoi(colon + 1) : 80;
+  if (w->port <= 0 || w->port > 65535) return -1;
+  snprintf(w->path, sizeof w->path, "%s", slash ? slash : "/");
+
+  u32 addr = inet_addr(w->host);
+  if (addr == INADDR_NONE) {
+    struct hostent *he = gethostbyname(w->host);
+    if (!he || !he->h_addr_list[0]) return -1;
+    memcpy(&addr, he->h_addr_list[0], 4);
+  }
+  struct sockaddr_in sa; memset(&sa, 0, sizeof sa);
+  sa.sin_family = AF_INET; sa.sin_port = htons((u16)w->port);
+  memcpy(&sa.sin_addr, &addr, 4);
+
+  w->fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (w->fd < 0) return -1;
+  if (connect(w->fd, (struct sockaddr*)&sa, sizeof sa) < 0) { ws_close(w); return -1; }
+  w->closed = 0;
+
+  u8 keyraw[16]; char key[25];
+  rand_bytes(keyraw, 16); b64std_encode(keyraw, 16, key);
+  int n = snprintf((char*)tx, sizeof tx,
+    "GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+    w->path, w->host, w->port, key);
+  if (send_all(w, (u8*)tx, n) < 0) { ws_close(w); return -1; }
+
+  /* read HTTP response headers */
+  u32 got = 0; s64 deadline = now_us() + 10000000;
+  int hdr_end = -1;
+  while (now_us() < deadline && got < sizeof w->rx - 1) {
+    struct pollfd pf; pf.fd = w->fd; pf.events = POLLIN; pf.revents = 0;
+    if (poll(&pf, 1, 500) < 0) break;
+    if (!(pf.revents & POLLIN)) continue;
+    int r = recv(w->fd, w->rx + got, sizeof w->rx - 1 - got, 0);
+    if (r <= 0) break;
+    got += r; w->rx[got] = 0;
+    char *e = strstr((char*)w->rx, "\r\n\r\n");
+    if (e) { hdr_end = (int)(e - (char*)w->rx) + 4; break; }
+  }
+  if (hdr_end < 0 || !strstr((char*)w->rx, " 101 ")) { ws_close(w); return -1; }
+
+  /* verify Sec-WebSocket-Accept */
+  int pos = ci_find((char*)w->rx, "sec-websocket-accept:");
+  if (pos < 0 || pos > hdr_end) { ws_close(w); return -1; }
+  char *v = (char*)w->rx + pos + 21;
+  while (*v == ' ') v++;
+  char *ve = strstr(v, "\r\n");
+  if (!ve) { ws_close(w); return -1; }
+  *ve = 0;
+  SHA1_CTX sc; u8 digest[20]; char expect[32];
+  sha1_init(&sc);
+  sha1_update(&sc, (BYTE*)key, strlen(key));
+  sha1_update(&sc, (BYTE*)GUID, strlen(GUID));
+  sha1_final(&sc, digest);
+  b64std_encode(digest, 20, expect);
+  int ok = !strcmp(v, expect);
+  *ve = '\r';
+  if (!ok) { ws_close(w); return -1; }
+
+  if (got > (u32)hdr_end && ws_feed(w, w->rx + hdr_end, got - hdr_end) < 0) { ws_close(w); return -1; }
+  return 0;
+}
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\src\ws.h ===
+
+/* ws.h */
+#ifndef WS_H
+#define WS_H
+#include "common.h"
+#include <mutex.h>
+#define WS_MAX_MSG (128 * 1024)
+
+typedef struct {
+  int fd, closed;
+  char host[128], path[256]; int port;
+  u8 rx[8192];
+  u8 msg[WS_MAX_MSG + 1]; u32 msg_len; int frag_opcode, in_fragment;
+  int state, fin, opcode, len_need, len_bytes; u64 pay_len, pay_got;
+  u8 len_buf[8], ctrl[125];
+  mutex_t send_mu;
+  void (*on_text)(void *, const char *, u32);
+  void (*on_binary)(void *, const u8 *, u32);
+  void *ctx;
+} ws_client;
+
+int  ws_connect(ws_client *w, const char *url);   /* blocking; 0 ok */
+int  ws_send_text(ws_client *w, const char *s);
+int  ws_send_binary(ws_client *w, const u8 *d, u32 n);
+int  ws_poll(ws_client *w, int timeout_ms);       /* 0 ok, -1 closed/error */
+void ws_close(ws_client *w);
+#endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\vendor\wiilight\libwiilight.a ===
+
+!<arch>
+/               1217835845  0     0     0       248       `
+     <  <  <  <  <  <  <  <  <  <  <  <WIILIGHT_GetLevel WIILIGHT_Level WIILIGHT_SetLevel _wiilight_timeOn _wiilight_timeOff WIILIGHT_Init WIILIGHT_IsOn _wiilight_turn WIILIGHT_TurnOff WIILIGHT_TurnOn _wiilight_thread WIILIGHT_Toggle  wiilight.o/     1217835845  0     0     100666  8044      `
+ELF                        ä     4     ( % "%R  $ >  $ >     $ >   :;I  :;  
+ :;I8
+  	:;  
+( 
+   :;I  5 I  
+. ?:;I@
+  .?:;'I@
+   :;I  4 :;I  . ?:;@
+  .?:;'@
+   :;I
+  4 :;I
+  . ?:;@  .:;'I@   :;I  4 :;I
+  4 :;I
+  & I   I  4 :;I?
+     r          ð            S   »  A  5  Bint    ­  e  ç   É  `  em   ^   Fr   §  s   s#    /t   ^# 	   ¼
+   ¢ 
+   ¨ u32    !   !      ü   Û>   ¼
+    "   I       Q  }2   I       lQ  <  –2   I      t3   ^   á4   ^   Ê       $Q   7C       $Q  €  LC   ISval D   ¼P   TI       Q   `S       L      Z       Q  Øj   9       È   =   arg j   9   \   (l   ~‘X  lm   ~‘`   œ  À€è|     Ç   O   ~      ª   ~      ¼	   I       p
+   I       ë   Ú       Ü   û
+      c:/devkitPro/msys/home/Luke/Wii/hardware/disclight/source c:\devkitpro\devkitppc\bin\../lib/gcc/powerpc-gekko/4.2.3/../../../../powerpc-gekko/include/sys c:/devkitPro/libogc/include/ogc c:/devkitPro/libogc/include  wiilight.c   types.h   lwp.h   gctypes.h         !      1=¡!"!"y       ",!"!"      Â !=/!      È >      Ò 1-!#!I!"      Ù K"      é @$$@u"!-//!/Yz.<
+    =   €i  N€  /ƒ ÿ@ L8` ÿTi:T`80|	 P=  ›| a)£ÀT:| ZT 02}@HP=   =`  	 =   ‘K i  N€  /ƒ  @œÿ¸=@ ›8`  aJ£À8   KÿÿÌ8   =   	  =`  =   8`    	  H   = Í /ƒ  a) À€	  T òAž `   	  N€  8   =   	  N€  |¦”!ÿø<`  <€  =   8c   8„  8  8   8À  8à  9  P	  H  € 8! |¦N€  =   €	  /€  Až H   H   ”!ÿÐ|¦“a ?`   4€  “  /€  “¡ $“Á (“á ,Až t=   =`  ;‰  ;«  ;Á ;á <  8` \ }   ‘! ‘A ‘a ‘ H  ÃóxH  € 8`  /€  @ H  ãûxH  €  /€  @žÿ¬€ 48`  ƒa ƒ  |¦ƒ¡ $ƒÁ (ƒá ,8! 0N€     ÿÿÿÿ |A                             l              $              $                            LHTA                  $           ÈD0H›	A HAXŸžœ         L S   P   l S                Q      L q                Q      È q0               P S       ¨ S                 v   åWIILIGHT_GetLevel    ûWIILIGHT_SetLevel   <WIILIGHT_Init   N_wiilight_turn   €WIILIGHT_TurnOff   ’WIILIGHT_TurnOn   ¦WIILIGHT_Toggle   _wiilight_timeOn   -_wiilight_timeOff   ?WIILIGHT_IsOn   QWIILIGHT_Level   c_wiilight_thread        \                                l       $       $              L              È        WIILIGHT_GetLevel float WIILIGHT_Toggle timeOn tv_nsec _wiilight_turn timespec _wiilight_timeOn WIILIGHT_TurnOn WIILIGHT_Level GNU C 4.2.3 (devkitPPC release 15) false true long long int unsigned char long unsigned int lwp_t level_off _wiilight_thread double c:\devkitPro\msys\home\Luke\Wii\hardware\disclight\wii_release short int enable unsigned int char time_t timeOff level_on WIILIGHT_SetLevel tv_sec level _wiilight_reg _wiilight_timeOff WIILIGHT_IsOn WIILIGHT_Init _wiilight_loop long int c:/devkitPro/msys/home/Luke/Wii/hardware/disclight/source/wiilight.c signed char short unsigned int WIILIGHT_TurnOff long long unsigned int  GCC: (GNU) 4.2.3 (devkitPPC release 15)  .symtab .strtab .shstrtab .text .data .bss .debug_abbrev .rela.debug_info .rela.debug_line .rela.text.WIILIGHT_GetLevel .rela.text.WIILIGHT_SetLevel .rela.text.WIILIGHT_Init .text._wiilight_turn .rela.text.WIILIGHT_TurnOff .rela.text.WIILIGHT_TurnOn .rela.text.WIILIGHT_Toggle .rela.text._wiilight_loop .rela.debug_frame .rela.debug_loc .rela.debug_pubnames .rela.debug_aranges .debug_str .comment                                                          4                      !             4                      '             4                      ,              4  —                  ?             Ë  v                  :             ø  <   #            P             A  à                  K             4   `   #            a            $                     \             ”      #   	         ~            0   l                  y             ¬   H   #            ›            œ   $                  –             ô   T   #   
+         ¯            À   $                  É            ä                     Ä             H      #            å            ô   L                  à             `   T   #                        @                     û             ´   0   #                       X   È                              ä   „   #           5                 °                 0             h   À   #           G             Ð   z                 B             (   À   #           W             	J                   R             è      #           l             
+O   `                 g             ô   x   #           {      0      
+¯  |                †             
++   )                               
+T                                 ¬  P   $            	             ü   ù                                           ÿñ                                                                                                  	                            
+                                                    È                                                                                                                   !            	   -       ÿò   <       l     N       ÿò   _       ÿò   q       $  
+          ÿò          $     œ            ­       L     ½       ÿò   Î              ß            ï            wiilight.c _wiilight_loop WIILIGHT_GetLevel WIILIGHT_Level WIILIGHT_SetLevel _wiilight_timeOn _wiilight_timeOff WIILIGHT_Init WIILIGHT_IsOn _wiilight_turn WIILIGHT_TurnOff WIILIGHT_TurnOn _wiilight_thread LWP_CreateThread WIILIGHT_Toggle nanosleep                            ð                   $    S   .     »   5    A   >    5   E    B   S     ­   Z    e   a    ç   h     É   o    `   t    e        F   ‹       ™     /   °     ¢   ¶     ¨   Ï        Ö     ü   Û     Û   ç         ñ         õ        ý    }    	        	   l      –  !        &    t  1     á  >    Ê  D  
+      H  
+   $  P     7  W        [     $  f    L  ‚    T  ˆ        Œ       ”     `  š  
+      ž  
+   L  ¢       ¨       ®        ²       ¹    Ø  Ä        È     È  Ì     =  ß     \  ä     (  ò    l      œ       O  )        .    ª  ;        @    ¼  M        R     p  _        d     ë  q  !      %        5  	      P  
+      g        }          
+      ©        ¼                           6        :        >        B         F        J                  
+                                                
+                
+         
+  !                           !                6         8  "
+                           
+          
+                         2         6         :         >         l  
+       t  $
+       ˆ  
+         $
+       –                           $         (  	       4         8  
+       D         H         T         X         d         h  
+       |         €         Œ                     	         	   L     	   P     	   l     
+       "  
+      )  
+      -  
+   L   =         A        H        L     È   \         `     P   g         k     ¨                                          	       (  
+       0         8         @  
+       H         P      
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\vendor\wiilight\wiilight.h ===
+
+#ifndef WIILIGHT_H
+#define WIILIGHT_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void WIILIGHT_Init(void);
+void WIILIGHT_TurnOn(void);
+void WIILIGHT_TurnOff(void);
+void WIILIGHT_Toggle(void);
+int  WIILIGHT_SetLevel(int level);   /* 0..255, software PWM */
+int  WIILIGHT_GetLevel(void);
+int  WIILIGHT_IsOn(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* WIILIGHT_H */
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\.gitignore ===
+
+build/
+third_party/
+*.dol
+*.elf
+*.map
+dist/
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\Makefile ===
+
+.SUFFIXES:
+
+# Project root from THIS Makefile's own path, computed BEFORE any include so
+# MAKEFILE_LIST still points at us. firstword is stable even after includes.
+# Required because pass 2 runs with CURDIR=build/, where a relative
+# "vendor/wiilight" wildcard silently fails and drops -DENABLE_WIILIGHT.
+ROOT := $(patsubst %/,%,$(dir $(abspath $(firstword $(MAKEFILE_LIST)))))
+
+ifeq ($(strip $(DEVKITPPC)),)
+$(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>devkitPPC")
+endif
+
+include $(DEVKITPPC)/wii_rules
+
+TARGET   := sendspin-wii
+BUILD    := build
+SOURCES  := src third_party
+DATA     :=
+INCLUDES := src third_party
+
+# --- optional Wii disc-slot LED (libwiilight by Cboomf, Beta 1) ------------
+WIILIGHT_VENDOR := $(ROOT)/vendor/wiilight
+
+HAVE_VENDOR := $(if $(and $(wildcard $(WIILIGHT_VENDOR)/wiilight.h),\
+                          $(wildcard $(WIILIGHT_VENDOR)/libwiilight.a)),1,0)
+HAVE_SYSTEM := $(if $(and $(wildcard $(DEVKITPRO)/libogc/include/wiilight.h),\
+                          $(wildcard $(DEVKITPRO)/libogc/lib/wii/libwiilight.a)),1,0)
+HAVE_WIILIGHT := $(if $(filter 00,$(HAVE_VENDOR)$(HAVE_SYSTEM)),0,1)
+
+CFLAGS   = -g -O2 -Wall $(MACHDEP) $(INCLUDE)
+CXXFLAGS = $(CFLAGS)
+LDFLAGS  = $(MACHDEP) -Wl,-Map,$(notdir $@).map
+LIBS    := -lfat -lwiiuse -lbte -logc -lm
+LIBDIRS := $(PORTLIBS)
+
+ifeq ($(HAVE_WIILIGHT),1)
+CFLAGS += -DENABLE_WIILIGHT
+LIBS   := -lwiilight $(LIBS)
+ifeq ($(HAVE_VENDOR),1)
+INCLUDES += $(WIILIGHT_VENDOR)
+LIBDIRS  += $(WIILIGHT_VENDOR)
+endif
+endif
+
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+# ---- pass 1: project root -------------------------------------------------
+export OUTPUT  := $(CURDIR)/$(TARGET)
+export VPATH   := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir))
+export DEPSDIR := $(CURDIR)/$(BUILD)
+
+CFILES := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+
+# Link with the CROSS compiler driver, not the host ld.
+export LD := $(CC)
+export OFILES := $(CFILES:.c=.o)
+
+# abspath so absolute vendor/portlib paths survive the sub-make.
+export INCLUDE := $(foreach dir,$(INCLUDES),-I$(abspath $(dir))) \
+                  $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+                  -I$(CURDIR)/$(BUILD) \
+                  -I$(DEVKITPRO)/libogc/include \
+                  -I$(DEVKITPRO)/libogc/include/ogc
+
+export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
+                   $(foreach dir,$(LIBDIRS),-L$(dir)) \
+                   -L$(DEVKITPRO)/libogc/lib/wii
+
+.PHONY: $(BUILD) clean wiilight-status
+
+$(BUILD):
+	@[ -d $@ ] || mkdir -p $@
+ifeq ($(HAVE_WIILIGHT),1)
+	@echo ">>> disc-slot LED: BUILT IN (vendor=$(HAVE_VENDOR) libogc=$(HAVE_SYSTEM))"
+	@echo ">>> It stays off until disc_light=1 or you hold B and tap 2."
+else
+	@echo ">>> disc-slot LED: NOT BUILT IN - the LED cannot light."
+	@echo ">>> Commit these two files to enable it:"
+	@echo ">>>   $(WIILIGHT_VENDOR)/wiilight.h"
+	@echo ">>>   $(WIILIGHT_VENDOR)/libwiilight.a"
+endif
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+wiilight-status:
+	@echo "ROOT=$(ROOT)"
+	@echo "HAVE_VENDOR=$(HAVE_VENDOR)  HAVE_SYSTEM=$(HAVE_SYSTEM)  HAVE_WIILIGHT=$(HAVE_WIILIGHT)"
+	@ls -l $(WIILIGHT_VENDOR) 2>/dev/null || echo "no $(WIILIGHT_VENDOR) directory"
+
+clean:
+	@echo clean ...
+	@rm -fr $(BUILD) $(TARGET).elf $(TARGET).dol
+
+else
+# ---- pass 2: build/ (the pass that actually compiles + links) -------------
+$(info >>> compile pass: ENABLE_WIILIGHT=$(HAVE_WIILIGHT) (vendor=$(HAVE_VENDOR) system=$(HAVE_SYSTEM)))
+
+DEPENDS := $(OFILES:.o=.d)
+
+$(OUTPUT).dol: $(OUTPUT).elf
+$(OUTPUT).elf: $(OFILES)
+
+-include $(DEPENDS)
+
+endif
+
+=== File: I:\Users\Theo\Desktop\Nintendo Wii sendspin client\README.md ===
+
+# Sendspin Wii Player
+
+A [Sendspin](https://www.sendspin-audio.com/) client for the **Nintendo Wii**,
+written in C against libogc. Turns a 2006 games console into a sample-accurate
+multiroom audio endpoint for [Music Assistant](https://www.music-assistant.io/) â€”
+with track info and a live spectrum analyser on your TV.
+
+Verified on two consoles, synchronised alongside two other speakers.
+
+```
+  SENDSPIN  Wii Player 1.4                              [B] Setup
+  ------------------------------------------------------------------------
+  NOW PLAYING
+    Title     Orinoco Flow (Sail Away)
+    Artist    Enya
+    Album     Only Time: The Collection
+    Position  1:23 / 4:28 [#####-----------]
+
+    Server    Music Assistant          State  playing
+    Group     Living Room
+    Vol  55%      Delay 1310 ms   Buf 169 kB   Clk ok
+    Playing PCM 16-bit / 48000 Hz / stereo
+
+  SPECTRUM 26 bins/30 Hz  beats 412  disc LED off
+                                  --  ##       ##
+                        --  ##   ##  ##   ##  ##
+                --  ##  ##  ##   ##  ##   ##  ##
+        ##  ##  ##  ##  ##  ##   ##  ##   ##  ##
+    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
+    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
+    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
+ LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
+  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME exit
+```
+
+## Features
+
+| | |
+|---|---|
+| **Transport** | Hand-written RFC 6455 WebSocket client over libogc BSD sockets |
+| **Encryption** | Noise `KKpsk2_25519_ChaChaPoly_SHA256` (client is the responder) |
+| **Pairing** | `SP:0â€¦` token, long-term PSKs persisted on SD, key rotation |
+| **Audio** | Raw AI DMA double buffer, 48 kHz / 16-bit, mono or stereo |
+| **Sync** | Two-state Kalman clock filter (offset + drift), per-frame gating |
+| **Roles** | `player@v1`, `metadata@v1`, `visualizer@v1` |
+| **Discovery** | mDNS, falling back to a TCP probe of port 8927 |
+| **Control** | Volume / mute / output delay from Music Assistant *and* the Wiimote |
+| **Disc LED** | Optional beat-synced slot-light pulsing via libwiilight |
+| **Diagnostics** | Rotating SD log, 1 Hz heartbeat, heap + stack high-water marks |
+
+## Requirements
+
+- A Wii with the **Homebrew Channel** installed
+- An **SD card** (FAT32)
+- **2.4 GHz Wi-Fi, WPA2 or older** â€” the Wii cannot do 5 GHz or WPA3.
+  Configure the connection in the Wii system menu first; libogc uses it.
+- A Sendspin server, e.g. Music Assistant with the Sendspin provider enabled
+
+## Install
+
+1. Download `sendspin-wii-v1.0.zip` from [Releases](../../releases).
+2. Extract to the **root** of your SD card so you get:
+   ```
+   SD:/apps/sendspin-wii/boot.dol
+   SD:/apps/sendspin-wii/meta.xml
+   SD:/apps/sendspin-wii/config.txt
+   ```
+3. Launch **Sendspin Wii Player** from the Homebrew Channel.
+4. It finds your server and appears in Music Assistant as `Wii Player`.
+
+To pair properly, press **B** and copy the `SP:0â€¦` token into Music Assistant's
+Sendspin pairing screen. With `allow_unpaired=1` it plays without pairing too.
+
+## Configuration â€” `SD:/apps/sendspin-wii/config.txt`
+
+| Key | Default | Meaning |
+|---|---|---|
+| `server_url` | `auto` | `auto` = discovery, or a fixed `ws://host:port/path` |
+| `fallback_url` | `ws://10.0.0.100:8927/sendspin` | Used when discovery finds nothing; its host is also the discovery hint |
+| `player_name` | `Wii Player` | Name shown in Music Assistant |
+| `allow_unpaired` | `1` | Accept playback without a long-term pairing |
+| `auto_reconnect` | `1` | Retry with exponential backoff (1 s â†’ 60 s) |
+| `latency_us` | `4000` | Wii DAC/DMA compensation. **`0` makes MA's delay slider the total delay** |
+| `viz_color` | `1` | ANSI colour bars; set `0` for plain ASCII |
+| `disc_light` | `0` | Pulse the disc-slot LED on the beat. See below |
+
+Volume, mute and output delay live in `identity.json` alongside the device keys.
+
+## Controls (Wiimote)
+
+| Button | Action |
+|---|---|
+| **+ / âˆ’** | Volume Â±5 % |
+| **1** | Mute toggle |
+| **2** | Write a stats snapshot to the log |
+| **A** | Reconnect now (re-runs discovery) |
+| **B** | Switch Player â†” Setup & Diagnostics |
+| **Hold B, tap 2** | Disc-slot LED beat pulsing on/off (saved to config) |
+| **Hold +, tap âˆ’** | Disc-slot LED self-test: 1 s full brightness |
+| **D-pad â† / â†’** | Output delay âˆ“/Â±10 ms (reported back to MA) |
+| **D-pad â†‘ / â†“** | Wii hardware latency Â±250 Âµs (saved to config) |
+| **HOME** | Exit to the Homebrew Channel |
+
+## Calibrating sync
+
+1. Group the Wii with another player and play something with a sharp beat.
+2. Use **Music Assistant's delay slider** â€” changes re-time the buffered audio
+   immediately.
+3. Fine-tune with **D-pad â†‘/â†“** (250 Âµs steps); the value persists.
+4. Or set `latency_us=0` and do everything from MA with no hidden offset.
+
+## Disc-slot LED (optional)
+
+The blue slot light can pulse on the beat: 170/255 brightness on normal beats,
+255/255 on downbeats, fading over 200 ms. It uses
+[libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf (Beta 1), based on
+Bool's wiilight demo.
+
+**It is off by default, deliberately.** The prebuilt `libwiilight.a` was
+compiled in 2007 with devkitPPC release 15 (GCC 4.2.3). Its symbol table shows
+it calls `LWP_CreateThread` and `nanosleep`, and exports no way to stop that
+thread. The stack size is baked into the binary and unknown. So:
+
+- `WIILIGHT_Init()` is only called when you opt in, and is idempotent â€” the
+  worker thread can never be started twice.
+- Enable it with **hold B, tap 2**, or set `disc_light=1`.
+- Verify with **hold +, tap âˆ’** before playing music. The log records
+  `SetLevel(255) -> N, GetLevel() = N`, so a dark LED is diagnosable.
+- All LED calls run on the main thread. They go through IOS IPC and may block,
+  so they are never made from the audio DMA interrupt.
+
+Not available on Wii Mini, vWii or Dolphin â€” no controllable slot LED.
+
+### Enabling it in your own build
+
+Commit these two files (they are **not** fetched by `fetch-deps.sh`):
+
+```
+vendor/wiilight/wiilight.h
+vendor/wiilight/libwiilight.a
+```
+
+`make wiilight-status` reports detection. A local devkitPro install
+(`libogc/include/wiilight.h` + `libogc/lib/wii/libwiilight.a`) also works.
+Without either, the project still builds and the LED code compiles to stubs.
+
+## How it works
+
+- **Clock**: bursts of 8 `client/time` probes every 10 s feed a Kalman filter
+  tracking offset and drift, ported from the reference Android client.
+- **Scheduling**: the playback timeline is anchored to the *first chunk's*
+  timestamp and **held until the wall clock reaches it**. Each 2 ms DMA block
+  is filled frame-by-frame: late frames dropped, early gaps padded â€” the
+  spec's sample deletion/insertion strategy.
+- **Visualizer**: the server does the FFT and sends spectrum/loudness/beat/peak
+  frames timestamped in its clock domain; the Wii releases them through the
+  same filter, so the bars move with what you actually hear.
+- **Threading**: audio runs in the AI DMA interrupt, the protocol on an LWP
+  thread with a 128 KB stack (canary-checked), the UI on the main thread. The
+  IRQ never calls stdio or malloc â€” it posts binary events to a ring.
+
+## Known limitations
+
+- **48 kHz only.** That is the Wii's native DAC rate; the server resamples.
+- **Analog output only** (RCA/component). Fine into an amp, not audiophile.
+- **~16 W idle** â€” a Pi Zero uses ~1 W. Not a 24/7 appliance.
+- **No CSPRNG.** Homebrew has no OS entropy source, so keys are seeded from
+  timebase jitter across VSyncs. Adequate for a LAN player, not bank-grade.
+- **Discovery**: libogc rejects UDP `sendto` on this build (`errno=22`), so
+  mDNS falls back to a TCP probe of port 8927 â€” the hint host first, then a
+  paced /24 sweep. Port and path are assumed to be the spec defaults.
+
+## Building
+
+CI builds every push with the official devkitPro container:
+
+```yaml
+container: devkitpro/devkitppc:20261102
+```
+
+Locally, with [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed:
+
+```bash
+sh scripts/fetch-deps.sh   # cJSON, Monocypher, SHA-256/SHA-1
+make wiilight-status       # is the disc LED available?
+make                       # -> sendspin-wii.dol
+```
+
+Tag a release to produce the SD-ready zip:
+
+```bash
+git tag v1.0 && git push origin v1.0
+```
+
+## Source layout
+
+```
+src/main.c        console UI, Wiimote, reconnect, discovery
+src/sendspin.c    protocol state machine (init/hello/activate/stream/pairing)
+src/noise.c       Noise KKpsk2 responder + transport ciphers
+src/crypto.c      HMAC/HKDF, RFC 8439 AEAD, jitter-seeded DRBG
+src/ws.c          RFC 6455 WebSocket client
+src/audio.c       AI DMA backend, chunk ring, timeline gating
+src/viz.c         visualizer frame ring, peak hold, flashes
+src/disc_led.c    libwiilight wrapper, beat envelope, self-test
+src/mdns.c        mDNS + TCP discovery
+src/timefilter.c  Kalman offset/drift filter
+src/identity.c    keys, pairings, persisted player state
+src/log.c         rotating SD logger, IRQ-safe event ring
+vendor/wiilight/  prebuilt libwiilight (committed, optional)
+```
+
+## Credits & licences
+
+- Protocol: [Sendspin](https://www.sendspin-audio.com/build/spec/) â€” Open Home Foundation
+- [Monocypher](https://monocypher.org/) â€” CC0 / BSD-2-Clause
+- [cJSON](https://github.com/DaveGamble/cJSON) â€” MIT
+- SHA-256/SHA-1 by Brad Conte â€” public domain
+- [libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf, from Bool's wiilight demo
+- [devkitPro / libogc](https://github.com/devkitPro/libogc) â€” zlib-style
+
+Not affiliated with Nintendo or the Open Home Foundation. "Wii" is a trademark
+of Nintendo; "Sendspin" is a trademark of the Open Home Foundation.

@@ -4,11 +4,19 @@
   <coder>Theo</coder>
   <version>1.5</version>
   <release_date>20261124</release_date>
-  <short_description>Multiroom audio player</short_description>
-  <long_description>Turns your Wii into a Sendspin multiroom audio endpoint for
-Music Assistant. Noise-encrypted transport, sample-accurate sync, mDNS
-discovery, track metadata and a live spectrum analyser on your TV.
+  <short_description>Multiroom audio with beat-synced slot light</short_description>
+  <long_description>Turns your Wii into a Sendspin multiroom audio endpoint
+for Music Assistant.
+
+Noise-encrypted transport (KKpsk2), sample-accurate sync via a Kalman
+clock filter, mDNS/TCP discovery, track metadata and a live spectrum
+analyser on your TV. The disc-slot light fades in time with the beat,
+ramping up before each beat so the peak lands on it.
 
 Wiimote: +/- volume, 1 mute, 2 log stats, A reconnect, B switch page,
-D-pad delay/latency, HOME exit. Edit config.txt on the SD card.</long_description>
+hold B and tap 2 for disc LED on/off, hold + and tap - for LED test,
+D-pad output delay and hardware latency, HOME exit.
+
+Edit config.txt on the SD card for server, player name and latency.
+Requires 2.4 GHz Wi-Fi with WPA2 or older.</long_description>
 </app>

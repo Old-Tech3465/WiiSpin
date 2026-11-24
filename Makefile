@@ -41,7 +41,7 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 .PHONY: $(BUILD) clean
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
-	@echo ">>> disc-slot LED: in-tree GPIO backend (no thread, no blob)"
+	@echo ">>> Sendspin Wii 1.5 - in-tree GPIO disc LED, no third-party blob"
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:
