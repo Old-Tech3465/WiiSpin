@@ -1,7 +1,20 @@
-void WIILIGHT_Init();
-void WIILIGHT_TurnOn();
-int WIILIGHT_GetLevel();
-int WIILIGHT_SetLevel(int level);
+#ifndef WIILIGHT_H
+#define WIILIGHT_H
 
-void WIILIGHT_Toggle();
-void WIILIGHT_TurnOff();
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void WIILIGHT_Init(void);
+void WIILIGHT_TurnOn(void);
+void WIILIGHT_TurnOff(void);
+void WIILIGHT_Toggle(void);
+int  WIILIGHT_SetLevel(int level);   /* 0..255, software PWM */
+int  WIILIGHT_GetLevel(void);
+int  WIILIGHT_IsOn(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* WIILIGHT_H */

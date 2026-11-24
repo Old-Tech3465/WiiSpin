@@ -5,9 +5,9 @@
 #include <wiilight.h>
 #endif
 
-#define BEAT_DECAY_US 200000      /* beat fade-out */
-#define TEST_DECAY_US 1000000     /* self-test: 1 s */
-#define LEVEL_STEPS   16          /* quantise so IOS sees ~8 calls per beat */
+#define BEAT_DECAY_US 200000
+#define TEST_DECAY_US 1000000
+#define LEVEL_STEPS   16
 #define PEAK_NORMAL   170
 #define PEAK_DOWNBEAT 255
 
@@ -27,9 +27,9 @@ int disc_led_available(void) {
 #endif
 }
 
+int disc_led_ready(void) { return started; }
+
 #ifdef ENABLE_WIILIGHT
-/* SetLevel returns int, GetLevel reads back. Log both during a self-test so a
-   dark LED can be diagnosed without guessing. */
 static void apply_level(int level, int verbose) {
   int rc = WIILIGHT_SetLevel(level);
   if (level > 0) WIILIGHT_TurnOn();
@@ -40,8 +40,6 @@ static void apply_level(int level, int verbose) {
 }
 #endif
 
-/* Idempotent. libwiilight spawns an LWP thread that cannot be stopped, so
-   Init must happen at most once per process. */
 void disc_led_init(void) {
 #ifdef ENABLE_WIILIGHT
   if (started) return;
@@ -51,7 +49,8 @@ void disc_led_init(void) {
   apply_level(0, 1);
   log_printf("disc led: libwiilight initialised (worker thread started)");
 #else
-  log_printf("disc led: NOT BUILT IN - commit vendor/wiilight/{wiilight.h,libwiilight.a}");
+  log_printf("disc led: NOT BUILT IN - check vendor/wiilight files and that "
+             "the build/ pass reports ENABLE_WIILIGHT=1");
 #endif
 }
 
@@ -63,8 +62,7 @@ void disc_led_shutdown(void) {
   testing = 0;
   pulse_us = -1;
   last_sent = -1;
-  /* 'started' stays set: the library thread is still alive and must not be
-     re-initialised. */
+  /* 'started' stays set: the library thread is alive and must not be re-inited */
 }
 
 void disc_led_set_enabled(int on) {
@@ -87,17 +85,22 @@ void disc_led_beat(int downbeat) {
   peak = downbeat ? PEAK_DOWNBEAT : PEAK_NORMAL;
 }
 
+/* Standalone hardware probe. The button gesture is itself the opt-in, so this
+   may start the library thread even when beat pulsing is disabled. */
 void disc_led_test(void) {
-  if (!started) {
-    log_printf("disc led test: unavailable (hold B + tap 2 to enable first)");
+  if (!disc_led_available()) {
+    log_printf("disc led test: libwiilight NOT BUILT IN");
     return;
   }
+#ifdef ENABLE_WIILIGHT
+  if (!started) disc_led_init();
   testing = 1;
   pulse_us = now_us();
   decay_us = TEST_DECAY_US;
   peak = 255;
   last_sent = -1;
   log_printf("disc led test: 1 s full-brightness pulse");
+#endif
 }
 
 void disc_led_tick(void) {
@@ -120,8 +123,7 @@ void disc_led_tick(void) {
       if (level > 255) level = 255;
     }
   }
-
-  if (level == last_sent) return;   /* only talk to IOS when the step changes */
+  if (level == last_sent) return;
   int verbose = testing || ended;
   last_sent = level;
   apply_level(level, verbose);

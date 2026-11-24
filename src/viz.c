@@ -21,9 +21,13 @@ static s64 beat_us = -1, peak_us = -1, last_tick;
 static u8 beat_down, peak_str;
 static u32 rx, dropped, late;
 
+/* Process-wide, NOT reset by viz_reset(), so the UI can diff it across
+   reconnects without underflow. */
+static u32 beat_total;
+
 #define BEAT_FLASH_US 180000
 #define PEAK_FLASH_US 120000
-#define PEAK_FALL_US  700000   /* full scale -> zero in 700 ms */
+#define PEAK_FALL_US  700000
 
 static u16 be16(const u8 *p) { return (u16)(((u16)p[0] << 8) | p[1]); }
 
@@ -55,7 +59,7 @@ void viz_stream_start(int nb, int rm, int has_spectrum, int td) {
   memset(cur_bins, 0, sizeof cur_bins);
   memset(cur_peak, 0, sizeof cur_peak);
   n_bins = nb; rate_max = rm; downbeats = td;
-  active = has_spectrum ? 1 : 1;   /* stream open even if only events requested */
+  active = 1;                   /* stream open even if only events requested */
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: stream start bins=%d rate=%d spectrum=%d downbeats=%d",
              nb, rm, has_spectrum, td);
@@ -126,7 +130,9 @@ void viz_push(int type, s64 local_us, const u8 *d, u32 len) {
 
   LWP_MutexLock(viz_mu);
   if (!active) { dropped++; LWP_MutexUnlock(viz_mu); return; }
-  /* spec: data already in the past on arrival is dropped */
+  /* Spec: data already past on arrival is dropped. If MA's output delay for
+     this Wii exceeds the server's viz lead, EVERY frame lands here - the
+     'late' counter is now shown on the Setup page and in the heartbeat. */
   if (local_us <= now_us()) { late++; LWP_MutexUnlock(viz_mu); return; }
   u32 next = (r_head + 1) % VIZ_RING;
   if (next == r_tail) { dropped++; LWP_MutexUnlock(viz_mu); return; }
@@ -139,11 +145,11 @@ void viz_push(int type, s64 local_us, const u8 *d, u32 len) {
 void viz_tick(viz_view_t *o) {
   s64 now = now_us();
   if (!mu_ok) { memset(o, 0, sizeof *o); return; }
-
   LWP_MutexLock(viz_mu);
+
   while (r_tail != r_head) {
     vframe_t *f = &ring[r_tail];
-    if (f->t_us > now) break;                 /* not due yet */
+    if (f->t_us > now) break;
     switch (f->type) {
     case VIZ_T_SPECTRUM: {
       int n = f->n;
@@ -158,8 +164,15 @@ void viz_tick(viz_view_t *o) {
     }
     case VIZ_T_LOUDNESS: cur_loud = f->amp; break;
     case VIZ_T_FPEAK:    cur_hz = f->hz; cur_amp = f->amp; break;
-    case VIZ_T_BEAT:     beat_us = f->t_us; beat_down = (u8)(f->amp & 1); break;
-    case VIZ_T_PEAK:     peak_us = f->t_us; peak_str = (u8)(f->amp & 0xFF); break;
+    case VIZ_T_BEAT:
+      beat_us = f->t_us;
+      beat_down = (u8)(f->amp & 1);
+      beat_total++;                       /* deterministic edge for the UI */
+      break;
+    case VIZ_T_PEAK:
+      peak_us = f->t_us;
+      peak_str = (u8)(f->amp & 0xFF);
+      break;
     }
     r_tail = (r_tail + 1) % VIZ_RING;
   }
@@ -198,6 +211,7 @@ void viz_tick(viz_view_t *o) {
     if (age >= 0 && age < PEAK_FLASH_US)
       o->peak_flash = (u8)((peak_str * (PEAK_FLASH_US - age)) / PEAK_FLASH_US);
   }
+  o->beat_count = beat_total;
   o->rx = rx; o->dropped = dropped; o->late = late;
   LWP_MutexUnlock(viz_mu);
 }
