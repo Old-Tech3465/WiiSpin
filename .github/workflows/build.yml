@@ -33,6 +33,7 @@ jobs:
           cp sendspin-wii.dol dist/apps/sendspin-wii/boot.dol
           cp hbc/meta.xml     dist/apps/sendspin-wii/meta.xml
           cp hbc/config.txt   dist/apps/sendspin-wii/config.txt
+          cp hbc/icon.png     dist/apps/sendspin-wii/icon.png
           cp README.md        dist/apps/sendspin-wii/README.md
 
       - uses: actions/upload-artifact@v4
