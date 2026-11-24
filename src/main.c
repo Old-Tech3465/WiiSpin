@@ -535,6 +535,8 @@ int main(void) {
         beat_seen = vv.beat_count;
         disc_led_beat(vv.downbeat);
       }
+      /* stream ended / visualizer closed -> make sure the LED is dark */
+      if (!vv.active) disc_led_off();
       if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
