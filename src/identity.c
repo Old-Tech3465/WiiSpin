@@ -61,10 +61,14 @@ int identity_load(identity_t *id) {
         b64url_decode(p->valuestring, id->pairing_psk, 32, &n) < 0 || n != 32) {
       cJSON_Delete(j); return -1;
     }
-    id->volume = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(j, "player_volume"));
+    /* Guard against missing/non-numeric fields: cJSON_GetNumberValue returns
+     * NaN for those, and casting NaN to an integer is undefined behaviour. */
+    const cJSON *jv = cJSON_GetObjectItem(j, "player_volume");
+    id->volume = cJSON_IsNumber(jv) ? (int)jv->valuedouble : 100;
     if (id->volume < 0 || id->volume > 100) id->volume = 100;
     id->muted = cJSON_IsTrue(cJSON_GetObjectItem(j, "player_muted"));
-    id->output_delay_ms = (int)cJSON_GetNumberValue(cJSON_GetObjectItem(j, "output_delay_ms"));
+    const cJSON *jd = cJSON_GetObjectItem(j, "output_delay_ms");
+    id->output_delay_ms = cJSON_IsNumber(jd) ? (int)jd->valuedouble : 0;
     if (id->output_delay_ms < 0 || id->output_delay_ms > 5000) id->output_delay_ms = 0;
     const cJSON *arr = cJSON_GetObjectItem(j, "long_term_pairings");
     if (cJSON_IsArray(arr)) {
@@ -79,8 +83,9 @@ int identity_load(identity_t *id) {
             b64url_decode(psk->valuestring, tmp, 32, &tl) < 0 || tl != 32) continue;
         strcpy(id->pairings[id->npairings].server_id, sid->valuestring);
         memcpy(id->pairings[id->npairings].psk, tmp, 32);
+        const cJSON *jpa = cJSON_GetObjectItem(r, "paired_at");
         id->pairings[id->npairings].paired_at =
-          (s64)cJSON_GetNumberValue(cJSON_GetObjectItem(r, "paired_at"));
+            cJSON_IsNumber(jpa) ? (s64)jpa->valuedouble : 0;
         id->npairings++;
       }
     }
@@ -105,7 +110,7 @@ void identity_token(const identity_t *id, char out[112]) {
     buf = (buf << 8) | raw[i]; bits += 8;
     while (bits >= 5) {
       char s = A[(buf >> (bits - 5)) & 31];
-      out[o++] = (s == '2') ? '9' : s;      /* Java quirk, required by the server */
+      out[o++] = (s == '2') ? '9' : s;      /* spec: transliterate 2 -> 9 (QR alphanumeric set) */
       bits -= 5;
     }
     buf &= bits ? (1 << bits) - 1 : 0;
@@ -127,7 +132,7 @@ int identity_pair(identity_t *id, const char *server_id, const u8 psk[32]) {
   int slot;
   if (id->npairings < ID_MAX_PAIRINGS) slot = id->npairings++;
   else { slot = oldest; memmove(&id->pairings[slot], &id->pairings[slot+1],
-           (id->npairings - slot - 1) * sizeof id->pairings[0]); slot = id->npairings - 1; }
+            (id->npairings - slot - 1) * sizeof id->pairings[0]); slot = id->npairings - 1; }
   strcpy(id->pairings[slot].server_id, server_id);
   memcpy(id->pairings[slot].psk, psk, 32);
   id->pairings[slot].paired_at = time(NULL);

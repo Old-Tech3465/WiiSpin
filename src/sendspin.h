@@ -1,5 +1,6 @@
 #ifndef SENDSPIN_H
 #define SENDSPIN_H
+
 #include "common.h"
 #include "identity.h"
 #include "ws.h"
@@ -23,6 +24,7 @@ typedef struct {
   char url[256], name[64];
   int allow_unpaired;
   identity_t *id;
+
   /* shared with UI */
   volatile int state, thread_done, stop_req;
   volatile int volume, muted, output_delay_ms;
@@ -35,6 +37,7 @@ typedef struct {
   char status[160], server_name[64], category[8], roles[128];
   char playback_state[24], group_name[64];
   meta_t meta_cur, meta_pend;
+
   /* net-thread internals */
   ws_client ws;
   noise_session sess;
@@ -47,6 +50,7 @@ typedef struct {
   int burst_n, have_best;
   int stream_active, stream_ch; s64 last_ts;
   u8 pending_psk[32]; int pairing_pending; s64 pairing_deadline; int pairing_index;
+  int id_dirty; s64 id_save_due_us;   /* debounced identity.json writes (net thread) */
   u8 frag[WS_MAX_MSG]; u32 frag_len; int frag_type, frag_inflight;
   u8 scratch[WS_MAX_MSG];
 } sendspin_t;

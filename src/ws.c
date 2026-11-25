@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <poll.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
 
@@ -15,6 +16,8 @@
 #endif
 
 #define GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+#define WS_CONNECT_TIMEOUT_MS 5000
+
 static u8 tx[WS_MAX_MSG + 14];   /* net thread only */
 
 static int send_all(ws_client *w, const u8 *p, u32 n) {
@@ -196,7 +199,7 @@ int ws_connect(ws_client *w, const char *url) {
 
   u32 addr = inet_addr(w->host);
   if (addr == INADDR_NONE) {
-    struct hostent *he = gethostbyname(w->host);
+    struct hostent *he = gethostbyname(w->host);   /* numeric IPs skip this */
     if (!he || !he->h_addr_list[0]) return -1;
     memcpy(&addr, he->h_addr_list[0], 4);
   }
@@ -206,7 +209,32 @@ int ws_connect(ws_client *w, const char *url) {
 
   w->fd = socket(AF_INET, SOCK_STREAM, 0);
   if (w->fd < 0) return -1;
-  if (connect(w->fd, (struct sockaddr*)&sa, sizeof sa) < 0) { ws_close(w); return -1; }
+
+  /* Bounded, cancellable connect: a dead host must not freeze the player. */
+  int fl = fcntl(w->fd, F_GETFL, 0);
+  if (fl < 0 || fcntl(w->fd, F_SETFL, fl | O_NONBLOCK) < 0) { ws_close(w); return -1; }
+  int crc = connect(w->fd, (struct sockaddr*)&sa, sizeof sa);
+  if (crc < 0) {
+    if (errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EAGAIN) {
+      ws_close(w); return -1;
+    }
+    s64 cdeadline = now_us() + (s64)WS_CONNECT_TIMEOUT_MS * 1000;
+    int done = 0;
+    while (now_us() < cdeadline) {
+      if (w->cancel && *w->cancel) { ws_close(w); return -1; }
+      struct pollfd pf; pf.fd = w->fd; pf.events = POLLOUT; pf.revents = 0;
+      int pr = poll(&pf, 1, 100);
+      if (pr < 0) { ws_close(w); return -1; }
+      if (pr == 0) continue;
+      int err = -1; socklen_t el = sizeof err;
+      if (getsockopt(w->fd, SOL_SOCKET, SO_ERROR, &err, &el) < 0 || err != 0) {
+        ws_close(w); return -1;
+      }
+      done = 1; break;
+    }
+    if (!done) { ws_close(w); return -1; }
+  }
+  fcntl(w->fd, F_SETFL, fl);   /* back to blocking for send_all()/recv() */
   w->closed = 0;
 
   u8 keyraw[16]; char key[25];
@@ -221,8 +249,10 @@ int ws_connect(ws_client *w, const char *url) {
   u32 got = 0; s64 deadline = now_us() + 10000000;
   int hdr_end = -1;
   while (now_us() < deadline && got < sizeof w->rx - 1) {
+    if (w->cancel && *w->cancel) { ws_close(w); return -1; }
     struct pollfd pf; pf.fd = w->fd; pf.events = POLLIN; pf.revents = 0;
-    if (poll(&pf, 1, 500) < 0) break;
+    if (poll(&pf, 1, 100) < 0) break;
+    if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
     if (!(pf.revents & POLLIN)) continue;
     int r = recv(w->fd, w->rx + got, sizeof w->rx - 1 - got, 0);
     if (r <= 0) break;

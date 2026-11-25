@@ -17,10 +17,10 @@
 
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
-
 #define SPEC_ROWS 7
 #define SPEC_TOP  16
 #define SPEC_BINS VIZ_DEF_BINS
+#define SAVE_DEBOUNCE_US 2000000
 
 static void *xfb;
 static GXRModeObj *rmode;
@@ -32,6 +32,17 @@ static char ip_str[16] = "0.0.0.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
 
+/* Deferred SD writes (main thread). id is only edited here while the net
+ * thread is down; config.txt is main-only, so it is safe any time. */
+static s64 id_save_due, cfg_save_due;
+static void save_config(void);   /* forward decl: defined below */
+static void id_save_defer(void)  { id_save_due  = now_us() + SAVE_DEBOUNCE_US; }
+static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
+static void flush_deferred_saves(void) {
+  if (id_save_due)  { id_save_due = 0;  identity_save(&id); }
+  if (cfg_save_due) { cfg_save_due = 0; save_config(); }
+}
+
 /* Edge detector only - no on-screen beat counter any more. */
 static u32 beat_seen;
 
@@ -39,26 +50,28 @@ typedef struct {
   char url[256]; char fallback[256]; char name[64];
   int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
 } config_t;
+
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
   AUDIO_LATENCY_DEFAULT_US, 1, 1
 };
+
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
 
 static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
   fprintf(f, "# Sendspin Wii player configuration\n"
-             "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
-             "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-             "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
-             "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
-             "#                    Hold B + tap 2 toggles it, hold + tap - tests it.\n"
-             "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
-             "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
-             "viz_color=%d\ndisc_light=%d\n",
-             cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-             cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+    "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
+    "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
+    "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
+    "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
+    "#                    Hold B + tap 2 toggles it, hold + tap - tests it.\n"
+    "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
+    "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
+    "viz_color=%d\ndisc_light=%d\n",
+    cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
+    cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.disc_light);
   fclose(f);
 }
 
@@ -93,31 +106,42 @@ static void row(int r, const char *fmt, ...) {
   va_end(ap);
   printf("\x1b[%d;0H%-79.79s", r, buf);
 }
-
 static void blank(int r) { row(r, "%s", ""); }
-
 static void rule(int r) {
   row(r, "  ------------------------------------------------------------------------");
 }
-
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
-
 static const char *led_state(void) {
   if (!disc_led_available()) return "n/a";
   return disc_led_enabled() ? "on" : "off";
 }
-
 static u32 stack_free_bytes(void) {
   u32 i = 0;
   while (i < NET_STACK_SZ && net_stack[i] == STACK_FILL) i++;
   return i;
 }
 
-static void resolve_server(void) {
+/* Discovery runs on the main thread; this callback keeps the Wiimote alive
+ * so HOME exits and A skips straight to the fallback. */
+static s64 disc_start_us;
+static int discovery_poll(void) {
+  WPAD_ScanPads();
+  u32 b = WPAD_ButtonsDown(0);
+  if (b & WPAD_BUTTON_HOME) return 1;
+  if (b & WPAD_BUTTON_A) return 2;
+  static u32 spin;
+  s64 el = (now_us() - disc_start_us) / 1000000;
+  row(4, "  Searching for a Sendspin server %c  (%lld s)",
+      "|/-\\"[spin++ & 3], (long long)el);
+  return 0;
+}
+
+/* Returns 0 = resolved (found or fallback), 1 = user pressed HOME. */
+static int resolve_server(void) {
   if (strcasecmp(cfg.url, "auto") != 0) {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
     snprintf(discovery_info, sizeof discovery_info, "manual URL");
-    return;
+    return 0;
   }
   char hint[64] = "";
   const char *h = strstr(cfg.fallback, "://");
@@ -127,20 +151,31 @@ static void resolve_server(void) {
   int n = (int)(e - h);
   if (n > 0 && n < (int)sizeof hint) { memcpy(hint, h, n); hint[n] = 0; }
 
+  disc_start_us = now_us();
   row(4, "  Searching for a Sendspin server...");
+  row(5, "  A = skip to fallback    HOME = exit");
   mdns_result_t m;
-  if (mdns_find_sendspin(&m, 12000, hint, ip_str) == 0) {
+  int rc = mdns_find_sendspin(&m, 12000, hint, ip_str, discovery_poll);
+  if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }
+  if (rc == MDNS_OK) {
     snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
     snprintf(discovery_info, sizeof discovery_info, "%s: %s",
              m.via_mdns ? "mDNS" : "TCP scan", m.name);
   } else {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
-    snprintf(discovery_info, sizeof discovery_info, "discovery failed -> fallback");
+    snprintf(discovery_info, sizeof discovery_info, "%s",
+             rc == MDNS_SKIP ? "skipped -> fallback" : "discovery failed -> fallback");
+    log_printf("discovery: %s",
+               rc == MDNS_SKIP ? "skipped to fallback" : "no server found, using fallback");
   }
+  return 0;
 }
 
-static void start_session(void) {
-  resolve_server();
+/* Returns 0 = thread started, 1 = user pressed HOME during discovery. */
+static int start_session(void) {
+  if (resolve_server()) return 1;
+  /* Flush deferred main-thread saves before the net thread takes over id. */
+  flush_deferred_saves();
   snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
   ss.allow_unpaired = cfg.allow_unpaired;
@@ -156,6 +191,7 @@ static void start_session(void) {
   memset(net_stack, STACK_FILL, NET_STACK_SZ);
   log_printf("net thread start, stack %d KB, url %s", NET_STACK_SZ / 1024, ss.url);
   LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, NET_STACK_SZ, 65);
+  return 0;
 }
 
 static s64 backoff_us(int attempts) {
@@ -235,7 +271,6 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   char pos[80];
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
-
   row(1, "  SENDSPIN  Wii Player 1.5                              [B] Setup");
   rule(2);
   row(3, "  NOW PLAYING");
@@ -252,7 +287,6 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   row(12, "    %s", ss.status);
   row(13, "  %s", msg);
   blank(14);
-
   if (v->active) {
     row(15, "  SPECTRUM  %d bins / %d Hz   disc LED %s",
         v->n_bins, v->rate_max, led_state());
@@ -273,7 +307,6 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   char token[112]; identity_token(&id, token);
   s64 err = ss.clock_error_us;
   if (err < 0) err = 0;
-
   row(1,  "  SETUP & DIAGNOSTICS                                  [B] Player");
   rule(2);
   row(3,  "  SERVER");
@@ -322,7 +355,6 @@ int main(void) {
   VIDEO_Flush();
   VIDEO_WaitVSync();
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
-
   printf("\x1b[2J");
   row(1, "  SENDSPIN  Wii Player 1.5");
   rule(2);
@@ -333,10 +365,10 @@ int main(void) {
     for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
   }
+
   load_config();
   log_open();
   viz_init();
-
   log_printf("build 1.5: predictive LED fade, beat counter removed");
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
@@ -362,6 +394,7 @@ int main(void) {
   }
   log_printf("identity: client_id=%s pairings=%d vol=%d muted=%d delay=%d",
              id.client_id, id.npairings, id.volume, id.muted, id.output_delay_ms);
+
   audio_init();
   audio_set_latency_us(cfg.latency_us);
 
@@ -382,7 +415,11 @@ int main(void) {
   }
 
   printf("\x1b[2J");
-  start_session();
+  if (start_session()) {
+    log_printf("HOME during discovery - exiting");
+    disc_led_shutdown(); audio_shutdown(); log_close();
+    return 0;
+  }
 
   int attempts = 0, manual = 0, was_ready = 0, user_exit = 0, page = 0;
   s64 next_try = 0;
@@ -403,7 +440,7 @@ int main(void) {
       cfg.disc_light = !cfg.disc_light;
       if (cfg.disc_light) disc_led_init();
       disc_led_set_enabled(cfg.disc_light);
-      save_config();
+      cfg_save_defer();
       snprintf(msg, sizeof msg, "Disc LED %s%s",
                cfg.disc_light ? "ON" : "OFF",
                disc_led_available() ? "" : " (no slot LED here)");
@@ -434,7 +471,7 @@ int main(void) {
       ss.volume = v;
       audio_set_gain(v, ss.muted);
       if (!ss.thread_done) ss.cmd_volume = v;
-      else { id.volume = v; identity_save(&id); }
+      else { id.volume = v; id_save_defer(); }
       dirty = 1;
     }
     if (b & WPAD_BUTTON_1) {
@@ -442,7 +479,7 @@ int main(void) {
       ss.muted = m;
       audio_set_gain(ss.volume, m);
       if (!ss.thread_done) ss.cmd_mute = m;
-      else { id.muted = m; identity_save(&id); }
+      else { id.muted = m; id_save_defer(); }
       dirty = 1;
     }
     if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
@@ -455,7 +492,7 @@ int main(void) {
         audio_shift_targets((s64)(old - d) * 1000);
         log_printf("Wiimote output delay %d -> %d ms", old, d);
         if (!ss.thread_done) ss.cmd_delay = d;
-        else { id.output_delay_ms = d; identity_save(&id); }
+        else { id.output_delay_ms = d; id_save_defer(); }
         snprintf(msg, sizeof msg, "Output delay %d ms", d);
         msg_until = now_us() + 3000000;
       }
@@ -468,7 +505,7 @@ int main(void) {
       if (us != cfg.latency_us) {
         cfg.latency_us = us;
         audio_set_latency_us(us);
-        save_config();
+        cfg_save_defer();
         snprintf(msg, sizeof msg, "Wii latency %d.%03d ms saved", us / 1000, us % 1000);
         msg_until = now_us() + 3000000;
       }
@@ -477,20 +514,20 @@ int main(void) {
     if (b & WPAD_BUTTON_2) {
       audio_stats_t a2; audio_get_stats(&a2);
       log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
-                 (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
-                 (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
-                 (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
-                 (unsigned long)a2.underrun_frames);
+        (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
+        (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
+        (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
+        (unsigned long)a2.underrun_frames);
       log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu late=%lu",
-                 (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
-                 (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
-                 (unsigned long)vv.rx, (unsigned long)vv.dropped, (unsigned long)vv.late);
+        (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
+        (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
+        (unsigned long)vv.rx, (unsigned long)vv.dropped, (unsigned long)vv.late);
       log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
-                 disc_led_available(), disc_led_ready(), disc_led_enabled(),
-                 resolved_url, ss.output_delay_ms, audio_get_latency_us());
+        disc_led_available(), disc_led_ready(), disc_led_enabled(),
+        resolved_url, ss.output_delay_ms, audio_get_latency_us());
       log_printf("USER STATS: stk=%lu heap=%lu",
-                 (unsigned long)stack_free_bytes(),
-                 (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
+        (unsigned long)stack_free_bytes(),
+        (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
       log_flush();
       snprintf(msg, sizeof msg, "Stats written to log.txt");
       msg_until = now_us() + 3000000;
@@ -517,10 +554,14 @@ int main(void) {
         manual = 0;
         reconnecting = 0;
         log_printf("reconnect attempt %d", attempts);
-        start_session();
+        if (start_session()) { user_exit = 1; ss.stop_req = 1; }
         dirty = 1;
       }
     }
+
+    /* Deferred SD writes (main thread). */
+    if (id_save_due && now_us() >= id_save_due) { id_save_due = 0; identity_save(&id); }
+    if (cfg_save_due && now_us() >= cfg_save_due) { cfg_save_due = 0; save_config(); }
 
     log_pump();
 
@@ -541,7 +582,6 @@ int main(void) {
       if (heap_free < heap_low) heap_low = heap_free;
       stk = ss.thread_done ? stack_low : stack_free_bytes();
       if (stk < stack_low) stack_low = stk;
-
       if (as.dma_calls == last_dma && ss.state == SS_READY)
         log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
       last_dma = as.dma_calls;
@@ -559,21 +599,20 @@ int main(void) {
       } else {
         line[0] = 0;
       }
-
       if (page == 0) draw_player(line, &vv);
       else draw_setup(heap_free, heap_low, stk, line, &vv);
 
       static u32 hb;
       if ((hb++ % 4) == 0)
         log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d",
-                   ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
-                   (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
-                   (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
-                   (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
-                   (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
-                   (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
-                   (unsigned long)vv.rx, (unsigned long)vv.late,
-                   disc_led_available(), disc_led_enabled());
+          ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
+          (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
+          (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
+          (unsigned long)as.late_frames, (unsigned long)as.gap_frames,
+          (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
+          (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
+          (unsigned long)vv.rx, (unsigned long)vv.late,
+          disc_led_available(), disc_led_enabled());
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }
@@ -583,6 +622,7 @@ int main(void) {
     VIDEO_WaitVSync();
   }
 
+  flush_deferred_saves();
   disc_led_shutdown();
   audio_shutdown();
   log_close();

@@ -11,6 +11,14 @@
    DSI crash). Only the net thread calls send_json(). */
 static u8 tx_ct[65536];
 
+/* SD-wear debounce: MA can send volume/mute/delay as rapid ramps. Coalesce
+ * identity.json writes; pairing writes stay immediate. */
+#define ID_SAVE_DEBOUNCE_US 2000000
+static void id_save_defer(sendspin_t *ss) {
+  ss->id_dirty = 1;
+  ss->id_save_due_us = now_us() + ID_SAVE_DEBOUNCE_US;
+}
+
 static void set_status(sendspin_t *ss, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   vsnprintf(ss->status, sizeof ss->status, fmt, ap);
@@ -126,7 +134,7 @@ static void apply_volume(sendspin_t *ss, int v, const char *src) {
   if (v > 100) v = 100;
   ss->volume = v; ss->id->volume = v;
   audio_set_gain(v, ss->muted);
-  identity_save(ss->id);
+  id_save_defer(ss);
   set_status(ss, "%s set volume to %d%%", src, v);
   if (ss->player_active) send_state(ss, ss->clock_synced);
 }
@@ -134,7 +142,7 @@ static void apply_volume(sendspin_t *ss, int v, const char *src) {
 static void apply_mute(sendspin_t *ss, int m, const char *src) {
   ss->muted = m ? 1 : 0; ss->id->muted = ss->muted;
   audio_set_gain(ss->volume, ss->muted);
-  identity_save(ss->id);
+  id_save_defer(ss);
   set_status(ss, "%s %s playback", src, ss->muted ? "muted" : "unmuted");
   if (ss->player_active) send_state(ss, ss->clock_synced);
 }
@@ -146,7 +154,7 @@ static void apply_output_delay(sendspin_t *ss, int d, const char *src) {
   int old = ss->output_delay_ms;
   ss->output_delay_ms = d;
   ss->id->output_delay_ms = d;
-  identity_save(ss->id);
+  id_save_defer(ss);
   audio_shift_targets((s64)(old - d) * 1000);
   set_status(ss, "%s set output delay %d ms (was %d)", src, d, old);
   if (ss->player_active) send_state(ss, ss->clock_synced);
@@ -440,6 +448,15 @@ static void handle_server_state(sendspin_t *ss, const cJSON *p) {
 }
 
 static void handle_group_update(sendspin_t *ss, const cJSON *p) {
+  const char *gid = jstr(p, "group_id", "");
+  if (gid[0]) {
+  int ok = strlen(gid) == 43;
+  for (int i = 0; ok && gid[i]; i++) {
+  char c = gid[i];
+  if (!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_')) ok = 0;
+  }
+  if (!ok) { fatal(ss, "group/update: bad group_id"); return; }
+  }
   const char *st = jstr(p, "playback_state", "");
   if (st[0]) snprintf(ss->playback_state, sizeof ss->playback_state, "%s", st);
   const char *gn = jstr(p, "group_name", "");
@@ -480,6 +497,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
     send_json(ss, "noise/handshake", r);
     ss->sess = ns;
+    ss->pairing_index = 0;   /* counts pairing activations since the last Noise handshake */
     memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
     ss->awaiting_activate = 1;
     set_status(ss, "Transport keys rotated (%s)", ss->category);
@@ -536,9 +554,12 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     if (do_viz) viz_clear();
   }
   else if (!strcmp(type, "stream/end")) {
-    log_printf("stream/end");
-    audio_end(); ss->stream_active = 0;
-    viz_stream_end();
+    const cJSON *rl = cJSON_GetObjectItem(p, "roles");
+    int do_player = !cJSON_IsArray(rl) || contains_str(rl, "player");
+    int do_viz    = !cJSON_IsArray(rl) || contains_str(rl, "visualizer");
+    log_printf("stream/end player=%d viz=%d", do_player, do_viz);
+    if (do_player) { audio_end(); ss->stream_active = 0; }
+    if (do_viz) viz_stream_end();
     set_status(ss, "Stream ended");
   }
   else if (!strcmp(type, "server/state"))  handle_server_state(ss, p);
@@ -555,6 +576,11 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     identity_unpair(ss->id, ss->server_id);
     identity_save(ss->id);
     set_status(ss, "Server removed the pairing");
+    /* Spec: remove the record, tell the server why, then close. */
+    cJSON *g = cJSON_CreateObject();
+    cJSON_AddStringToObject(g, "reason", "unpaired");
+    send_json(ss, "client/goodbye", g);
+    ss->stop_req = 1;
   }
   else if (!strcmp(type, "server/command")) handle_command(ss, p);
   else if (!strcmp(type, "server/goodbye"))
@@ -669,11 +695,13 @@ void *sendspin_thread(void *arg) {
   memset(&ss->ws, 0, sizeof ss->ws);
   ss->ws.fd = -1;
   ss->ws.on_text = on_text; ss->ws.on_binary = on_binary; ss->ws.ctx = ss;
+  ss->ws.cancel = &ss->stop_req;
   LWP_MutexInit(&ss->ws.send_mu, false);
   ss->transport_up = ss->fatal = 0;
   ss->sent_hello = 0; ss->first_activation = 1; ss->awaiting_activate = 0;
   ss->stream_active = 0; ss->last_ts = -1;
   ss->pairing_pending = 0; ss->pairing_index = 0;
+  ss->id_dirty = 0; ss->id_save_due_us = 0;
   ss->frag_inflight = 0; ss->frag_len = 0;
   ss->outstanding_tx = -1; ss->next_burst_us = 0;
   ss->client_init_raw = ss->server_init_raw = NULL;
@@ -740,6 +768,10 @@ void *sendspin_thread(void *arg) {
     }
     if (ss->clock_needed && ss->clock_synced && ss->outstanding_tx < 0 &&
         now_us() >= ss->next_burst_us) start_burst(ss);
+    if (ss->id_dirty && now_us() >= ss->id_save_due_us) {
+      ss->id_dirty = 0;
+      if (identity_save(ss->id) < 0) log_printf("identity: deferred save failed");
+    }
     if (ss->pairing_pending && now_us() > ss->pairing_deadline) {
       cJSON *ab = cJSON_CreateObject();
       cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
@@ -753,7 +785,14 @@ void *sendspin_thread(void *arg) {
              ss->stop_req, ss->fatal, (unsigned long)ss->rx_chunks,
              (unsigned long)ss->drop_late, (unsigned long)ss->drop_ahead,
              (unsigned long)ss->drop_order, (unsigned long)ss->drop_cap);
+  /* Tell the server why we're leaving before closing (spec: SHOULD on shutdown). */
+  if (ss->transport_up && ss->stop_req && !ss->fatal) {
+    cJSON *g = cJSON_CreateObject();
+    cJSON_AddStringToObject(g, "reason", "shutdown");
+    send_json(ss, "client/goodbye", g);
+  }
   ws_close(&ss->ws);
+  if (ss->id_dirty) { ss->id_dirty = 0; identity_save(ss->id); }
   audio_end();
   viz_stream_end();
   ss->stream_active = 0; ss->player_active = 0;
