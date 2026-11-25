@@ -5,11 +5,18 @@
  * belong to main.c, which acts on the bits ui_input() returns.
  *
  * Only ASCII and SGR colour codes are used: the libogc console font has no
- * box-drawing glyphs, so frames are built from '+', '-' and '|'. */
+ * box-drawing glyphs, so frames are built from '+', '-' and '|'.
+ *
+ * Grid: the console size is measured with CON_GetMetrics(), never assumed.
+ * Writing to the LAST column makes the console wrap, and wrapping on the
+ * last row makes it scroll - that clipped the box's right border and pushed
+ * the whole frame up. Everything here stays one column and one row inside
+ * the measured edge. */
 
 #include "ui.h"
 #include "disc_led.h"
 #include "log.h"
+#include <console.h>
 #include <wiiuse/wpad.h>
 #include <stdarg.h>
 #include <strings.h>
@@ -17,7 +24,6 @@
 #define SPEC_ROWS 7
 #define SPEC_TOP  16
 #define SPEC_BINS VIZ_DEF_BINS
-#define BOX_W     78      /* '|' + 76 inner + '|' */
 #define TOKEN_SHOW_US 60000000
 
 enum {
@@ -43,6 +49,34 @@ static int show_token;
 static s64 token_until;
 static u32 spin;
 
+/* Measured console grid, and the geometry derived from it. */
+static int con_cols = 80, con_rows = 25;
+static int row_w = 79;      /* text width for row(): one column spare */
+static int box_w = 78;      /* full frame width, including both '|' */
+static int box_bot = 23;    /* bottom rule row: one row spare */
+
+static void measure(void) {
+  int c = 0, r = 0;
+  CON_GetMetrics(&c, &r);
+  if (c >= 40 && c <= 160) con_cols = c;
+  if (r >= 18 && r <= 60)  con_rows = r;
+
+  row_w = con_cols - 1;
+  if (row_w > 79) row_w = 79;
+  if (row_w < 40) row_w = 40;
+
+  box_w = con_cols - 2;
+  if (box_w > 78) box_w = 78;
+  if (box_w < 40) box_w = 40;
+
+  box_bot = con_rows - 2;
+  if (box_bot > 24) box_bot = 24;
+  if (box_bot < 16) box_bot = 16;
+
+  log_printf("ui: console %dx%d -> text %d, box %d wide, bottom row %d",
+             con_cols, con_rows, row_w, box_w, box_bot);
+}
+
 /* ---- low-level drawing ---- */
 
 static void row(int r, const char *fmt, ...) {
@@ -50,7 +84,7 @@ static void row(int r, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
-  printf("\x1b[%d;0H%-79.79s", r, buf);
+  printf("\x1b[%d;0H%-*.*s", r, row_w, row_w, buf);
 }
 
 static void rowc(int r, const char *col, const char *fmt, ...) {
@@ -58,7 +92,12 @@ static void rowc(int r, const char *col, const char *fmt, ...) {
   va_list ap; va_start(ap, fmt);
   vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
-  printf("\x1b[%d;0H%s%-79.79s%s", r, col, buf, RST);
+  printf("\x1b[%d;0H%s%-*.*s%s", r, col, row_w, row_w, buf, RST);
+}
+
+/* Positioned, coloured, no padding: the caller supplies an exact-width line. */
+static void put(int r, int c, const char *col, const char *s) {
+  printf("\x1b[%d;%dH%s%s%s", r, c, col, s, RST);
 }
 
 static void blank(int r) { row(r, "%s", ""); }
@@ -79,26 +118,29 @@ void ui_search(s64 elapsed_us) {
   row(5, "  A = skip to fallback    HOME = exit");
 }
 
-/* Box rows are 78 columns starting at column 1. */
+/* Frame rows start at column 0 and span box_w columns, so the right-hand
+ * '|' is always at least two columns clear of the console edge. */
 static void box_rule(int r) {
-  char b[BOX_W + 1];
+  char b[136];
   b[0] = '+';
-  memset(b + 1, '-', BOX_W - 2);
-  b[BOX_W - 1] = '+';
-  b[BOX_W] = 0;
-  printf("\x1b[%d;1H%s%s%s", r, DIM, b, RST);
+  memset(b + 1, '-', box_w - 2);
+  b[box_w - 1] = '+';
+  b[box_w] = 0;
+  put(r, 0, DIM, b);
 }
 
 static void box_row(int r, const char *col, const char *fmt, ...) {
-  char buf[200];
+  char text[200], pad[128], line[136];
+  int inner = box_w - 2;
+  if (inner > 126) inner = 126;
   va_list ap; va_start(ap, fmt);
-  vsnprintf(buf, sizeof buf, fmt, ap);
+  vsnprintf(text, sizeof text, fmt, ap);
   va_end(ap);
-  printf("\x1b[%d;1H%s|%-76.76s|%s", r, DIM, buf, RST);
-  if (col && col[0]) {
-    /* Re-print just the inner text in the requested colour. */
-    printf("\x1b[%d;2H%s%-76.76s%s", r, col, buf, RST);
-  }
+  snprintf(pad, sizeof pad, "%-*.*s", inner, inner, text);
+  snprintf(line, sizeof line, "|%s|", pad);
+  put(r, 0, DIM, line);
+  /* Re-print just the inner text in the requested colour. */
+  if (col && col[0]) put(r, 1, col, pad);
 }
 
 /* ---- themes ---- */
@@ -138,6 +180,7 @@ int ui_theme_parse(const char *n) {
 void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
 
 void ui_init(int t, int vc) {
+  measure();
   ui_set_theme(t);
   viz_color = vc ? 1 : 0;
   menu_open = page = sel = 0;
@@ -226,7 +269,7 @@ static void draw_player(const ui_view_t *v) {
   int hm = ss->meta_cur.valid;
   position_line(ss, pos, sizeof pos);
 
-  rowc(1, ACC, "  SENDSPIN  Wii Player 1.6.0                             [B] Menu");
+  rowc(1, ACC, "  SENDSPIN  Wii Player 1.5.1                             [B] Menu");
   rowc(2, DIM, "  ------------------------------------------------------------------------");
   rowc(3, ACC, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss->meta_cur.title) : "(nothing playing)");
@@ -402,17 +445,28 @@ static void page_text(int p, int i, const ui_view_t *v, char *out, size_t cap) {
 static void draw_menu(const ui_view_t *v) {
   char text[200];
   int n = page_rows(page);
+  int bot = box_bot;
+  int content_last = bot - 3;
+  int r_info1 = bot - 7, r_info2 = bot - 6, r_msg = bot - 4;
+  int first = 5, spacing = 2, last;
+
   if (sel >= n) sel = n - 1;
   if (sel < 0) sel = 0;
+
+  /* On a short console, pack the rows so they cannot reach the info block. */
+  if (first + (n - 1) * 2 > r_info1 - 1) spacing = 1;
+  last = first + (n - 1) * spacing;
+  if (last > content_last) last = content_last;
 
   box_rule(1);
   box_row(2, ACC, "  SENDSPIN // %s", page_title(page));
   box_rule(3);
-  for (int r = 4; r <= 21; r++) box_row(r, NULL, "%s", "");
+  for (int r = 4; r <= content_last; r++) box_row(r, NULL, "%s", "");
 
   for (int i = 0; i < n; i++) {
+    int r = first + i * spacing;
+    if (r > content_last) break;
     page_text(page, i, v, text, sizeof text);
-    int r = 5 + i * 2;
     if (i == sel) {
       box_row(r, ACC, "  > %s%s", text,
               row_is_value(page, i) ? "   < >" : "");
@@ -422,35 +476,45 @@ static void draw_menu(const ui_view_t *v) {
   }
 
   if (page == PAGE_ROOT) {
-    box_row(17, MUT, "  Server %s   State %s   Clock %s",
-            v->ss->server_name, v->ss->playback_state,
-            v->ss->clock_synced ? "ok" : "..");
-    box_row(18, MUT, "  Vol %d%%%s   Delay %d ms   LED %s",
-            v->ss->volume, v->ss->muted ? " MUTE" : "",
-            v->ss->output_delay_ms, led_state());
-    if (v->msg[0]) box_row(20, ACC, "  %.72s", v->msg);
-    else if (v->reconnecting)
-      box_row(20, MUT, "  Reconnecting in %lld s (attempt %d)",
-              (long long)v->reconnect_secs, v->attempts);
-    else if (v->disconnected)
-      box_row(20, MUT, "  Disconnected - Server > Reconnect now");
+    if (r_info1 > last && r_info1 <= content_last)
+      box_row(r_info1, MUT, "  Server %s   State %s   Clock %s",
+              v->ss->server_name, v->ss->playback_state,
+              v->ss->clock_synced ? "ok" : "..");
+    if (r_info2 > last && r_info2 <= content_last)
+      box_row(r_info2, MUT, "  Vol %d%%%s   Delay %d ms   LED %s",
+              v->ss->volume, v->ss->muted ? " MUTE" : "",
+              v->ss->output_delay_ms, led_state());
+    if (r_msg > last && r_msg <= content_last) {
+      if (v->msg[0]) box_row(r_msg, ACC, "  %.72s", v->msg);
+      else if (v->reconnecting)
+        box_row(r_msg, MUT, "  Reconnecting in %lld s (attempt %d)",
+                (long long)v->reconnect_secs, v->attempts);
+      else if (v->disconnected)
+        box_row(r_msg, MUT, "  Disconnected - Server > Reconnect now");
+    }
   } else if (page == PAGE_APPEARANCE) {
-    box_row(17, MUT, "  Themes: green, amber, blue, mono.");
-    box_row(18, MUT, "  Saved to config.txt as ui_theme.");
+    if (r_info1 > last && r_info1 <= content_last)
+      box_row(r_info1, MUT, "  Themes: green, amber, blue, mono.");
+    if (r_info2 > last && r_info2 <= content_last)
+      box_row(r_info2, MUT, "  Saved to config.txt as ui_theme.");
   } else if (page == PAGE_AUDIO) {
-    box_row(17, MUT, "  Left/Right changes the highlighted value.");
-    box_row(18, MUT, "  Delay is reported to Music Assistant.");
+    if (r_info1 > last && r_info1 <= content_last)
+      box_row(r_info1, MUT, "  Left/Right changes the highlighted value.");
+    if (r_info2 > last && r_info2 <= content_last)
+      box_row(r_info2, MUT, "  Delay is reported to Music Assistant.");
   } else if (page == PAGE_PAIRING) {
-    box_row(17, MUT, "  In Music Assistant: Pair device, then pairing code.");
-    box_row(18, MUT, "  Opening the window is the required local gesture.");
+    if (r_info1 > last && r_info1 <= content_last)
+      box_row(r_info1, MUT, "  In Music Assistant: Pair device, then pairing code.");
+    if (r_info2 > last && r_info2 <= content_last)
+      box_row(r_info2, MUT, "  Opening the window is the required local gesture.");
   }
 
-  box_rule(22);
+  box_rule(bot - 2);
   if (page == PAGE_ROOT)
-    box_row(23, MUT, "  Up/Down move   A select   B player   HOME exit");
+    box_row(bot - 1, MUT, "  Up/Down move   A select   B player   HOME exit");
   else
-    box_row(23, MUT, "  Up/Down move   Left/Right adjust   A select   B back");
-  box_rule(24);
+    box_row(bot - 1, MUT, "  Up/Down move   Left/Right adjust   A select   B back");
+  box_rule(bot);
 }
 
 /* ---- pairing code, big digits ---- */
@@ -470,35 +534,40 @@ static const u8 DIGIT_ROWS[10][5] = {
 
 static void draw_code(const ui_view_t *v, const char *code) {
   int d[6];
+  int bot = box_bot, inner = box_w - 2;
+  int x0 = (inner - 38) / 2;
+  if (x0 < 0) x0 = 0;
+
   d[0] = code[0] - '0'; d[1] = code[1] - '0'; d[2] = code[2] - '0';
   d[3] = code[4] - '0'; d[4] = code[5] - '0'; d[5] = code[6] - '0';
 
   box_rule(1);
   box_row(2, ACC, "  PAIRING CODE");
   box_rule(3);
-  for (int r = 4; r <= 21; r++) box_row(r, NULL, "%s", "");
+  for (int r = 4; r <= bot - 3; r++) box_row(r, NULL, "%s", "");
 
   for (int line = 0; line < 5; line++) {
-    char buf[80];
-    memset(buf, ' ', 78);
-    buf[78] = 0;
+    char buf[128];
+    if (inner > 126) inner = 126;
+    memset(buf, ' ', inner);
+    buf[inner] = 0;
     for (int i = 0; i < 6; i++) {
-      int x = 20 + i * 6 + (i >= 3 ? 2 : 0);
+      int x = x0 + i * 6 + (i >= 3 ? 2 : 0);
       u8 bits = DIGIT_ROWS[d[i]][line];
+      if (x + 5 > inner) continue;
       for (int c = 0; c < 5; c++)
         if (bits & (1u << (4 - c))) buf[x + c] = '#';
     }
-    printf("\x1b[%d;1H%s|%s|%s", 6 + line, DIM, ACC, RST);
-    printf("\x1b[%d;2H%s%-76.76s%s", 6 + line, ACC, buf, RST);
+    box_row(6 + line, ACC, "%s", buf);
   }
 
-  box_row(13, TXT, "      Enter this code in Music Assistant");
-  box_row(15, MUT, "      Output is paused while the code is shown.");
-  box_row(16, MUT, "      The window stays open for five minutes.");
-  if (v->msg[0]) box_row(18, ACC, "  %.72s", v->msg);
-  box_rule(22);
-  box_row(23, MUT, "  B cancels pairing   +/- volume   HOME exit");
-  box_rule(24);
+  if (bot - 11 > 10) box_row(bot - 11, TXT, "      Enter this code in Music Assistant");
+  if (bot - 9  > 10) box_row(bot - 9,  MUT, "      Output is paused while the code is shown.");
+  if (bot - 8  > 10) box_row(bot - 8,  MUT, "      The window stays open for five minutes.");
+  if (v->msg[0] && bot - 6 > 10) box_row(bot - 6, ACC, "  %.72s", v->msg);
+  box_rule(bot - 2);
+  box_row(bot - 1, MUT, "  B cancels pairing   +/- volume   HOME exit");
+  box_rule(bot);
 }
 
 void ui_draw(const ui_view_t *v) {
