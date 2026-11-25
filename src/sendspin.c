@@ -498,7 +498,13 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
                  (long long)(-lead / 1000));
     return;
   }
-  if (lead > 3000000) {
+  /* Scheduling horizon: the audio buffer holds ~1.36 s of stereo, but a
+   * grouped player can be handed a send-ahead equal to the group maximum
+   * (leader's buffer + delay), which is legitimately tens of seconds. The
+   * old 3 s cap discarded that audio and left the player silent until the
+   * wall clock caught up. The real overflow guard is audio_enqueue's
+   * AUDIO_BUF_CAPACITY check, so allow a wide horizon here. */
+  if (lead > 60000000) {          /* 60 s: beyond any sane group send-ahead */
     ss->drop_ahead++;
     if (ss->drop_ahead <= 5 || ss->drop_ahead % 200 == 0)
       log_printf("audio drop AHEAD #%lu by %lld ms", (unsigned long)ss->drop_ahead,
