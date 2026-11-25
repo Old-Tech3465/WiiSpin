@@ -138,9 +138,11 @@ static void box_row(int r, const char *col, const char *fmt, ...) {
   va_end(ap);
   snprintf(pad, sizeof pad, "%-*.*s", inner, inner, text);
   snprintf(line, sizeof line, "|%s|", pad);
-  put(r, 0, DIM, line);
-  /* Re-print just the inner text in the requested colour. */
-  if (col && col[0]) put(r, 1, col, pad);
+  /* One pass. The old version reprinted the inner text at column 1 to
+   * colour it, but the console maps column 1 to the same cell as column 0,
+   * so the reprint wiped the left '|'. Borders and text are now the same
+   * string at the same column, so they can never overlap. */
+  put(r, 0, (col && col[0]) ? col : DIM, line);
 }
 
 /* ---- themes ---- */
