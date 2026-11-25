@@ -269,7 +269,10 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
 
   const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
   if (pairing) {
-    int idx = ss->pairing_index++;
+    /* pairing_index counts pairing activations since the last Noise
+     * handshake, so the FIRST one is 1. MA silently discards a lower
+     * index as a superseded attempt (verified against SendspinLegacy). */
+    int idx = ++ss->pairing_index;
     const char *method = pi ? jstr(pi, "method", "") : "";
     if (strcmp(method, "pairing_psk") || strcmp(ss->sess.category, "pr")) {
       cJSON *ab = cJSON_CreateObject();
