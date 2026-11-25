@@ -130,19 +130,19 @@ static void box_rule(int r) {
 }
 
 static void box_row(int r, const char *col, const char *fmt, ...) {
-  char text[200], pad[128], line[136];
+  char text[200], pad[128];
   int inner = box_w - 2;
   if (inner > 126) inner = 126;
   va_list ap; va_start(ap, fmt);
   vsnprintf(text, sizeof text, fmt, ap);
   va_end(ap);
   snprintf(pad, sizeof pad, "%-*.*s", inner, inner, text);
-  snprintf(line, sizeof line, "|%s|", pad);
-  /* One pass. The old version reprinted the inner text at column 1 to
-   * colour it, but the console maps column 1 to the same cell as column 0,
-   * so the reprint wiped the left '|'. Borders and text are now the same
-   * string at the same column, so they can never overlap. */
-  put(r, 0, (col && col[0]) ? col : DIM, line);
+  /* One printf at one position, with the colour changes embedded: the
+   * borders stay DIM and only the inner text takes the row colour. Padding
+   * is done into `pad` first so the escape bytes never count toward the
+   * visible width, and there is no second pass to land on the left '|'. */
+  printf("\x1b[%d;0H%s|%s%s%s|%s", r, DIM,
+         (col && col[0]) ? col : DIM, pad, DIM, RST);
 }
 
 /* ---- themes ---- */

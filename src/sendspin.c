@@ -507,8 +507,10 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   if (lead > 60000000) {          /* 60 s: beyond any sane group send-ahead */
     ss->drop_ahead++;
     if (ss->drop_ahead <= 5 || ss->drop_ahead % 200 == 0)
-      log_printf("audio drop AHEAD #%lu by %lld ms", (unsigned long)ss->drop_ahead,
-                 (long long)(lead / 1000));
+      log_printf("audio drop AHEAD #%lu by %lld ms (send_ahead=%lu ms dly=%d drift=%lld ppm)",
+                 (unsigned long)ss->drop_ahead, (long long)(lead / 1000),
+                 (unsigned long)(ahead / 1000), ss->output_delay_ms,
+                 (long long)ss->clock_drift_ppm);
     return;
   }
   if (ss->last_ts >= 0 && ts < ss->last_ts) {
