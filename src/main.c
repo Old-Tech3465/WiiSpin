@@ -50,6 +50,10 @@ static u32 beat_seen;
 static int show_token;
 static s64 token_until;
 
+/* Out-channel hold: while a pairing window is open the spec requires
+ * suspending server-driven output. Main thread only. */
+static int pair_hold;
+
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
   int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
@@ -190,6 +194,8 @@ static int start_session(void) {
   ss.stop_req = 0;
   ss.thread_done = 0;
   ss.cmd_volume = ss.cmd_mute = ss.cmd_delay = -1;
+  ss.cmd_pair_open = ss.cmd_pair_cancel = 0;
+  pair_hold = 0;
   snprintf(ss.status, sizeof ss.status, "Connecting...");
   audio_set_gain(ss.volume, ss.muted);
   memset(net_stack, STACK_FILL, NET_STACK_SZ);
@@ -272,9 +278,10 @@ static void draw_level(const viz_view_t *v) {
 
 static void draw_player(const char *msg, const viz_view_t *v) {
   audio_stats_t as; audio_get_stats(&as);
-  char pos[80];
+  char pos[80], code[8];
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
+  pairing_format_code(ss.pair.code_packed, code);
   row(1, "  SENDSPIN  Wii Player 1.5.1                            [B] Setup");
   rule(2);
   row(3, "  NOW PLAYING");
@@ -289,26 +296,31 @@ static void draw_player(const char *msg, const viz_view_t *v) {
       ss.volume, ss.muted ? " MUTE" : "     ", ss.output_delay_ms,
       (unsigned long)(as.queued_bytes / 1024), ss.clock_synced ? "ok" : "..");
   row(12, "    %s", ss.status);
-  row(13, "  %s", msg);
+  if (code[0]) row(13, "  PAIRING CODE  %s   enter it in Music Assistant", code);
+  else if (pair_hold) row(13, "  Pairing window open - B+A closes it");
+  else row(13, "  %s", msg);
   blank(14);
-  if (v->active) {
+  if (v->active && !pair_hold) {
     row(15, "  SPECTRUM  %d bins / %d Hz   disc LED %s",
         v->n_bins, v->rate_max, led_state());
     draw_spectrum(v);
     draw_level(v);
   } else {
     row(15, "  SPECTRUM  %s   disc LED %s",
-        ss.viz_role ? "waiting..." : "role off", led_state());
+        pair_hold ? "paused for pairing" : (ss.viz_role ? "waiting..." : "role off"),
+        led_state());
     for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
     blank(23);
   }
-  row(24, "  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME");
+  row(24, "  +/- vol  1 mute  2 stats  B+A pair  B+2 LED  A recon  HOME");
 }
 
 static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
                        const char *msg, const viz_view_t *v) {
   audio_stats_t as; audio_get_stats(&as);
-  char token[112]; identity_token(&id, token);
+  char token[112], code[8];
+  identity_token(&id, token);
+  pairing_format_code(ss.pair.code_packed, code);
   s64 err = ss.clock_error_us;
   if (err < 0) err = 0;
   row(1,  "  SETUP & DIAGNOSTICS                                  [B] Player");
@@ -335,22 +347,32 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
-  if (show_token && now_us() < token_until) {
+  if (code[0]) {
+    row(16, "  PAIRING  -  enter this code in Music Assistant");
+    row(17, "                  %s", code);
+    row(18, "    Output is paused while the code is shown.");
+    row(19, "    B+A cancels pairing");
+  } else if (ss.pair.ui_window) {
+    row(16, "  PAIRING  -  window open");
+    row(17, "    Client ID  %s", id.client_id);
+    row(18, "    In Music Assistant choose Pair device, then pairing code.");
+    row(19, "    B+A closes the window");
+  } else if (show_token && now_us() < token_until) {
     s64 secs = (token_until - now_us() + 999999) / 1000000;
     row(16, "  PAIRING  -  enter this token in Music Assistant (%lld s)",
-    (long long)secs);
+        (long long)secs);
     row(17, "    Client ID  %s", id.client_id);
     row(18, "    %.74s", token);
     row(19, "    %s", token + 74);
   } else {
     row(16, "  PAIRING");
     row(17, "    Client ID  %s", id.client_id);
-    row(18, "    Token hidden.  Hold B + tap 1 to reveal it for 60 s.");
+    row(18, "    B+A pairs with a 6-digit code.  B+1 shows the long token.");
     row(19, "    Unpaired access: %s",
-    cfg.allow_unpaired ? "enabled" : "disabled - pairing required");
+        cfg.allow_unpaired ? "enabled" : "disabled - pairing required");
   }
   blank(20);
-  row(21, "    B+1 token   B+2 LED on/off   +&- LED test");
+  row(21, "    B+A pair   B+1 token   B+2 LED on/off   +&- LED test");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
@@ -383,7 +405,7 @@ int main(void) {
   load_config();
   log_open();
   viz_init();
-  log_printf("build 1.5.1: predictive LED fade, beat counter removed");
+  log_printf("build 1.5.1: six-digit pairing code, cancellable discovery");
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
 
@@ -474,6 +496,25 @@ int main(void) {
       dirty = 1;
     }
 
+    /* Hold B + tap A: open or close the six-digit pairing window. The
+     * gesture is what the spec's forged-emission rule requires; the server
+     * cannot fake it. Swallow the A bit so it doesn't also reconnect. */
+    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_A)) {
+      if (ss.thread_done) {
+        snprintf(msg, sizeof msg, "Connect to the server before pairing");
+      } else if (ss.pair.ui_window) {
+        ss.cmd_pair_cancel = 1;
+        snprintf(msg, sizeof msg, "Closing the pairing window");
+      } else {
+        ss.cmd_pair_open = 1;
+        snprintf(msg, sizeof msg, "Opening the pairing window");
+      }
+      msg_until = now_us() + 4000000;
+      log_printf("pairing gesture: %s", msg);
+      b &= ~WPAD_BUTTON_A;
+      dirty = 1;
+    }
+
     /* Hold + and tap - (or reverse): 1 s full-brightness hardware probe. */
     if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
         ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
@@ -493,7 +534,7 @@ int main(void) {
       if (v < 0) v = 0;
       if (v > 100) v = 100;
       ss.volume = v;
-      audio_set_gain(v, ss.muted);
+      if (!pair_hold) audio_set_gain(v, ss.muted);
       if (!ss.thread_done) ss.cmd_volume = v;
       else { id.volume = v; id_save_defer(); }
       dirty = 1;
@@ -501,7 +542,7 @@ int main(void) {
     if (b & WPAD_BUTTON_1) {
       int m = !ss.muted;
       ss.muted = m;
-      audio_set_gain(ss.volume, m);
+      if (!pair_hold) audio_set_gain(ss.volume, m);
       if (!ss.thread_done) ss.cmd_mute = m;
       else { id.muted = m; id_save_defer(); }
       dirty = 1;
@@ -549,6 +590,8 @@ int main(void) {
       log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
         disc_led_available(), disc_led_ready(), disc_led_enabled(),
         resolved_url, ss.output_delay_ms, audio_get_latency_us());
+      log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d",
+        ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged);
       log_printf("USER STATS: stk=%lu heap=%lu",
         (unsigned long)stack_free_bytes(),
         (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
@@ -562,6 +605,17 @@ int main(void) {
       manual = 1;
       if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
       else next_try = now_us();
+      dirty = 1;
+    }
+
+    /* Out-channel hold. The stream and its timeline keep running; we only
+     * silence the output and darken the LED, then restore on release. */
+    int hold = ss.pair.ui_window && !ss.thread_done;
+    if (hold != pair_hold) {
+      pair_hold = hold;
+      if (hold) audio_set_gain(0, 1);
+      else audio_set_gain(ss.volume, ss.muted);
+      log_printf("pairing output hold %s", hold ? "on" : "off");
       dirty = 1;
     }
 
@@ -593,11 +647,11 @@ int main(void) {
       viz_tick(&vv);
       if (vv.beat_count != beat_seen) {
         beat_seen = vv.beat_count;
-        disc_led_beat(vv.downbeat);
+        if (!pair_hold) disc_led_beat(vv.downbeat);
       }
-      /* stream ended / visualizer closed -> make sure the LED is dark */
-      if (!vv.active) disc_led_off();
-      if (page == 0 && vv.active) { draw_spectrum(&vv); draw_level(&vv); }
+      /* stream ended / visualizer closed / pairing hold -> LED dark */
+      if (!vv.active || pair_hold) disc_led_off();
+      if (page == 0 && vv.active && !pair_hold) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
     if (dirty || (frame % 15) == 0) {
@@ -609,6 +663,8 @@ int main(void) {
       if (as.dma_calls == last_dma && ss.state == SS_READY)
         log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
       last_dma = as.dma_calls;
+      /* A server volume command during the hold can lift the mute; re-assert. */
+      if (pair_hold) audio_set_gain(0, 1);
 
       char line[120];
       if (msg_until > now_us() && msg[0]) {
@@ -628,7 +684,7 @@ int main(void) {
 
       static u32 hb;
       if ((hb++ % 4) == 0)
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d",
           ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
           (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
           (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -636,7 +692,8 @@ int main(void) {
           (unsigned long)as.underrun_frames, (unsigned long)as.dma_calls,
           (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
           (unsigned long)vv.rx, (unsigned long)vv.late,
-          disc_led_available(), disc_led_enabled());
+          disc_led_available(), disc_led_enabled(),
+          ss.pair.ui_window, ss.pair.ui_state);
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }

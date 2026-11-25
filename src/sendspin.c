@@ -14,6 +14,7 @@ static u8 tx_ct[65536];
 /* SD-wear debounce: MA can send volume/mute/delay as rapid ramps. Coalesce
  * identity.json writes; pairing writes stay immediate. */
 #define ID_SAVE_DEBOUNCE_US 2000000
+
 static void id_save_defer(sendspin_t *ss) {
   ss->id_dirty = 1;
   ss->id_save_due_us = now_us() + ID_SAVE_DEBOUNCE_US;
@@ -77,6 +78,109 @@ static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
   int rc = ws_send_binary(&ss->ws, tx_ct, (u32)n);
   if (rc < 0) log_printf("send_json: ws send failed for %s", type);
   return rc;
+}
+
+/* ---- pairing host: the module owns the flow, we own the wire ---- */
+
+static s64 ph_now(void *c) { (void)c; return now_us(); }
+
+static void ph_rand(void *c, u8 *out, size_t n) { (void)c; rand_bytes(out, n); }
+
+static void ph_hash(void *c, u8 out[32]) {
+  sendspin_t *ss = c;
+  memcpy(out, ss->sess.h, 32);
+}
+
+static int ph_pending(void *c, int index, const char *message) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddNumberToObject(p, "pairing_index", index);
+  if (message && message[0]) cJSON_AddStringToObject(p, "message", message);
+  return send_json(ss, "client/pair-pending", p);
+}
+
+static int ph_init(void *c, int index, const char *commit_b64) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddNumberToObject(p, "pairing_index", index);
+  cJSON_AddStringToObject(p, "commit_B", commit_b64);
+  return send_json(ss, "client/pair-init", p);
+}
+
+static int ph_auth(void *c, const char *share_b64) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "pake_msg_2", share_b64);
+  return send_json(ss, "client/pair-auth", p);
+}
+
+static int ph_confirm(void *c, const char *kc_b64, const char *wn_b64) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "client_kc", kc_b64);
+  cJSON_AddStringToObject(p, "wrapped_nonce_B", wn_b64);
+  return send_json(ss, "client/pair-confirm", p);
+}
+
+static int ph_finalize(void *c, const char *wp_b64) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "wrapped_psk", wp_b64);
+  return send_json(ss, "client/pair-finalize", p);
+}
+
+static int ph_retry(void *c) {
+  sendspin_t *ss = c;
+  return send_json(ss, "client/pair-retry", cJSON_CreateObject());
+}
+
+static int ph_abort(void *c, const char *reason) {
+  sendspin_t *ss = c;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "reason", reason);
+  return send_json(ss, "pair/abort", p);
+}
+
+/* Stage the new long-term PSK. It is persisted only on server/pair-finalize. */
+static void ph_stage(void *c, const char *psk_b64) {
+  sendspin_t *ss = c;
+  size_t n = 0;
+  if (b64url_decode(psk_b64, ss->pending_psk, 32, &n) < 0 || n != 32) {
+    log_printf("pairing: staged PSK is not 32 bytes, discarded");
+    ss->psk_staged = 0;
+    return;
+  }
+  ss->psk_staged = 1;
+}
+
+static void ph_emit(void *c, const char *msg) {
+  (void)c;
+  log_printf("pairing: %s", msg);
+}
+
+static void ph_status(void *c, const char *msg) {
+  sendspin_t *ss = c;
+  set_status(ss, "%s", msg);
+}
+
+static void pair_host_setup(sendspin_t *ss) {
+  pairing_host *h = &ss->pair_host;
+  memset(h, 0, sizeof *h);
+  h->ctx = ss;
+  h->now_us = ph_now;
+  h->rand = ph_rand;
+  h->handshake_hash = ph_hash;
+  h->send_pending = ph_pending;
+  h->send_init = ph_init;
+  h->send_auth = ph_auth;
+  h->send_confirm = ph_confirm;
+  h->send_finalize = ph_finalize;
+  h->send_retry = ph_retry;
+  h->send_abort = ph_abort;
+  h->stage_psk = ph_stage;
+  h->emit = ph_emit;
+  h->status = ph_status;
+  pairing_init(&ss->pair, h);
 }
 
 static cJSON *viz_state_obj(void) {
@@ -216,6 +320,12 @@ static int contains_str(const cJSON *arr, const char *v) {
   return 0;
 }
 
+static void goodbye(sendspin_t *ss, const char *reason) {
+  cJSON *g = cJSON_CreateObject();
+  cJSON_AddStringToObject(g, "reason", reason);
+  send_json(ss, "client/goodbye", g);
+}
+
 static void handle_activate(sendspin_t *ss, const cJSON *p) {
   const cJSON *acts = cJSON_GetObjectItem(p, "activities");
   if (!cJSON_IsArray(acts)) { fatal(ss, "server/activate missing activities"); return; }
@@ -224,9 +334,7 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   cJSON_ArrayForEach(a, acts) {
     if (!cJSON_IsString(a) ||
         (strcmp(a->valuestring, "pairing") && strcmp(a->valuestring, "playback"))) {
-      cJSON *g = cJSON_CreateObject();
-      cJSON_AddStringToObject(g, "reason", "unauthorized");
-      send_json(ss, "client/goodbye", g);
+      goodbye(ss, "unauthorized");
       fatal(ss, "Unsupported activity"); return;
     }
   }
@@ -247,18 +355,15 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
 
   int playback_capable = !strcmp(ss->sess.category, "lt") || ss->allow_unpaired;
   if (!strcmp(ss->sess.category, "lt") && pairing) {
-    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
-    send_json(ss, "client/goodbye", g);
+    goodbye(ss, "unauthorized");
     fatal(ss, "Long-term credential cannot pair"); return;
   }
   if (strcmp(ss->sess.category, "lt") && playback && !ss->allow_unpaired) {
-    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "pairing_required");
-    send_json(ss, "client/goodbye", g);
+    goodbye(ss, "pairing_required");
     fatal(ss, "Pair this player or enable unpaired access"); return;
   }
   if (have_roles && roles && cJSON_GetArraySize(roles) > 0 && !playback_capable) {
-    cJSON *g = cJSON_CreateObject(); cJSON_AddStringToObject(g, "reason", "unauthorized");
-    send_json(ss, "client/goodbye", g);
+    goodbye(ss, "unauthorized");
     fatal(ss, "Active roles not allowed for this credential"); return;
   }
   if (!playback_capable) snprintf(ss->roles, sizeof ss->roles, "[]");
@@ -274,15 +379,12 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
      * index as a superseded attempt (verified against SendspinLegacy). */
     int idx = ++ss->pairing_index;
     const char *method = pi ? jstr(pi, "method", "") : "";
-    if (strcmp(method, "pairing_psk") || strcmp(ss->sess.category, "pr")) {
-      cJSON *ab = cJSON_CreateObject();
-      cJSON_AddStringToObject(ab, "reason", "method_not_supported");
-      send_json(ss, "pair/abort", ab);
-    } else {
+    if (!strcmp(method, "pairing_psk") && !strcmp(ss->sess.category, "pr")) {
       cJSON *init = cJSON_CreateObject();
       cJSON_AddNumberToObject(init, "pairing_index", idx);
       send_json(ss, "client/pair-init", init);
       rand_bytes(ss->pending_psk, 32);
+      ss->psk_staged = 1;
       char b64[44]; b64url_encode(ss->pending_psk, 32, b64);
       cJSON *fin = cJSON_CreateObject();
       cJSON_AddStringToObject(fin, "long_term_psk", b64);
@@ -290,9 +392,32 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
       ss->pairing_pending = 1;
       ss->pairing_deadline = now_us() + 120000000;
       set_status(ss, "Pairing: awaiting server confirmation");
+    } else if (!strcmp(method, "dynamic_pairing_code") &&
+               strcmp(ss->sess.category, "pr")) {
+      /* Six-digit code. The module gates the attempt on a local gesture. */
+      const char *fmt = pi ? jstr(pi, "format", "") : "";
+      if (!strcmp(fmt, "digits")) {
+        pairing_on_activation(&ss->pair, idx);
+      } else {
+        cJSON *ab = cJSON_CreateObject();
+        cJSON_AddStringToObject(ab, "reason", "method_not_supported");
+        send_json(ss, "pair/abort", ab);
+        log_printf("pairing: unsupported emission format '%s'", fmt);
+      }
+    } else {
+      cJSON *ab = cJSON_CreateObject();
+      cJSON_AddStringToObject(ab, "reason", "method_not_supported");
+      send_json(ss, "pair/abort", ab);
+      log_printf("pairing: rejected method '%s' on credential '%s'",
+                 method, ss->sess.category);
     }
-  } else if (ss->pairing_pending) {
-    ss->pairing_pending = 0;
+  } else {
+    pairing_on_pairing_ended(&ss->pair);
+    if (ss->pairing_pending || ss->psk_staged) {
+      ss->pairing_pending = 0;
+      ss->psk_staged = 0;
+      log_printf("pairing: ended without confirmation, discarded new credential");
+    }
   }
 
   ss->player_active = player;
@@ -328,7 +453,6 @@ static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
     int td = cJSON_IsTrue(cJSON_GetObjectItem(v, "tracks_downbeats"));
     viz_stream_start(nb, rm, sp != NULL, td);
   }
-
   const cJSON *f = cJSON_GetObjectItem(p, "player");
   if (!f) return;                      /* visualizer-only start */
   if (strcmp(jstr(f, "codec", ""), "pcm") || jnum(f, "bit_depth", -1) != 16 ||
@@ -353,7 +477,6 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   u32 ahead = rd_be32(p + 8);
   u32 plen = len - 12;
   const u8 *pcm = p + 12;
-
   if (!ss->stream_active || !ss->clock_synced) {
     ss->drop_late++;
     if (ss->drop_late <= 3 || ss->drop_late % 200 == 0)
@@ -368,7 +491,6 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
   s64 arrival = now_us();
   s64 lead = local - arrival;
-
   if (lead <= 0) {
     ss->drop_late++;
     if (ss->drop_late <= 5 || ss->drop_late % 200 == 0)
@@ -481,7 +603,6 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
   const cJSON *p = cJSON_GetObjectItem(j, "payload");
   cJSON *empty = NULL;
   if (!p) { empty = cJSON_CreateObject(); p = empty; }
-
   if (ss->awaiting_activate && strcmp(type, "server/activate")) {
     fatal(ss, "Expected server/activate after key rotation, got %s", type); goto out;
   }
@@ -497,13 +618,14 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     cJSON *r = cJSON_CreateObject(); cJSON_AddStringToObject(r, "data", resp);
     send_json(ss, "noise/handshake", r);
     ss->sess = ns;
-    ss->pairing_index = 0;   /* counts pairing activations since the last Noise handshake */
+    ss->pairing_index = 0;   /* counts pairing activations since the last handshake */
     memcpy(ss->category, ns.category, 3); ss->category[2] = 0;
     ss->awaiting_activate = 1;
     set_status(ss, "Transport keys rotated (%s)", ss->category);
   }
   else if (!strcmp(type, "server/hello")) {
-    snprintf(ss->server_name, sizeof ss->server_name, "%s", jstr(p, "name", "Sendspin server"));
+    snprintf(ss->server_name, sizeof ss->server_name, "%s",
+             jstr(p, "name", "Sendspin server"));
     if (!ss->sent_hello) {
       cJSON *h = cJSON_CreateObject();
       cJSON_AddStringToObject(h, "name", ss->name);
@@ -530,6 +652,12 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON_AddNumberToObject(vsup, "buffer_capacity", VIZ_BUF_CAP);
       cJSON *pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
       cJSON_AddObjectToObject(pm, "pairing_psk");
+      /* The TV is an out-channel, so offer the six-digit dynamic code too. */
+      cJSON *dyn = cJSON_AddObjectToObject(pm, "dynamic_pairing_code");
+      cJSON *oc = cJSON_AddArrayToObject(dyn, "out_channels");
+      cJSON_AddItemToArray(oc, cJSON_CreateString("display"));
+      cJSON *fm = cJSON_AddArrayToObject(dyn, "formats");
+      cJSON_AddItemToArray(fm, cJSON_CreateString("digits"));
       cJSON *ua = cJSON_AddObjectToObject(h, "unpaired_access");
       cJSON_AddBoolToObject(ua, "enabled", ss->allow_unpaired);
       send_json(ss, "client/hello", h);
@@ -564,11 +692,27 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
   }
   else if (!strcmp(type, "server/state"))  handle_server_state(ss, p);
   else if (!strcmp(type, "group/update"))  handle_group_update(ss, p);
+  else if (!strcmp(type, "server/pair-init")) {
+    /* nonce_A is present in the first round only; absent on a retry. */
+    const cJSON *na = cJSON_GetObjectItem(p, "nonce_A");
+    pairing_on_server_init(&ss->pair, cJSON_IsString(na) ? na->valuestring : NULL);
+  }
+  else if (!strcmp(type, "server/pair-auth"))
+    pairing_on_server_auth(&ss->pair, jstr(p, "pake_msg_1", ""));
+  else if (!strcmp(type, "server/pair-confirm"))
+    pairing_on_server_confirm(&ss->pair, jstr(p, "server_kc", ""));
+  else if (!strcmp(type, "pair/abort")) {
+    pairing_on_abort(&ss->pair, jstr(p, "reason", "no reason"));
+    ss->pairing_pending = 0;
+    ss->psk_staged = 0;
+  }
   else if (!strcmp(type, "server/pair-finalize")) {
-    if (ss->pairing_pending) {
+    if (ss->psk_staged) {
       identity_pair(ss->id, ss->server_id, ss->pending_psk);
       identity_save(ss->id);
+      ss->psk_staged = 0;
       ss->pairing_pending = 0;
+      pairing_on_finalize_ack(&ss->pair);
       set_status(ss, "Paired with %s", ss->server_name);
     }
   }
@@ -577,9 +721,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     identity_save(ss->id);
     set_status(ss, "Server removed the pairing");
     /* Spec: remove the record, tell the server why, then close. */
-    cJSON *g = cJSON_CreateObject();
-    cJSON_AddStringToObject(g, "reason", "unpaired");
-    send_json(ss, "client/goodbye", g);
+    goodbye(ss, "unpaired");
     ss->stop_req = 1;
   }
   else if (!strcmp(type, "server/command")) handle_command(ss, p);
@@ -603,8 +745,12 @@ static void on_binary(void *ctx, const u8 *data, u32 len) {
   if (!ss->transport_up) { fatal(ss, "Binary before handshake"); return; }
   u8 type;
   int n = noise_open(&ss->sess.recv, data, len, ss->scratch, &type);
-  if (n < 0) { fatal(ss, "Noise authentication failed (len=%lu)", (unsigned long)len); return; }
-  if (ss->awaiting_activate && type != 0) { fatal(ss, "Expected activate after rotation"); return; }
+  if (n < 0) {
+    fatal(ss, "Noise authentication failed (len=%lu)", (unsigned long)len); return;
+  }
+  if (ss->awaiting_activate && type != 0) {
+    fatal(ss, "Expected activate after rotation"); return;
+  }
   if (type == 1) {
     if (n < 1) { fatal(ss, "Bad fragment"); return; }
     u8 flags = ss->scratch[0];
@@ -624,7 +770,10 @@ static void on_binary(void *ctx, const u8 *data, u32 len) {
       memcpy(ss->frag + ss->frag_len, ss->scratch + 1, n - 1);
       ss->frag_len += n - 1;
     }
-    if (flags & 1) { ss->frag_inflight = 0; dispatch(ss, ss->frag_type, ss->frag, ss->frag_len); }
+    if (flags & 1) {
+      ss->frag_inflight = 0;
+      dispatch(ss, ss->frag_type, ss->frag, ss->frag_len);
+    }
   } else {
     if (ss->frag_inflight) { fatal(ss, "Non-fragment during reassembly"); return; }
     dispatch(ss, type, ss->scratch, (u32)n);
@@ -639,7 +788,6 @@ static void on_text(void *ctx, const char *msg, u32 len) {
   if (!j) { fatal(ss, "Bad cleartext JSON"); return; }
   const char *type = jstr(j, "type", "");
   const cJSON *p = cJSON_GetObjectItem(j, "payload");
-
   if (!strcmp(type, "server/init")) {
     if (!ss->client_init_raw || ss->server_init_raw || jnum(p, "version", -1) != 1) {
       fatal(ss, "Unexpected/unsupported server/init"); cJSON_Delete(j); return;
@@ -655,7 +803,9 @@ static void on_text(void *ctx, const char *msg, u32 len) {
   else if (!strcmp(type, "noise/handshake") && ss->server_init_raw) {
     size_t cl = strlen(ss->client_init_raw), sl = strlen(ss->server_init_raw);
     u8 *prologue = malloc(cl + sl);
-    if (!prologue) { fatal(ss, "Out of memory for prologue"); cJSON_Delete(j); return; }
+    if (!prologue) {
+      fatal(ss, "Out of memory for prologue"); cJSON_Delete(j); return;
+    }
     memcpy(prologue, ss->client_init_raw, cl);
     memcpy(prologue + cl, ss->server_init_raw, sl);
     noise_psk cands[ID_MAX_PAIRINGS + 2];
@@ -700,8 +850,10 @@ void *sendspin_thread(void *arg) {
   ss->transport_up = ss->fatal = 0;
   ss->sent_hello = 0; ss->first_activation = 1; ss->awaiting_activate = 0;
   ss->stream_active = 0; ss->last_ts = -1;
-  ss->pairing_pending = 0; ss->pairing_index = 0;
+  ss->pairing_pending = 0; ss->pairing_index = 0; ss->psk_staged = 0;
   ss->id_dirty = 0; ss->id_save_due_us = 0;
+  ss->cmd_pair_open = 0; ss->cmd_pair_cancel = 0;
+  pair_host_setup(ss);
   ss->frag_inflight = 0; ss->frag_len = 0;
   ss->outstanding_tx = -1; ss->next_burst_us = 0;
   ss->client_init_raw = ss->server_init_raw = NULL;
@@ -719,7 +871,6 @@ void *sendspin_thread(void *arg) {
   snprintf(ss->group_name, sizeof ss->group_name, "-");
   tf_reset(&ss->tf);
   viz_reset();
-
   log_printf("--- session start: %s (allow_unpaired=%d) ---", ss->url, ss->allow_unpaired);
   ss->state = SS_CONNECTING;
   set_status(ss, "Connecting to %s", ss->url);
@@ -747,7 +898,6 @@ void *sendspin_thread(void *arg) {
 
   while (!ss->stop_req && !ss->fatal) {
     if (ws_poll(&ss->ws, 100) < 0) { log_printf("ws_poll: connection closed/error"); break; }
-
     if (ss->cmd_volume >= 0) {
       int v = ss->cmd_volume; ss->cmd_volume = -1;
       if (ss->transport_up) apply_volume(ss, v, "Wiimote");
@@ -760,6 +910,15 @@ void *sendspin_thread(void *arg) {
       int d = ss->cmd_delay; ss->cmd_delay = -1;
       if (ss->transport_up) apply_output_delay(ss, d, "Wiimote");
     }
+    if (ss->cmd_pair_open) {
+      ss->cmd_pair_open = 0;
+      if (ss->transport_up) pairing_open_window(&ss->pair);
+    }
+    if (ss->cmd_pair_cancel) {
+      ss->cmd_pair_cancel = 0;
+      if (ss->transport_up) pairing_cancel(&ss->pair);
+    }
+    if (ss->transport_up) pairing_tick(&ss->pair);
     if (ss->meta_pend.valid && now_us() >= ss->meta_pend.local_ts_us) {
       ss->meta_cur = ss->meta_pend;
       ss->meta_pend.valid = 0;
@@ -777,22 +936,20 @@ void *sendspin_thread(void *arg) {
       cJSON_AddStringToObject(ab, "reason", "attempt_timeout");
       send_json(ss, "pair/abort", ab);
       ss->pairing_pending = 0;
+      ss->psk_staged = 0;
       set_status(ss, "Pairing attempt timed out");
     }
   }
-
   log_printf("session loop exit: stop=%d fatal=%d rx=%lu L=%lu A=%lu O=%lu C=%lu",
              ss->stop_req, ss->fatal, (unsigned long)ss->rx_chunks,
              (unsigned long)ss->drop_late, (unsigned long)ss->drop_ahead,
              (unsigned long)ss->drop_order, (unsigned long)ss->drop_cap);
   /* Tell the server why we're leaving before closing (spec: SHOULD on shutdown). */
-  if (ss->transport_up && ss->stop_req && !ss->fatal) {
-    cJSON *g = cJSON_CreateObject();
-    cJSON_AddStringToObject(g, "reason", "shutdown");
-    send_json(ss, "client/goodbye", g);
-  }
+  if (ss->transport_up && ss->stop_req && !ss->fatal) goodbye(ss, "shutdown");
   ws_close(&ss->ws);
   if (ss->id_dirty) { ss->id_dirty = 0; identity_save(ss->id); }
+  pairing_reset(&ss->pair);
+  ss->psk_staged = 0; ss->pairing_pending = 0;
   audio_end();
   viz_stream_end();
   ss->stream_active = 0; ss->player_active = 0;

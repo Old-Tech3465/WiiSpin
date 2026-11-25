@@ -6,6 +6,7 @@
 #include "ws.h"
 #include "noise.h"
 #include "timefilter.h"
+#include "pairing.h"
 
 enum { SS_CONNECTING, SS_HANDSHAKE, SS_CONNECTED, SS_READY, SS_DONE, SS_FAILED };
 
@@ -34,9 +35,17 @@ typedef struct {
   volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
   volatile u32 status_seq, meta_seq;
   volatile int cmd_volume, cmd_mute, cmd_delay;
+  /* Pairing gestures: main thread sets, net thread consumes. */
+  volatile int cmd_pair_open, cmd_pair_cancel;
   char status[160], server_name[64], category[8], roles[128];
   char playback_state[24], group_name[64];
   meta_t meta_cur, meta_pend;
+
+  /* Dynamic pairing code. Protocol fields are net-thread only; the UI reads
+   * pair.code_packed / pair.ui_window / pair.ui_state, which are single
+   * 32-bit volatiles and therefore atomic on PPC32 without a lock. */
+  pairing_t pair;
+  pairing_host pair_host;
 
   /* net-thread internals */
   ws_client ws;
@@ -49,8 +58,12 @@ typedef struct {
   s64 outstanding_tx, best_off, best_err, best_t, next_burst_us;
   int burst_n, have_best;
   int stream_active, stream_ch; s64 last_ts;
-  u8 pending_psk[32]; int pairing_pending; s64 pairing_deadline; int pairing_index;
-  int id_dirty; s64 id_save_due_us;   /* debounced identity.json writes (net thread) */
+  /* pending_psk is staged by either pairing flow and persisted only when the
+   * server acknowledges. pairing_pending/deadline drive the pairing_psk
+   * attempt timeout; the dynamic flow owns its own timeouts in pairing.c. */
+  u8 pending_psk[32]; int psk_staged;
+  int pairing_pending; s64 pairing_deadline; int pairing_index;
+  int id_dirty; s64 id_save_due_us;   /* debounced identity.json writes */
   u8 frag[WS_MAX_MSG]; u32 frag_len; int frag_type, frag_inflight;
   u8 scratch[WS_MAX_MSG];
 } sendspin_t;
