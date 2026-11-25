@@ -43,7 +43,7 @@ fits the console properly. Verified on an original Wii against Music Assistant.
   playback starts immediately. Check the other player's `required_lead_time_ms`
   if the wait is long; it is not set by the Wii.
 
-## v1.6.1 — 2026-11-25
+## v1.6.0 — 2026-11-25
 
 Feature release. Pair your Wii with a six-digit code shown on the TV, and a
 menu-driven interface with selectable colour themes. Verified on an original
