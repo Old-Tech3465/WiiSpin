@@ -475,7 +475,11 @@ int main(void) {
         beat_seen = vv.beat_count;
         if (!pair_hold) disc_led_beat(vv.downbeat);
       }
+      /* stream ended / visualizer closed / pairing hold -> LED dark */
       if (!vv.active || pair_hold) disc_led_off();
+      /* Paint the bars at 20 Hz, not at the 4 Hz full-page rate. No-ops
+       * while the menu or the pairing-code screen is showing. */
+      if (!pair_hold) ui_draw_live(&vv, ss.pair.code_packed);
     }
 
     if (dirty || (frame % 15) == 0) {

@@ -509,6 +509,13 @@ void ui_draw(const ui_view_t *v) {
   else draw_player(v);
 }
 
+void ui_draw_live(const viz_view_t *v, u32 code_packed) {
+  if (menu_open || (code_packed & (1u << 24))) return;
+  if (!v->active) return;
+  draw_spectrum(v);
+  draw_level(v);
+}
+
 /* ---- input ---- */
 
 u32 ui_input(u32 down, u32 code_packed) {

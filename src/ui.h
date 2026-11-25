@@ -67,6 +67,12 @@ void ui_close_menu(void);
 void ui_clear(void);
 void ui_draw(const ui_view_t *v);
 
+/* Fast partial redraw of the spectrum and level rows. Call at ~20 Hz,
+ * independent of the full-page redraw. Draws only when the player screen is
+ * the visible view: the menu and the pairing-code screen own those rows, so
+ * it does nothing then. */
+void ui_draw_live(const viz_view_t *v, u32 code_packed);
+
 /* Boot / discovery lines, before the main loop starts. */
 void ui_boot(int row, const char *fmt, ...);
 void ui_search(s64 elapsed_us);
