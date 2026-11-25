@@ -709,11 +709,17 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
   else if (!strcmp(type, "server/pair-finalize")) {
     if (ss->psk_staged) {
       identity_pair(ss->id, ss->server_id, ss->pending_psk);
-      identity_save(ss->id);
+      int saved = identity_save(ss->id);
       ss->psk_staged = 0;
       ss->pairing_pending = 0;
       pairing_on_finalize_ack(&ss->pair);
-      set_status(ss, "Paired with %s", ss->server_name);
+      if (saved < 0) {
+        log_printf("pairing: identity.json write FAILED - will not survive reboot");
+        set_status(ss, "Paired, but saving to SD failed");
+      } else {
+        log_printf("pairing: saved to identity.json (%d pairings)", ss->id->npairings);
+        set_status(ss, "Paired with %s", ss->server_name);
+      }
     }
   }
   else if (!strcmp(type, "server/unpair")) {
