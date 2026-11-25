@@ -11,7 +11,4 @@ f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.c sha2
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha256.h sha256.h
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.c sha1.c
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha1.h sha1.h
-# SHA-512 for CPACE-X25519-SHA512 (pairing code). Kept in its own translation
-# unit: sha512.h and sha256.h both typedef WORD, at different widths.
-f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha512.c sha512.c
-f https://raw.githubusercontent.com/B-Con/crypto-algorithms/master/sha512.h sha512.h
+# SHA-512 and HMAC-SHA-512 live in src/hash512.c: B-Con's repo has no sha512.c.
