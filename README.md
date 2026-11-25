@@ -9,7 +9,7 @@ fades in time with the music.
 Verified on two consoles, synchronised alongside two other speakers.
 
 ```
-  SENDSPIN  Wii Player 1.6.0                             [B] Menu
+  SENDSPIN  Wii Player 1.6.1                             [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -81,7 +81,7 @@ Press **B** for the setup menu:
 
 ## Install
 
-1. Download `sendspin-wii-v1.6.0.zip` from [Releases](../../releases).
+1. Download `sendspin-wii-v1.6.1.zip` from [Releases](../../releases).
 2. Extract to the **root** of your SD card so you get:
 
 ```
@@ -273,6 +273,12 @@ project**; they are credited as mechanism references only.
   mDNS falls back to a TCP probe of port 8927 — the hint host first, then a
   paced /24 sweep. Port and path are assumed to be the spec defaults.
 - **LED** is unavailable on Wii Mini, vWii and Dolphin.
+- **Joining a group can wait before audio starts.** Sendspin uses one
+  send-ahead for the whole group, equal to the largest any member requests.
+  If another player asks for a big lead the Wii inherits it and holds silence
+  until the first chunk's timestamp — playing sooner would be out of sync.
+  Solo playback starts immediately. Check the other player's
+  `required_lead_time_ms` if the wait is long.
 
 ## Building
 
@@ -297,7 +303,7 @@ make                       # -> sendspin-wii.dol
 Tag a release to produce the SD-ready zip:
 
 ```bash
-git tag v1.6.0 && git push origin v1.6.0
+git tag v1.6.1 && git push origin v1.6.1
 ```
 
 There are no vendored binaries. Everything except the four fetched third-party

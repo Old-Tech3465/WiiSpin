@@ -324,7 +324,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   ui_init(UI_THEME_GREEN, 1);
   ui_clear();
-  ui_boot(1, "SENDSPIN  Wii Player 1.6.0");
+  ui_boot(1, "SENDSPIN  Wii Player 1.6.1");
   ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {
@@ -337,7 +337,7 @@ int main(void) {
   log_open();
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
-  log_printf("build 1.6.0: six-digit pairing, menu UI, colour themes");
+  log_printf("build 1.6.1: six-digit pairing, menu UI, colour themes");
   log_printf("config: url=%s latency_us=%d ui_theme=%s viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
              cfg.viz_color, cfg.disc_light);

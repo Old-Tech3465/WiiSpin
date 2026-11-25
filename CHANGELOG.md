@@ -1,6 +1,49 @@
 # Changelog
 
-## v1.6.0 — 2026-11-25
+## v1.6.1 — 2026-11-25
+
+Patch release. Grouped playback no longer discards audio, and the setup menu
+fits the console properly. Verified on an original Wii against Music Assistant.
+
+### Fixes
+
+- **Grouped playback no longer throws audio away.** Chunks more than 3 s ahead
+  were discarded, so joining a group whose send-ahead is larger than the Wii's
+  left the player silent with an empty queue (`A=200`, `q=0`) until the wall
+  clock caught up. The scheduling horizon now allows the group lead; the buffer
+  capacity check in `audio_enqueue` remains the overflow guard. The same join
+  now logs `A=0` with a full queue.
+- **The setup box fits the screen.** The frame was 78 columns wide printed at
+  column 1, putting its right `|` on the console's last column. Writing there
+  wraps, and wrapping on the bottom rows scrolls — which clipped the right
+  border and shifted the whole frame up. The grid is now measured with
+  `CON_GetMetrics()` instead of assumed, every frame stays one column and one
+  row inside the edge, and menu rows derive from the measured bottom.
+- **Menu text no longer wipes the left border.** `box_row` printed the frame and
+  then reprinted the inner text one column over to colour it; the console maps
+  both columns to the same cell, so the reprint erased the `|` on every row that
+  had text. Borders and text are now one string printed once.
+- **Release notes show only the newest entry.** The release body was the whole
+  changelog; it is now the top `## ` section, falling back to the full file if
+  no section is found.
+
+### Diagnostics
+
+- Ahead-drop log lines carry the chunk's own `send_ahead`, the applied output
+  delay and the current clock drift, so a server genuinely sending far ahead is
+  distinguishable from a client mis-computing the local time.
+- The measured console grid is logged once at boot.
+
+### Known limitations
+
+- **Joining a group can wait before audio starts.** Sendspin uses one
+  send-ahead for the whole group, equal to the largest any member requests. If
+  another player asks for a big lead the Wii inherits it and holds silence until
+  the first chunk's timestamp — playing sooner would be out of sync. Solo
+  playback starts immediately. Check the other player's `required_lead_time_ms`
+  if the wait is long; it is not set by the Wii.
+
+## v1.6.1 — 2026-11-25
 
 Feature release. Pair your Wii with a six-digit code shown on the TV, and a
 menu-driven interface with selectable colour themes. Verified on an original
@@ -31,9 +74,9 @@ Wii against Music Assistant.
   since a handshake is 1, not 0. Music Assistant silently discards a lower
   index as a superseded attempt, which left both sides waiting forever with
   no error. This also affected the older token pairing flow.
-- The client now checks whether `identity.json` was actually written and
-  logs the pairing count, so "Paired" cannot be reported for a pairing that
-  would not survive a reboot.
+- The client checks whether `identity.json` was actually written and logs the
+  pairing count, so "Paired" cannot be reported for a pairing that would not
+  survive a reboot.
 
 ### Menu-driven interface
 
