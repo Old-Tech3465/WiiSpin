@@ -448,20 +448,17 @@ static void handle_server_state(sendspin_t *ss, const cJSON *p) {
 }
 
 static void handle_group_update(sendspin_t *ss, const cJSON *p) {
-  const char *gid = jstr(p, "group_id", "");
-  if (gid[0]) {
-  int ok = strlen(gid) == 43;
-  for (int i = 0; ok && gid[i]; i++) {
-  char c = gid[i];
-  if (!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_')) ok = 0;
-  }
-  if (!ok) { fatal(ss, "group/update: bad group_id"); return; }
-  }
   const char *st = jstr(p, "playback_state", "");
   if (st[0]) snprintf(ss->playback_state, sizeof ss->playback_state, "%s", st);
   const char *gn = jstr(p, "group_name", "");
   if (gn[0]) snprintf(ss->group_name, sizeof ss->group_name, "%s", gn);
-  log_printf("group: state=%s name=%s", ss->playback_state, ss->group_name);
+  /* The spec wants a 43-char base64url group_id and says to close on anything
+   * else. Music Assistant does not send that, and we never route on this
+   * field, so log it and keep playing instead of dropping the session. */
+  const char *gid = jstr(p, "group_id", "");
+  log_printf("group: state=%s name=%s id=%.48s (%u chars)",
+             ss->playback_state, ss->group_name, gid[0] ? gid : "-",
+             (unsigned)strlen(gid));
 }
 
 s64 sendspin_position_ms(const sendspin_t *ss) {
