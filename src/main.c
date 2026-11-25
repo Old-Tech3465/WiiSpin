@@ -7,19 +7,16 @@
 #include "crypto.h"
 #include "identity.h"
 #include "log.h"
+#include "ui.h"
 #include <console.h>
 #include <fat.h>
 #include <ogc/if_config.h>
 #include <wiiuse/wpad.h>
 #include <unistd.h>
-#include <stdarg.h>
 #include <strings.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
-#define SPEC_ROWS 7
-#define SPEC_TOP  16
-#define SPEC_BINS VIZ_DEF_BINS
 #define SAVE_DEBOUNCE_US 2000000
 
 static void *xfb;
@@ -35,7 +32,7 @@ static char discovery_info[96] = "manual";
 /* Deferred SD writes (main thread). id is only edited here while the net
  * thread is down; config.txt is main-only, so it is safe any time. */
 static s64 id_save_due, cfg_save_due;
-static void save_config(void);   /* forward decl: defined below */
+static void save_config(void);
 static void id_save_defer(void)  { id_save_due  = now_us() + SAVE_DEBOUNCE_US; }
 static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
 static void flush_deferred_saves(void) {
@@ -43,12 +40,8 @@ static void flush_deferred_saves(void) {
   if (cfg_save_due) { cfg_save_due = 0; save_config(); }
 }
 
-/* Edge detector only - no on-screen beat counter any more. */
+/* Edge detector only - no on-screen beat counter. */
 static u32 beat_seen;
-
-/* Pairing token is a credential: hidden by default, revealed for 60 s. */
-static int show_token;
-static s64 token_until;
 
 /* Out-channel hold: while a pairing window is open the spec requires
  * suspending server-driven output. Main thread only. */
@@ -57,11 +50,12 @@ static int pair_hold;
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
   int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
+  int ui_theme;
 } config_t;
 
 static config_t cfg = {
   "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1
+  AUDIO_LATENCY_DEFAULT_US, 1, 1, UI_THEME_GREEN
 };
 
 #define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
@@ -72,14 +66,16 @@ static void save_config(void) {
   fprintf(f, "# Sendspin Wii player configuration\n"
     "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-    "# viz_color       -> 1 ANSI colour bars, 0 plain ASCII\n"
+    "# ui_theme        -> green | amber | blue | mono\n"
+    "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
     "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
-    "#                    Hold B + tap 2 toggles it, hold + tap - tests it.\n"
+    "#                    All of these are also editable from the B menu.\n"
     "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
-    "viz_color=%d\ndisc_light=%d\n",
+    "ui_theme=%s\nviz_color=%d\ndisc_light=%d\n",
     cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-    cfg.auto_reconnect, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+    cfg.auto_reconnect, cfg.latency_us,
+    ui_theme_name(cfg.ui_theme), cfg.viz_color, cfg.disc_light);
   fclose(f);
 }
 
@@ -99,6 +95,7 @@ static void load_config(void) {
     else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
+    else if (!strcmp(k, "ui_theme")) cfg.ui_theme = ui_theme_parse(v);
     else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
     else if (!strcmp(k, "disc_light")) cfg.disc_light = atoi(v);
   }
@@ -107,22 +104,6 @@ static void load_config(void) {
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
 }
 
-static void row(int r, const char *fmt, ...) {
-  char buf[200];
-  va_list ap; va_start(ap, fmt);
-  vsnprintf(buf, sizeof buf, fmt, ap);
-  va_end(ap);
-  printf("\x1b[%d;0H%-79.79s", r, buf);
-}
-static void blank(int r) { row(r, "%s", ""); }
-static void rule(int r) {
-  row(r, "  ------------------------------------------------------------------------");
-}
-static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
-static const char *led_state(void) {
-  if (!disc_led_available()) return "n/a";
-  return disc_led_enabled() ? "on" : "off";
-}
 static u32 stack_free_bytes(void) {
   u32 i = 0;
   while (i < NET_STACK_SZ && net_stack[i] == STACK_FILL) i++;
@@ -137,10 +118,7 @@ static int discovery_poll(void) {
   u32 b = WPAD_ButtonsDown(0);
   if (b & WPAD_BUTTON_HOME) return 1;
   if (b & WPAD_BUTTON_A) return 2;
-  static u32 spin;
-  s64 el = (now_us() - disc_start_us) / 1000000;
-  row(4, "  Searching for a Sendspin server %c  (%lld s)",
-      "|/-\\"[spin++ & 3], (long long)el);
+  ui_search(now_us() - disc_start_us);
   return 0;
 }
 
@@ -160,8 +138,8 @@ static int resolve_server(void) {
   if (n > 0 && n < (int)sizeof hint) { memcpy(hint, h, n); hint[n] = 0; }
 
   disc_start_us = now_us();
-  row(4, "  Searching for a Sendspin server...");
-  row(5, "  A = skip to fallback    HOME = exit");
+  ui_boot(4, "Searching for a Sendspin server...");
+  ui_boot(5, "A = skip to fallback    HOME = exit");
   mdns_result_t m;
   int rc = mdns_find_sendspin(&m, 12000, hint, ip_str, discovery_poll);
   if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }
@@ -182,7 +160,6 @@ static int resolve_server(void) {
 /* Returns 0 = thread started, 1 = user pressed HOME during discovery. */
 static int start_session(void) {
   if (resolve_server()) return 1;
-  /* Flush deferred main-thread saves before the net thread takes over id. */
   flush_deferred_saves();
   snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
@@ -211,172 +188,125 @@ static s64 backoff_us(int attempts) {
   return (ms + (gettick() % 500)) * 1000;
 }
 
-static void fmt_time(s64 ms, char *out, size_t cap) {
-  if (ms < 0) { snprintf(out, cap, "--:--"); return; }
-  s64 total_s = ms / 1000;
-  int mins = (int)(total_s / 60);
-  int secs = (int)(total_s % 60);
-  if (mins > 999) mins = 999;
-  snprintf(out, cap, "%d:%02d", mins, secs);
+/* ---- action handlers: every side effect lives here, not in ui.c ---- */
+
+static void do_volume(int delta, char *msg, size_t cap, s64 *until) {
+  int v = ss.volume + delta;
+  if (v < 0) v = 0;
+  if (v > 100) v = 100;
+  if (v == ss.volume) return;
+  ss.volume = v;
+  if (!pair_hold) audio_set_gain(v, ss.muted);
+  if (!ss.thread_done) ss.cmd_volume = v;
+  else { id.volume = v; id_save_defer(); }
+  snprintf(msg, cap, "Volume %d%%", v);
+  *until = now_us() + 2000000;
 }
 
-static void position_line(char *out, size_t cap) {
-  s64 pos = sendspin_position_ms(&ss);
-  if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
-  s64 dur = ss.meta_cur.duration_ms;
-  char a[16], b[16], bar[20];
-  fmt_time(pos, a, sizeof a);
-  fmt_time(dur > 0 ? dur : -1, b, sizeof b);
-  const int n = 16;
-  int filled = (dur > 0) ? (int)((pos * n) / dur) : 0;
-  if (filled < 0) filled = 0;
-  if (filled > n) filled = n;
-  for (int i = 0; i < n; i++) bar[i] = (i < filled) ? '#' : '-';
-  bar[n] = 0;
-  snprintf(out, cap, "%.7s / %.7s [%.16s]", a, b, bar);
+static void do_mute(char *msg, size_t cap, s64 *until) {
+  int m = !ss.muted;
+  ss.muted = m;
+  if (!pair_hold) audio_set_gain(ss.volume, m);
+  if (!ss.thread_done) ss.cmd_mute = m;
+  else { id.muted = m; id_save_defer(); }
+  snprintf(msg, cap, "%s", m ? "Muted" : "Unmuted");
+  *until = now_us() + 2000000;
 }
 
-static void draw_spectrum(const viz_view_t *v) {
-  for (int r = 0; r < SPEC_ROWS; r++) {
-    int from_bottom = SPEC_ROWS - r;
-    printf("\x1b[%d;1H", SPEC_TOP + r);
-    for (int i = 0; i < SPEC_BINS; i++) {
-      int val = (i < v->n_bins) ? v->bins[i] : 0;
-      int pk  = (i < v->n_bins) ? v->peak[i] : 0;
-      int h  = (val * SPEC_ROWS + 32767) / 65535;
-      int ph = (pk  * SPEC_ROWS + 32767) / 65535;
-      if (h >= from_bottom) {
-        if (cfg.viz_color) {
-          const char *c = (from_bottom >= SPEC_ROWS) ? "\x1b[92m" : "\x1b[32m";
-          printf("%s## ", c);
-        } else printf("## ");
-      } else if (ph == from_bottom && ph > 0) {
-        if (cfg.viz_color) printf("\x1b[97m-- ");
-        else printf("-- ");
-      } else printf("   ");
-    }
-    if (cfg.viz_color) printf("\x1b[0m ");
-    else printf(" ");
-  }
+static void do_delay(int delta, char *msg, size_t cap, s64 *until) {
+  int d = ss.output_delay_ms + delta;
+  if (d < 0) d = 0;
+  if (d > 5000) d = 5000;
+  if (d == ss.output_delay_ms) return;
+  int old = ss.output_delay_ms;
+  ss.output_delay_ms = d;
+  audio_shift_targets((s64)(old - d) * 1000);
+  log_printf("menu output delay %d -> %d ms", old, d);
+  if (!ss.thread_done) ss.cmd_delay = d;
+  else { id.output_delay_ms = d; id_save_defer(); }
+  snprintf(msg, cap, "Output delay %d ms", d);
+  *until = now_us() + 2000000;
 }
 
-static void draw_level(const viz_view_t *v) {
-  char bar[24], pk[8];
-  const int n = 20, pn = 5;
-  int f = (v->loudness * n + 32767) / 65535;
-  if (f > n) f = n;
-  for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
-  bar[n] = 0;
-  int pf = (v->peak_flash * pn + 127) / 255;
-  if (pf > pn) pf = pn;
-  for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
-  pk[pn] = 0;
-  row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz",
-      bar, v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ',
-      pk, (unsigned)v->f_hz);
+static void do_latency(int delta, char *msg, size_t cap, s64 *until) {
+  int us = cfg.latency_us + delta;
+  if (us < 0) us = 0;
+  if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
+  if (us == cfg.latency_us) return;
+  cfg.latency_us = us;
+  audio_set_latency_us(us);
+  cfg_save_defer();
+  snprintf(msg, cap, "Wii latency %d.%03d ms", us / 1000, us % 1000);
+  *until = now_us() + 2000000;
 }
 
-static void draw_player(const char *msg, const viz_view_t *v) {
-  audio_stats_t as; audio_get_stats(&as);
-  char pos[80], code[8];
-  int hm = ss.meta_cur.valid;
-  position_line(pos, sizeof pos);
-  pairing_format_code(ss.pair.code_packed, code);
-  row(1, "  SENDSPIN  Wii Player 1.5.1                            [B] Setup");
-  rule(2);
-  row(3, "  NOW PLAYING");
-  row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
-  row(5, "    Artist    %s", hm ? dash(ss.meta_cur.artist) : "");
-  row(6, "    Album     %s", hm ? dash(ss.meta_cur.album) : "");
-  row(7, "    Position  %s", hm ? pos : "");
-  blank(8);
-  row(9,  "    Server    %-24s  State  %s", ss.server_name, ss.playback_state);
-  row(10, "    Group     %s", dash(ss.group_name));
-  row(11, "    Vol %3d%%%s   Delay %d ms   Buf %lu kB   Clk %s",
-      ss.volume, ss.muted ? " MUTE" : "     ", ss.output_delay_ms,
-      (unsigned long)(as.queued_bytes / 1024), ss.clock_synced ? "ok" : "..");
-  row(12, "    %s", ss.status);
-  if (code[0]) row(13, "  PAIRING CODE  %s   enter it in Music Assistant", code);
-  else if (pair_hold) row(13, "  Pairing window open - B+A closes it");
-  else row(13, "  %s", msg);
-  blank(14);
-  if (v->active && !pair_hold) {
-    row(15, "  SPECTRUM  %d bins / %d Hz   disc LED %s",
-        v->n_bins, v->rate_max, led_state());
-    draw_spectrum(v);
-    draw_level(v);
-  } else {
-    row(15, "  SPECTRUM  %s   disc LED %s",
-        pair_hold ? "paused for pairing" : (ss.viz_role ? "waiting..." : "role off"),
-        led_state());
-    for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
-    blank(23);
-  }
-  row(24, "  +/- vol  1 mute  2 stats  B+A pair  B+2 LED  A recon  HOME");
+static void do_theme(int dir, char *msg, size_t cap, s64 *until) {
+  int t = (ui_theme_get() + dir + UI_THEME_COUNT) % UI_THEME_COUNT;
+  ui_set_theme(t);
+  cfg.ui_theme = t;
+  cfg_save_defer();
+  ui_clear();
+  log_printf("ui theme -> %s", ui_theme_name(t));
+  snprintf(msg, cap, "Theme: %s", ui_theme_name(t));
+  *until = now_us() + 2000000;
 }
 
-static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
-                       const char *msg, const viz_view_t *v) {
-  audio_stats_t as; audio_get_stats(&as);
-  char token[112], code[8];
-  identity_token(&id, token);
-  pairing_format_code(ss.pair.code_packed, code);
-  s64 err = ss.clock_error_us;
-  if (err < 0) err = 0;
-  row(1,  "  SETUP & DIAGNOSTICS                                  [B] Player");
-  rule(2);
-  row(3,  "  SERVER");
-  row(4,  "    URL        %s", resolved_url);
-  row(5,  "    Discovery  %-22s Cred %-4s", discovery_info, ss.category);
-  row(6,  "    Roles      %s", ss.roles);
-  blank(7);
-  row(8,  "  CLOCK");
-  row(9,  "    Offset %lld s   Drift %lld ppm   Error %lld.%02lld ms",
-      (long long)(ss.clock_offset_us / 1000000), (long long)ss.clock_drift_ppm,
-      (long long)(err / 1000), (long long)((err % 1000) / 10));
-  row(10, "    Synced %-4s   IP %s   Paired %d",
-      ss.clock_synced ? "yes" : "no", ip_str, id.npairings);
-  blank(11);
-  row(12, "  AUDIO / VISUALIZER / DISC LED");
-  row(13, "    Played %lu   Late %lu   Gaps %lu   Underrun %lu",
-      (unsigned long)as.played_chunks, (unsigned long)as.late_frames,
-      (unsigned long)as.gap_frames, (unsigned long)as.underrun_frames);
-  row(14, "    Viz rx %lu drop %lu late %lu   LED %s",
-      (unsigned long)v->rx, (unsigned long)v->dropped,
-      (unsigned long)v->late, led_state());
-  row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
-      (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
-      (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
-  if (code[0]) {
-    row(16, "  PAIRING  -  enter this code in Music Assistant");
-    row(17, "                  %s", code);
-    row(18, "    Output is paused while the code is shown.");
-    row(19, "    B+A cancels pairing");
+static void do_viz_color(char *msg, size_t cap, s64 *until) {
+  cfg.viz_color = !cfg.viz_color;
+  ui_set_viz_color(cfg.viz_color);
+  cfg_save_defer();
+  snprintf(msg, cap, "Spectrum %s", cfg.viz_color ? "colour" : "plain");
+  *until = now_us() + 2000000;
+}
+
+static void do_led_toggle(char *msg, size_t cap, s64 *until) {
+  cfg.disc_light = !cfg.disc_light;
+  if (cfg.disc_light) disc_led_init();
+  disc_led_set_enabled(cfg.disc_light);
+  cfg_save_defer();
+  log_printf("disc LED toggled: %d", cfg.disc_light);
+  snprintf(msg, cap, "Disc LED %s%s", cfg.disc_light ? "ON" : "OFF",
+           disc_led_available() ? "" : " (no slot LED here)");
+  *until = now_us() + 3000000;
+}
+
+static void do_pair_toggle(char *msg, size_t cap, s64 *until) {
+  if (ss.thread_done) {
+    snprintf(msg, cap, "Connect to the server before pairing");
   } else if (ss.pair.ui_window) {
-    row(16, "  PAIRING  -  window open");
-    row(17, "    Client ID  %s", id.client_id);
-    row(18, "    In Music Assistant choose Pair device, then pairing code.");
-    row(19, "    B+A closes the window");
-  } else if (show_token && now_us() < token_until) {
-    s64 secs = (token_until - now_us() + 999999) / 1000000;
-    row(16, "  PAIRING  -  enter this token in Music Assistant (%lld s)",
-        (long long)secs);
-    row(17, "    Client ID  %s", id.client_id);
-    row(18, "    %.74s", token);
-    row(19, "    %s", token + 74);
+    ss.cmd_pair_cancel = 1;
+    snprintf(msg, cap, "Closing the pairing window");
   } else {
-    row(16, "  PAIRING");
-    row(17, "    Client ID  %s", id.client_id);
-    row(18, "    B+A pairs with a 6-digit code.  B+1 shows the long token.");
-    row(19, "    Unpaired access: %s",
-        cfg.allow_unpaired ? "enabled" : "disabled - pairing required");
+    ss.cmd_pair_open = 1;
+    snprintf(msg, cap, "Opening the pairing window");
   }
-  blank(20);
-  row(21, "    B+A pair   B+1 token   B+2 LED on/off   +&- LED test");
-  if (msg[0]) row(22, "  %s", msg);
-  else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
-  row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
-  row(24, "  Log sd:/apps/sendspin-wii/log.txt");
+  log_printf("pairing gesture: %s", msg);
+  *until = now_us() + 4000000;
+}
+
+static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
+  audio_stats_t a; audio_get_stats(&a);
+  log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
+    (unsigned long)a.dma_calls, (unsigned long)a.queued_bytes,
+    (unsigned long)a.queued_chunks, (unsigned long)a.played_chunks,
+    (unsigned long)a.late_frames, (unsigned long)a.gap_frames,
+    (unsigned long)a.underrun_frames);
+  log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu late=%lu",
+    (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
+    (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
+    (unsigned long)vv->rx, (unsigned long)vv->dropped, (unsigned long)vv->late);
+  log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
+    disc_led_available(), disc_led_ready(), disc_led_enabled(),
+    resolved_url, ss.output_delay_ms, audio_get_latency_us());
+  log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s",
+    ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged,
+    ui_theme_name(ui_theme_get()));
+  log_printf("USER STATS: stk=%lu heap=%lu",
+    (unsigned long)stack_free_bytes(),
+    (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
+  log_flush();
+  snprintf(msg, cap, "Stats written to log.txt");
+  *until = now_us() + 3000000;
 }
 
 int main(void) {
@@ -384,20 +314,21 @@ int main(void) {
   WPAD_Init();
   rmode = VIDEO_GetPreferredMode(NULL);
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
-  CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight, rmode->fbWidth * VI_DISPLAY_PIX_SZ);
+  CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
+           rmode->fbWidth * VI_DISPLAY_PIX_SZ);
   VIDEO_Configure(rmode);
   VIDEO_SetNextFramebuffer(xfb);
   VIDEO_SetBlack(FALSE);
   VIDEO_Flush();
   VIDEO_WaitVSync();
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
-  printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.5.1");
-  rule(2);
-  row(4, "  Starting up...");
+  ui_init(UI_THEME_GREEN, 1);
+  ui_clear();
+  ui_boot(1, "SENDSPIN  Wii Player 1.5.1");
+  ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {
-    row(4, "  SD card / FAT init failed. Insert the card, HOME to exit.");
+    ui_boot(4, "SD card / FAT init failed. Insert the card, HOME to exit.");
     for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
   }
@@ -405,23 +336,25 @@ int main(void) {
   load_config();
   log_open();
   viz_init();
-  log_printf("build 1.5.1: six-digit pairing code, cancellable discovery");
-  log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
-             cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
+  ui_init(cfg.ui_theme, cfg.viz_color);
+  log_printf("build 1.5.1: menu UI, colour themes, six-digit pairing");
+  log_printf("config: url=%s latency_us=%d ui_theme=%s viz_color=%d disc_light=%d",
+             cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
+             cfg.viz_color, cfg.disc_light);
 
   if (cfg.disc_light && disc_led_available()) disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
   if (!disc_led_available())
     log_printf("disc led: unavailable on this platform");
   else if (!cfg.disc_light)
-    log_printf("disc led: off; hold B + tap 2 to enable");
+    log_printf("disc led: off; enable it from the B menu");
 
-  row(4, "  Collecting entropy for the device key...");
+  ui_boot(4, "Collecting entropy for the device key...");
   rand_init();
   if (identity_load(&id) < 0) {
     log_printf("FATAL: identity storage error");
     log_flush();
-    row(4, "  Identity storage error on SD card. HOME to exit.");
+    ui_boot(4, "Identity storage error on SD card. HOME to exit.");
     for (;;) { VIDEO_WaitVSync(); WPAD_ScanPads();
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) {
         disc_led_shutdown(); log_close(); return 0;
@@ -434,30 +367,30 @@ int main(void) {
   audio_init();
   audio_set_latency_us(cfg.latency_us);
 
-  row(4, "  Initializing network (DHCP)...");
+  ui_boot(4, "Initializing network (DHCP)...");
   char mask[16], gw[16];
   for (;;) {
     int rc = if_config(ip_str, mask, gw, true, 10);
     log_printf("if_config rc=%d ip=%s mask=%s gw=%s", rc, ip_str, mask, gw);
     if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) break;
-    row(4, "  Network init failed.   A = retry,   HOME = exit.");
+    ui_boot(4, "Network init failed.   A = retry,   HOME = exit.");
     for (;;) {
       VIDEO_WaitVSync(); WPAD_ScanPads();
       u32 b = WPAD_ButtonsDown(0);
       if (b & WPAD_BUTTON_HOME) { disc_led_shutdown(); log_close(); return 0; }
       if (b & WPAD_BUTTON_A) break;
     }
-    row(4, "  Initializing network (DHCP)...");
+    ui_boot(4, "Initializing network (DHCP)...");
   }
 
-  printf("\x1b[2J");
+  ui_clear();
   if (start_session()) {
     log_printf("HOME during discovery - exiting");
     disc_led_shutdown(); audio_shutdown(); log_close();
     return 0;
   }
 
-  int attempts = 0, manual = 0, was_ready = 0, user_exit = 0, page = 0;
+  int attempts = 0, manual = 0, was_ready = 0, user_exit = 0;
   s64 next_try = 0;
   u32 frame = 0, last_dma = 0, stack_low = NET_STACK_SZ, heap_low = 0xFFFFFFFFu;
   u32 heap_free = 0, stk = NET_STACK_SZ;
@@ -467,142 +400,36 @@ int main(void) {
 
   for (;;) {
     WPAD_ScanPads();
-    u32 b = WPAD_ButtonsDown(0);
-    u32 held = WPAD_ButtonsHeld(0);
+    u32 down = WPAD_ButtonsDown(0);
     int dirty = 0;
 
-    /* Hold B + tap 2: toggle disc-LED beat pulsing. Swallow the 2 bit. */
-    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_2)) {
-      cfg.disc_light = !cfg.disc_light;
-      if (cfg.disc_light) disc_led_init();
-      disc_led_set_enabled(cfg.disc_light);
-      cfg_save_defer();
-      snprintf(msg, sizeof msg, "Disc LED %s%s",
-               cfg.disc_light ? "ON" : "OFF",
-               disc_led_available() ? "" : " (no slot LED here)");
-      msg_until = now_us() + 4000000;
-      log_printf("disc LED toggled: %s", msg);
-      b &= ~WPAD_BUTTON_2;
-      dirty = 1;
-    }
-
-    /* Hold B + tap 1: reveal the pairing token for 60 s. Swallow the 1 bit
-     * so it doesn't also toggle mute. */
-    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_1)) {
-      show_token = 1;
-      token_until = now_us() + 60000000;
-      log_printf("pairing token revealed for 60 s");
-      b &= ~WPAD_BUTTON_1;
-      dirty = 1;
-    }
-
-    /* Hold B + tap A: open or close the six-digit pairing window. The
-     * gesture is what the spec's forged-emission rule requires; the server
-     * cannot fake it. Swallow the A bit so it doesn't also reconnect. */
-    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_A)) {
-      if (ss.thread_done) {
-        snprintf(msg, sizeof msg, "Connect to the server before pairing");
-      } else if (ss.pair.ui_window) {
-        ss.cmd_pair_cancel = 1;
-        snprintf(msg, sizeof msg, "Closing the pairing window");
-      } else {
-        ss.cmd_pair_open = 1;
-        snprintf(msg, sizeof msg, "Opening the pairing window");
-      }
-      msg_until = now_us() + 4000000;
-      log_printf("pairing gesture: %s", msg);
-      b &= ~WPAD_BUTTON_A;
-      dirty = 1;
-    }
-
-    /* Hold + and tap - (or reverse): 1 s full-brightness hardware probe. */
-    if (((held & WPAD_BUTTON_PLUS) && (b & WPAD_BUTTON_MINUS)) ||
-        ((held & WPAD_BUTTON_MINUS) && (b & WPAD_BUTTON_PLUS))) {
+    u32 act = ui_input(down, ss.pair.code_packed);
+    if (act & UI_DIRTY) dirty = 1;
+    if (act & UI_EXIT) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+    if (act & UI_VOL_UP)   { do_volume(5, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_VOL_DOWN) { do_volume(-5, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_MUTE)     { do_mute(msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_DELAY_UP)   { do_delay(10, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_DELAY_DOWN) { do_delay(-10, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_LAT_UP)   { do_latency(250, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_LAT_DOWN) { do_latency(-250, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_THEME_NEXT) { do_theme(1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_THEME_PREV) { do_theme(-1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_VIZ_TOGGLE) { do_viz_color(msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_LED_TOGGLE) { do_led_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_LED_TEST) {
       disc_led_test();
       snprintf(msg, sizeof msg, "LED test: %s",
                disc_led_ready() ? "1 s pulse" : "unavailable");
       msg_until = now_us() + 3000000;
-      b &= ~(WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS);
       dirty = 1;
     }
-
-    if (b & WPAD_BUTTON_HOME) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
-    if (b & WPAD_BUTTON_B) { page ^= 1; printf("\x1b[2J"); frame = 0; dirty = 1; }
-
-    if (b & (WPAD_BUTTON_PLUS | WPAD_BUTTON_MINUS)) {
-      int v = ss.volume + ((b & WPAD_BUTTON_PLUS) ? 5 : -5);
-      if (v < 0) v = 0;
-      if (v > 100) v = 100;
-      ss.volume = v;
-      if (!pair_hold) audio_set_gain(v, ss.muted);
-      if (!ss.thread_done) ss.cmd_volume = v;
-      else { id.volume = v; id_save_defer(); }
-      dirty = 1;
-    }
-    if (b & WPAD_BUTTON_1) {
-      int m = !ss.muted;
-      ss.muted = m;
-      if (!pair_hold) audio_set_gain(ss.volume, m);
-      if (!ss.thread_done) ss.cmd_mute = m;
-      else { id.muted = m; id_save_defer(); }
-      dirty = 1;
-    }
-    if (b & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
-      int d = ss.output_delay_ms + ((b & WPAD_BUTTON_RIGHT) ? 10 : -10);
-      if (d < 0) d = 0;
-      if (d > 5000) d = 5000;
-      if (d != ss.output_delay_ms) {
-        int old = ss.output_delay_ms;
-        ss.output_delay_ms = d;
-        audio_shift_targets((s64)(old - d) * 1000);
-        log_printf("Wiimote output delay %d -> %d ms", old, d);
-        if (!ss.thread_done) ss.cmd_delay = d;
-        else { id.output_delay_ms = d; id_save_defer(); }
-        snprintf(msg, sizeof msg, "Output delay %d ms", d);
-        msg_until = now_us() + 3000000;
-      }
-      dirty = 1;
-    }
-    if (b & (WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
-      int us = cfg.latency_us + ((b & WPAD_BUTTON_UP) ? 250 : -250);
-      if (us < 0) us = 0;
-      if (us > AUDIO_LATENCY_MAX_US) us = AUDIO_LATENCY_MAX_US;
-      if (us != cfg.latency_us) {
-        cfg.latency_us = us;
-        audio_set_latency_us(us);
-        cfg_save_defer();
-        snprintf(msg, sizeof msg, "Wii latency %d.%03d ms saved", us / 1000, us % 1000);
-        msg_until = now_us() + 3000000;
-      }
-      dirty = 1;
-    }
-    if (b & WPAD_BUTTON_2) {
-      audio_stats_t a2; audio_get_stats(&a2);
-      log_printf("USER STATS: dma=%lu q=%lu/%lu played=%lu lateF=%lu gap=%lu und=%lu",
-        (unsigned long)a2.dma_calls, (unsigned long)a2.queued_bytes,
-        (unsigned long)a2.queued_chunks, (unsigned long)a2.played_chunks,
-        (unsigned long)a2.late_frames, (unsigned long)a2.gap_frames,
-        (unsigned long)a2.underrun_frames);
-      log_printf("USER STATS: drops L=%lu A=%lu O=%lu C=%lu | viz rx=%lu drop=%lu late=%lu",
-        (unsigned long)ss.drop_late, (unsigned long)ss.drop_ahead,
-        (unsigned long)ss.drop_order, (unsigned long)ss.drop_cap,
-        (unsigned long)vv.rx, (unsigned long)vv.dropped, (unsigned long)vv.late);
-      log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
-        disc_led_available(), disc_led_ready(), disc_led_enabled(),
-        resolved_url, ss.output_delay_ms, audio_get_latency_us());
-      log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d",
-        ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged);
-      log_printf("USER STATS: stk=%lu heap=%lu",
-        (unsigned long)stack_free_bytes(),
-        (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
-      log_flush();
-      snprintf(msg, sizeof msg, "Stats written to log.txt");
-      msg_until = now_us() + 3000000;
-      dirty = 1;
-    }
-    if (b & WPAD_BUTTON_A) {
+    if (act & UI_PAIR_TOGGLE) { do_pair_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_STATS) { do_stats(&vv, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_RECONNECT) {
       log_printf("manual reconnect requested");
       manual = 1;
+      ui_close_menu();
       if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
       else next_try = now_us();
       dirty = 1;
@@ -637,7 +464,6 @@ int main(void) {
       }
     }
 
-    /* Deferred SD writes (main thread). */
     if (id_save_due && now_us() >= id_save_due) { id_save_due = 0; identity_save(&id); }
     if (cfg_save_due && now_us() >= cfg_save_due) { cfg_save_due = 0; save_config(); }
 
@@ -649,9 +475,7 @@ int main(void) {
         beat_seen = vv.beat_count;
         if (!pair_hold) disc_led_beat(vv.downbeat);
       }
-      /* stream ended / visualizer closed / pairing hold -> LED dark */
       if (!vv.active || pair_hold) disc_led_off();
-      if (page == 0 && vv.active && !pair_hold) { draw_spectrum(&vv); draw_level(&vv); }
     }
 
     if (dirty || (frame % 15) == 0) {
@@ -663,7 +487,6 @@ int main(void) {
       if (as.dma_calls == last_dma && ss.state == SS_READY)
         log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
       last_dma = as.dma_calls;
-      /* A server volume command during the hold can lift the mute; re-assert. */
       if (pair_hold) audio_set_gain(0, 1);
 
       char line[120];
@@ -675,12 +498,25 @@ int main(void) {
         snprintf(line, sizeof line, "Reconnecting in %lld s (attempt %d)",
                  (long long)secs, attempts);
       } else if (ss.thread_done && !user_exit) {
-        snprintf(line, sizeof line, "Disconnected - press A to reconnect");
+        snprintf(line, sizeof line, "Disconnected - B menu, Server, Reconnect");
       } else {
         line[0] = 0;
       }
-      if (page == 0) draw_player(line, &vv);
-      else draw_setup(heap_free, heap_low, stk, line, &vv);
+
+      ui_view_t view;
+      memset(&view, 0, sizeof view);
+      view.ss = &ss; view.id = &id; view.vv = &vv; view.as = &as;
+      view.url = resolved_url; view.discovery = discovery_info;
+      view.ip = ip_str; view.msg = line;
+      view.heap_free = heap_free; view.heap_low = heap_low; view.stack_free = stk;
+      view.latency_us = cfg.latency_us;
+      view.viz_color = cfg.viz_color; view.disc_light = cfg.disc_light;
+      view.pair_hold = pair_hold;
+      view.reconnecting = reconnecting; view.attempts = attempts;
+      view.disconnected = ss.thread_done && !user_exit;
+      view.reconnect_secs = reconnecting
+        ? (next_try - now_us() + 999999) / 1000000 : 0;
+      ui_draw(&view);
 
       static u32 hb;
       if ((hb++ % 4) == 0)

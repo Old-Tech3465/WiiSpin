@@ -1,16 +1,18 @@
-# Sendspin Wii Player 1.5.1 - configuration
+# Sendspin Wii Player - configuration
 # server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url.
 #                    During the scan: A = skip to fallback, HOME = exit.
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# viz_color       -> 1 ANSI colour bars, 0 plain ASCII
+# ui_theme        -> green | amber | blue | mono   (black background, accent colour)
+# viz_color       -> 1 colour spectrum bars, 0 plain ASCII
 # disc_light      -> 1 fade the disc-slot LED in time with the beat.
 #                    Direct GPIO, no third-party library.
-#                    Hold B + tap 2 toggles it, hold + tap - runs a self-test.
+# Everything below except the URLs is also editable from the B menu.
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
+ui_theme=green
 viz_color=1
 disc_light=1

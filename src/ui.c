@@ -1,0 +1,585 @@
+/* Console UI: player screen, a boxed setup menu and the pairing-code screen.
+ *
+ * Main-thread only, paced by VIDEO_WaitVSync() in main.c. This file draws and
+ * interprets buttons; it performs no protocol, SD or LED side effects. Those
+ * belong to main.c, which acts on the bits ui_input() returns.
+ *
+ * Only ASCII and SGR colour codes are used: the libogc console font has no
+ * box-drawing glyphs, so frames are built from '+', '-' and '|'. */
+
+#include "ui.h"
+#include "disc_led.h"
+#include "log.h"
+#include <wiiuse/wpad.h>
+#include <stdarg.h>
+#include <strings.h>
+
+#define SPEC_ROWS 7
+#define SPEC_TOP  16
+#define SPEC_BINS VIZ_DEF_BINS
+#define BOX_W     78      /* '|' + 76 inner + '|' */
+#define TOKEN_SHOW_US 60000000
+
+enum {
+  PAGE_ROOT = 0,
+  PAGE_SERVER,
+  PAGE_PAIRING,
+  PAGE_AUDIO,
+  PAGE_APPEARANCE,
+  PAGE_DIAG,
+  PAGE_COUNT
+};
+
+static const char *ACC = "\x1b[92m";   /* accent  */
+static const char *DIM = "\x1b[32m";   /* dim accent */
+static const char *TXT = "\x1b[97m";   /* body text */
+static const char *MUT = "\x1b[37m";   /* muted */
+static const char *RST = "\x1b[0m";
+
+static int theme = UI_THEME_GREEN;
+static int viz_color = 1;
+static int menu_open, page, sel;
+static int show_token;
+static s64 token_until;
+static u32 spin;
+
+/* ---- low-level drawing ---- */
+
+static void row(int r, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("\x1b[%d;0H%-79.79s", r, buf);
+}
+
+static void rowc(int r, const char *col, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("\x1b[%d;0H%s%-79.79s%s", r, col, buf, RST);
+}
+
+static void blank(int r) { row(r, "%s", ""); }
+
+void ui_clear(void) { printf("\x1b[2J"); }
+
+void ui_boot(int r, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  row(r, "  %s", buf);
+}
+
+void ui_search(s64 elapsed_us) {
+  rowc(4, ACC, "  Searching for a Sendspin server %c  (%lld s)",
+       "|/-\\"[spin++ & 3], (long long)(elapsed_us / 1000000));
+  row(5, "  A = skip to fallback    HOME = exit");
+}
+
+/* Box rows are 78 columns starting at column 1. */
+static void box_rule(int r) {
+  char b[BOX_W + 1];
+  b[0] = '+';
+  memset(b + 1, '-', BOX_W - 2);
+  b[BOX_W - 1] = '+';
+  b[BOX_W] = 0;
+  printf("\x1b[%d;1H%s%s%s", r, DIM, b, RST);
+}
+
+static void box_row(int r, const char *col, const char *fmt, ...) {
+  char buf[200];
+  va_list ap; va_start(ap, fmt);
+  vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  printf("\x1b[%d;1H%s|%-76.76s|%s", r, DIM, buf, RST);
+  if (col && col[0]) {
+    /* Re-print just the inner text in the requested colour. */
+    printf("\x1b[%d;2H%s%-76.76s%s", r, col, buf, RST);
+  }
+}
+
+/* ---- themes ---- */
+
+void ui_set_theme(int t) {
+  if (t < 0 || t >= UI_THEME_COUNT) t = UI_THEME_GREEN;
+  theme = t;
+  switch (t) {
+    case UI_THEME_AMBER: ACC = "\x1b[93m"; DIM = "\x1b[33m"; break;
+    case UI_THEME_BLUE:  ACC = "\x1b[96m"; DIM = "\x1b[36m"; break;
+    case UI_THEME_MONO:  ACC = "\x1b[97m"; DIM = "\x1b[37m"; break;
+    default:             ACC = "\x1b[92m"; DIM = "\x1b[32m"; break;
+  }
+  TXT = "\x1b[97m";
+  MUT = "\x1b[37m";
+}
+
+int ui_theme_get(void) { return theme; }
+
+const char *ui_theme_name(int t) {
+  switch (t) {
+    case UI_THEME_AMBER: return "amber";
+    case UI_THEME_BLUE:  return "blue";
+    case UI_THEME_MONO:  return "mono";
+    default:             return "green";
+  }
+}
+
+int ui_theme_parse(const char *n) {
+  if (!n) return UI_THEME_GREEN;
+  if (!strcasecmp(n, "amber") || !strcasecmp(n, "orange")) return UI_THEME_AMBER;
+  if (!strcasecmp(n, "blue"))  return UI_THEME_BLUE;
+  if (!strcasecmp(n, "mono") || !strcasecmp(n, "white")) return UI_THEME_MONO;
+  return UI_THEME_GREEN;
+}
+
+void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
+
+void ui_init(int t, int vc) {
+  ui_set_theme(t);
+  viz_color = vc ? 1 : 0;
+  menu_open = page = sel = 0;
+  show_token = 0;
+  token_until = 0;
+}
+
+void ui_close_menu(void) { menu_open = 0; page = PAGE_ROOT; sel = 0; }
+
+/* ---- shared helpers ---- */
+
+static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
+
+static const char *led_state(void) {
+  if (!disc_led_available()) return "n/a";
+  return disc_led_enabled() ? "on" : "off";
+}
+
+static void fmt_time(s64 ms, char *out, size_t cap) {
+  if (ms < 0) { snprintf(out, cap, "--:--"); return; }
+  s64 t = ms / 1000;
+  int m = (int)(t / 60), s = (int)(t % 60);
+  if (m > 999) m = 999;
+  snprintf(out, cap, "%d:%02d", m, s);
+}
+
+static void position_line(const sendspin_t *ss, char *out, size_t cap) {
+  s64 pos = sendspin_position_ms(ss);
+  if (pos < 0) { snprintf(out, cap, "live / no timeline"); return; }
+  s64 dur = ss->meta_cur.duration_ms;
+  char a[16], b[16], bar[20];
+  fmt_time(pos, a, sizeof a);
+  fmt_time(dur > 0 ? dur : -1, b, sizeof b);
+  const int n = 16;
+  int f = (dur > 0) ? (int)((pos * n) / dur) : 0;
+  if (f < 0) f = 0;
+  if (f > n) f = n;
+  for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
+  bar[n] = 0;
+  snprintf(out, cap, "%.7s / %.7s [%.16s]", a, b, bar);
+}
+
+/* ---- player screen ---- */
+
+static void draw_spectrum(const viz_view_t *v) {
+  for (int r = 0; r < SPEC_ROWS; r++) {
+    int from_bottom = SPEC_ROWS - r;
+    printf("\x1b[%d;1H", SPEC_TOP + r);
+    for (int i = 0; i < SPEC_BINS; i++) {
+      int val = (i < v->n_bins) ? v->bins[i] : 0;
+      int pk  = (i < v->n_bins) ? v->peak[i] : 0;
+      int h  = (val * SPEC_ROWS + 32767) / 65535;
+      int ph = (pk  * SPEC_ROWS + 32767) / 65535;
+      if (h >= from_bottom) {
+        if (viz_color) {
+          printf("%s## ", (from_bottom >= SPEC_ROWS) ? ACC : DIM);
+        } else printf("## ");
+      } else if (ph == from_bottom && ph > 0) {
+        if (viz_color) printf("%s-- ", TXT);
+        else printf("-- ");
+      } else printf("   ");
+    }
+    printf("%s ", viz_color ? RST : "");
+  }
+}
+
+static void draw_level(const viz_view_t *v) {
+  char bar[24], pk[8];
+  const int n = 20, pn = 5;
+  int f = (v->loudness * n + 32767) / 65535;
+  if (f > n) f = n;
+  for (int i = 0; i < n; i++) bar[i] = (i < f) ? '#' : '-';
+  bar[n] = 0;
+  int pf = (v->peak_flash * pn + 127) / 255;
+  if (pf > pn) pf = pn;
+  for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
+  pk[pn] = 0;
+  row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz",
+      bar, v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ',
+      pk, (unsigned)v->f_hz);
+}
+
+static void draw_player(const ui_view_t *v) {
+  const sendspin_t *ss = v->ss;
+  char pos[80];
+  int hm = ss->meta_cur.valid;
+  position_line(ss, pos, sizeof pos);
+
+  rowc(1, ACC, "  SENDSPIN  Wii Player 1.5.1                             [B] Menu");
+  rowc(2, DIM, "  ------------------------------------------------------------------------");
+  rowc(3, ACC, "  NOW PLAYING");
+  row(4, "    Title     %s", hm ? dash(ss->meta_cur.title) : "(nothing playing)");
+  row(5, "    Artist    %s", hm ? dash(ss->meta_cur.artist) : "");
+  row(6, "    Album     %s", hm ? dash(ss->meta_cur.album) : "");
+  row(7, "    Position  %s", hm ? pos : "");
+  blank(8);
+  row(9,  "    Server    %-24s  State  %s", ss->server_name, ss->playback_state);
+  row(10, "    Group     %s", dash(ss->group_name));
+  row(11, "    Vol %3d%%%s   Delay %d ms   Buf %lu kB   Clk %s",
+      ss->volume, ss->muted ? " MUTE" : "     ", ss->output_delay_ms,
+      (unsigned long)(v->as->queued_bytes / 1024), ss->clock_synced ? "ok" : "..");
+  row(12, "    %s", ss->status);
+  if (v->pair_hold) rowc(13, ACC, "  Pairing window open - press B, then Pairing");
+  else row(13, "  %s", v->msg);
+  blank(14);
+
+  if (v->vv->active && !v->pair_hold) {
+    row(15, "  SPECTRUM  %d bins / %d Hz   disc LED %s",
+        v->vv->n_bins, v->vv->rate_max, led_state());
+    draw_spectrum(v->vv);
+    draw_level(v->vv);
+  } else {
+    row(15, "  SPECTRUM  %s   disc LED %s",
+        v->pair_hold ? "paused for pairing"
+                     : (ss->viz_role ? "waiting..." : "role off"), led_state());
+    for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
+    blank(23);
+  }
+  rowc(24, MUT, "  +/- volume   1 mute   B menu   HOME exit");
+}
+
+/* ---- menu ---- */
+
+static int page_rows(int p) {
+  switch (p) {
+    case PAGE_ROOT:       return 5;
+    case PAGE_SERVER:     return 6;
+    case PAGE_PAIRING:    return 6;
+    case PAGE_AUDIO:      return 5;
+    case PAGE_APPEARANCE: return 4;
+    default:              return 6;   /* PAGE_DIAG */
+  }
+}
+
+static const char *page_title(int p) {
+  switch (p) {
+    case PAGE_SERVER:     return "SERVER & CONNECTION";
+    case PAGE_PAIRING:    return "PAIRING";
+    case PAGE_AUDIO:      return "AUDIO & SYNC";
+    case PAGE_APPEARANCE: return "APPEARANCE";
+    case PAGE_DIAG:       return "DIAGNOSTICS";
+    default:              return "SETUP";
+  }
+}
+
+/* Value rows accept Left/Right; action rows fire on A. */
+static int row_is_value(int p, int i) {
+  if (p == PAGE_AUDIO) return i == 0 || i == 2 || i == 3;
+  if (p == PAGE_APPEARANCE) return i == 0 || i == 1 || i == 2;
+  return 0;
+}
+
+static int row_is_action(int p, int i) {
+  if (p == PAGE_ROOT) return 1;
+  if (p == PAGE_SERVER) return i == 5;
+  if (p == PAGE_PAIRING) return i == 1 || i == 2;
+  if (p == PAGE_AUDIO) return i == 1;
+  if (p == PAGE_APPEARANCE) return i == 3;
+  if (p == PAGE_DIAG) return i == 5;
+  return 0;
+}
+
+static void page_text(int p, int i, const ui_view_t *v, char *out, size_t cap) {
+  const sendspin_t *ss = v->ss;
+  s64 err = ss->clock_error_us;
+  if (err < 0) err = 0;
+
+  if (p == PAGE_ROOT) {
+    static const char *items[5] = {
+      "Server & connection", "Pairing", "Audio & sync",
+      "Appearance", "Diagnostics"
+    };
+    snprintf(out, cap, "%s", items[i]);
+    return;
+  }
+  if (p == PAGE_SERVER) {
+    switch (i) {
+      case 0: snprintf(out, cap, "URL          %.58s", dash(v->url)); break;
+      case 1: snprintf(out, cap, "Discovery    %.58s", dash(v->discovery)); break;
+      case 2: snprintf(out, cap, "Credential   %-8s  Paired %d",
+                       ss->category, v->id->npairings); break;
+      case 3: snprintf(out, cap, "Roles        %.58s", ss->roles); break;
+      case 4: snprintf(out, cap, "IP address   %s", dash(v->ip)); break;
+      default: snprintf(out, cap, "Reconnect now"); break;
+    }
+    return;
+  }
+  if (p == PAGE_PAIRING) {
+    char token[112];
+    switch (i) {
+      case 0:
+        snprintf(out, cap, "State        %s",
+                 ss->pair.ui_window ? "window open" : "closed");
+        break;
+      case 1:
+        snprintf(out, cap, "%s", ss->pair.ui_window
+                 ? "Close the pairing window" : "Open pairing window (6-digit code)");
+        break;
+      case 2: snprintf(out, cap, "Show the long pairing token"); break;
+      case 3: snprintf(out, cap, "Client ID    %s", v->id->client_id); break;
+      default:
+        if (show_token && now_us() < token_until) {
+          identity_token(v->id, token);
+          if (i == 4) snprintf(out, cap, "%.74s", token);
+          else        snprintf(out, cap, "%s", token + 74);
+        } else {
+          snprintf(out, cap, "%s", i == 4
+                   ? "Token hidden - select the row above" : "");
+        }
+        break;
+    }
+    return;
+  }
+  if (p == PAGE_AUDIO) {
+    switch (i) {
+      case 0: snprintf(out, cap, "Volume       %d%%%s", ss->volume,
+                       ss->muted ? "  (muted)" : ""); break;
+      case 1: snprintf(out, cap, "Mute         %s", ss->muted ? "on" : "off"); break;
+      case 2: snprintf(out, cap, "Output delay %d ms", ss->output_delay_ms); break;
+      case 3: snprintf(out, cap, "Wii latency  %d.%03d ms",
+                       v->latency_us / 1000, v->latency_us % 1000); break;
+      default:
+        snprintf(out, cap, "Clock        %s  err %lld.%02lld ms  drift %lld ppm",
+                 ss->clock_synced ? "ok" : "..",
+                 (long long)(err / 1000), (long long)((err % 1000) / 10),
+                 (long long)ss->clock_drift_ppm);
+        break;
+    }
+    return;
+  }
+  if (p == PAGE_APPEARANCE) {
+    switch (i) {
+      case 0: snprintf(out, cap, "Colour theme %s", ui_theme_name(theme)); break;
+      case 1: snprintf(out, cap, "Spectrum     %s",
+                       viz_color ? "colour" : "plain ASCII"); break;
+      case 2: snprintf(out, cap, "Disc-slot LED %s", led_state()); break;
+      default: snprintf(out, cap, "LED self-test (4 x 1 s on/off)"); break;
+    }
+    return;
+  }
+  /* PAGE_DIAG */
+  switch (i) {
+    case 0: snprintf(out, cap, "Audio  played %lu  late %lu",
+                     (unsigned long)v->as->played_chunks,
+                     (unsigned long)v->as->late_frames); break;
+    case 1: snprintf(out, cap, "Gaps %lu  underrun %lu  DMA %lu",
+                     (unsigned long)v->as->gap_frames,
+                     (unsigned long)v->as->underrun_frames,
+                     (unsigned long)v->as->dma_calls); break;
+    case 2: snprintf(out, cap, "Viz    rx %lu  drop %lu  late %lu",
+                     (unsigned long)v->vv->rx, (unsigned long)v->vv->dropped,
+                     (unsigned long)v->vv->late); break;
+    case 3: snprintf(out, cap, "Heap   %lu K  (low %lu K)",
+                     (unsigned long)(v->heap_free / 1024),
+                     (unsigned long)(v->heap_low / 1024)); break;
+    case 4: snprintf(out, cap, "Net stack free %lu K",
+                     (unsigned long)(v->stack_free / 1024)); break;
+    default: snprintf(out, cap, "Write stats to log.txt"); break;
+  }
+}
+
+static void draw_menu(const ui_view_t *v) {
+  char text[200];
+  int n = page_rows(page);
+  if (sel >= n) sel = n - 1;
+  if (sel < 0) sel = 0;
+
+  box_rule(1);
+  box_row(2, ACC, "  SENDSPIN // %s", page_title(page));
+  box_rule(3);
+  for (int r = 4; r <= 21; r++) box_row(r, NULL, "%s", "");
+
+  for (int i = 0; i < n; i++) {
+    page_text(page, i, v, text, sizeof text);
+    int r = 5 + i * 2;
+    if (i == sel) {
+      box_row(r, ACC, "  > %s%s", text,
+              row_is_value(page, i) ? "   < >" : "");
+    } else {
+      box_row(r, TXT, "    %s", text);
+    }
+  }
+
+  if (page == PAGE_ROOT) {
+    box_row(17, MUT, "  Server %s   State %s   Clock %s",
+            v->ss->server_name, v->ss->playback_state,
+            v->ss->clock_synced ? "ok" : "..");
+    box_row(18, MUT, "  Vol %d%%%s   Delay %d ms   LED %s",
+            v->ss->volume, v->ss->muted ? " MUTE" : "",
+            v->ss->output_delay_ms, led_state());
+    if (v->msg[0]) box_row(20, ACC, "  %.72s", v->msg);
+    else if (v->reconnecting)
+      box_row(20, MUT, "  Reconnecting in %lld s (attempt %d)",
+              (long long)v->reconnect_secs, v->attempts);
+    else if (v->disconnected)
+      box_row(20, MUT, "  Disconnected - Server > Reconnect now");
+  } else if (page == PAGE_APPEARANCE) {
+    box_row(17, MUT, "  Themes: green, amber, blue, mono.");
+    box_row(18, MUT, "  Saved to config.txt as ui_theme.");
+  } else if (page == PAGE_AUDIO) {
+    box_row(17, MUT, "  Left/Right changes the highlighted value.");
+    box_row(18, MUT, "  Delay is reported to Music Assistant.");
+  } else if (page == PAGE_PAIRING) {
+    box_row(17, MUT, "  In Music Assistant: Pair device, then pairing code.");
+    box_row(18, MUT, "  Opening the window is the required local gesture.");
+  }
+
+  box_rule(22);
+  if (page == PAGE_ROOT)
+    box_row(23, MUT, "  Up/Down move   A select   B player   HOME exit");
+  else
+    box_row(23, MUT, "  Up/Down move   Left/Right adjust   A select   B back");
+  box_rule(24);
+}
+
+/* ---- pairing code, big digits ---- */
+
+static const u8 DIGIT_ROWS[10][5] = {
+  {0x0E,0x11,0x11,0x11,0x0E},  /* 0 */
+  {0x04,0x0C,0x04,0x04,0x0E},  /* 1 */
+  {0x0E,0x11,0x06,0x08,0x1F},  /* 2 */
+  {0x0E,0x11,0x06,0x11,0x0E},  /* 3 */
+  {0x02,0x06,0x0A,0x1F,0x02},  /* 4 */
+  {0x1F,0x10,0x1E,0x01,0x1E},  /* 5 */
+  {0x0E,0x10,0x1E,0x11,0x0E},  /* 6 */
+  {0x1F,0x01,0x02,0x04,0x08},  /* 7 */
+  {0x0E,0x11,0x0E,0x11,0x0E},  /* 8 */
+  {0x0E,0x11,0x0F,0x01,0x0E}   /* 9 */
+};
+
+static void draw_code(const ui_view_t *v, const char *code) {
+  int d[6];
+  d[0] = code[0] - '0'; d[1] = code[1] - '0'; d[2] = code[2] - '0';
+  d[3] = code[4] - '0'; d[4] = code[5] - '0'; d[5] = code[6] - '0';
+
+  box_rule(1);
+  box_row(2, ACC, "  PAIRING CODE");
+  box_rule(3);
+  for (int r = 4; r <= 21; r++) box_row(r, NULL, "%s", "");
+
+  for (int line = 0; line < 5; line++) {
+    char buf[80];
+    memset(buf, ' ', 78);
+    buf[78] = 0;
+    for (int i = 0; i < 6; i++) {
+      int x = 20 + i * 6 + (i >= 3 ? 2 : 0);
+      u8 bits = DIGIT_ROWS[d[i]][line];
+      for (int c = 0; c < 5; c++)
+        if (bits & (1u << (4 - c))) buf[x + c] = '#';
+    }
+    printf("\x1b[%d;1H%s|%s|%s", 6 + line, DIM, ACC, RST);
+    printf("\x1b[%d;2H%s%-76.76s%s", 6 + line, ACC, buf, RST);
+  }
+
+  box_row(13, TXT, "      Enter this code in Music Assistant");
+  box_row(15, MUT, "      Output is paused while the code is shown.");
+  box_row(16, MUT, "      The window stays open for five minutes.");
+  if (v->msg[0]) box_row(18, ACC, "  %.72s", v->msg);
+  box_rule(22);
+  box_row(23, MUT, "  B cancels pairing   +/- volume   HOME exit");
+  box_rule(24);
+}
+
+void ui_draw(const ui_view_t *v) {
+  char code[8];
+  pairing_format_code(v->ss->pair.code_packed, code);
+  if (code[0]) { draw_code(v, code); return; }
+  if (menu_open) draw_menu(v);
+  else draw_player(v);
+}
+
+/* ---- input ---- */
+
+u32 ui_input(u32 down, u32 code_packed) {
+  u32 a = UI_NONE;
+  if (!down) return a;
+
+  if (down & WPAD_BUTTON_HOME) return UI_EXIT;
+  if (down & WPAD_BUTTON_PLUS)  a |= UI_VOL_UP;
+  if (down & WPAD_BUTTON_MINUS) a |= UI_VOL_DOWN;
+  if (down & WPAD_BUTTON_1)     a |= UI_MUTE;
+
+  /* A live code owns the screen: only cancel is meaningful. */
+  if (code_packed & (1u << 24)) {
+    if (down & (WPAD_BUTTON_A | WPAD_BUTTON_B)) a |= UI_PAIR_TOGGLE | UI_DIRTY;
+    return a;
+  }
+
+  if (!menu_open) {
+    if (down & (WPAD_BUTTON_A | WPAD_BUTTON_B)) {
+      menu_open = 1; page = PAGE_ROOT; sel = 0;
+      a |= UI_DIRTY;
+    }
+    return a;
+  }
+
+  int n = page_rows(page);
+  if (down & WPAD_BUTTON_UP)   { sel = (sel + n - 1) % n; a |= UI_DIRTY; }
+  if (down & WPAD_BUTTON_DOWN) { sel = (sel + 1) % n;     a |= UI_DIRTY; }
+
+  if (down & WPAD_BUTTON_B) {
+    if (page == PAGE_ROOT) menu_open = 0;
+    else { page = PAGE_ROOT; sel = 0; }
+    a |= UI_DIRTY;
+    return a;
+  }
+
+  if (down & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT)) {
+    int right = (down & WPAD_BUTTON_RIGHT) != 0;
+    if (row_is_value(page, sel)) {
+      if (page == PAGE_AUDIO) {
+        if (sel == 0) a |= right ? UI_VOL_UP : UI_VOL_DOWN;
+        else if (sel == 2) a |= right ? UI_DELAY_UP : UI_DELAY_DOWN;
+        else a |= right ? UI_LAT_UP : UI_LAT_DOWN;
+      } else if (page == PAGE_APPEARANCE) {
+        if (sel == 0) a |= right ? UI_THEME_NEXT : UI_THEME_PREV;
+        else if (sel == 1) a |= UI_VIZ_TOGGLE;
+        else a |= UI_LED_TOGGLE;
+      }
+      a |= UI_DIRTY;
+    }
+    return a;
+  }
+
+  if (down & WPAD_BUTTON_A) {
+    a |= UI_DIRTY;
+    if (page == PAGE_ROOT) {
+      page = PAGE_SERVER + sel;
+      sel = 0;
+      if (page >= PAGE_COUNT) page = PAGE_SERVER;
+      return a;
+    }
+    if (!row_is_action(page, sel)) return a;
+    if (page == PAGE_PAIRING && sel == 2) {
+      show_token = 1;
+      token_until = now_us() + TOKEN_SHOW_US;
+    }
+    if (page == PAGE_SERVER)  a |= UI_RECONNECT;
+    else if (page == PAGE_PAIRING) a |= (sel == 1) ? UI_PAIR_TOGGLE : UI_TOKEN_SHOW;
+    else if (page == PAGE_AUDIO)   a |= UI_MUTE;
+    else if (page == PAGE_APPEARANCE) a |= UI_LED_TEST;
+    else if (page == PAGE_DIAG)    a |= UI_STATS;
+  }
+  return a;
+}
