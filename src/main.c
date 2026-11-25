@@ -271,7 +271,7 @@ static void draw_player(const char *msg, const viz_view_t *v) {
   char pos[80];
   int hm = ss.meta_cur.valid;
   position_line(pos, sizeof pos);
-  row(1, "  SENDSPIN  Wii Player 1.5                              [B] Setup");
+  row(1, "  SENDSPIN  Wii Player 1.5.1                            [B] Setup");
   rule(2);
   row(3, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss.meta_cur.title) : "(nothing playing)");
@@ -356,7 +356,7 @@ int main(void) {
   VIDEO_WaitVSync();
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   printf("\x1b[2J");
-  row(1, "  SENDSPIN  Wii Player 1.5");
+  row(1, "  SENDSPIN  Wii Player 1.5.1");
   rule(2);
   row(4, "  Starting up...");
 
@@ -369,7 +369,7 @@ int main(void) {
   load_config();
   log_open();
   viz_init();
-  log_printf("build 1.5: predictive LED fade, beat counter removed");
+  log_printf("build 1.5.1: predictive LED fade, beat counter removed");
   log_printf("config: url=%s latency_us=%d viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, cfg.viz_color, cfg.disc_light);
 

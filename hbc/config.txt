@@ -1,5 +1,6 @@
-# Sendspin Wii Player 1.5 - configuration
-# server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url
+# Sendspin Wii Player 1.5.1 - configuration
+# server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url.
+#                    During the scan: A = skip to fallback, HOME = exit.
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
 # viz_color       -> 1 ANSI colour bars, 0 plain ASCII
 # disc_light      -> 1 fade the disc-slot LED in time with the beat.

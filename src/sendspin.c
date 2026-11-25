@@ -507,7 +507,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON *di = cJSON_AddObjectToObject(h, "device_info");
       cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
       cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
-      cJSON_AddStringToObject(di, "software_version", "1.5");
+      cJSON_AddStringToObject(di, "software_version", "1.5.1");
       cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
       cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));

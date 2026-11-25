@@ -9,7 +9,7 @@ fades in time with the music.
 Verified on two consoles, synchronised alongside two other speakers.
 
 ```
-  SENDSPIN  Wii Player 1.5                              [B] Setup
+  SENDSPIN  Wii Player 1.5.1                            [B] Setup
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -59,7 +59,7 @@ Verified on two consoles, synchronised alongside two other speakers.
 
 ## Install
 
-1. Download `sendspin-wii-v1.5.zip` from [Releases](../../releases).
+1. Download `sendspin-wii-1.5.1.zip` from [Releases](../../releases).
 2. Extract to the **root** of your SD card so you get:
    ```
    SD:/apps/sendspin-wii/boot.dol
@@ -222,7 +222,7 @@ make                       # -> sendspin-wii.dol
 Tag a release to produce the SD-ready zip:
 
 ```bash
-git tag v1.5 && git push origin v1.5
+git tag v1.5.1 && git push origin v1.5
 ```
 
 There are no vendored binaries. Everything except the four fetched third-party

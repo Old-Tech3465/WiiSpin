@@ -1,6 +1,44 @@
 # Changelog
 
-## v1.5 — 2026-11-24
+## v1.5.1 — 2026-11-25
+
+Patch release. Connection and discovery fixes, verified on an original Wii
+against Music Assistant.
+
+### Fixes
+- **Music Assistant sessions no longer drop at `group/update`.** A strict
+  spec check added during the protocol audit required a 43-character
+  base64url `group_id` and closed the connection otherwise. Music Assistant
+  sends a different format, so every session died right after activation
+  (`FATAL: group/update: bad group_id`) and looped reconnecting. The client
+  now logs the id and its length and keeps playing; the field is
+  informational and never routed on.
+- **Discovery can no longer hang.** The hint TCP probe used a blocking
+  `connect()`, so an unreachable server froze the app on "Searching for a
+  Sendspin server..." with no way out except powering off. All discovery
+  waits are now non-blocking and honour the 12 s budget.
+- **HOME and A work during the scan.** HOME exits cleanly to the Homebrew
+  Channel mid-search; A skips discovery and connects straight to
+  `fallback_url`. The screen shows a spinner, elapsed seconds and the
+  button hints.
+- **Unreachable fallback fails fast.** The WebSocket connect is now
+  non-blocking with a 5 s timeout and cancels on HOME, so a dead server
+  drops into the normal backoff reconnect ("Reconnecting in N s") instead
+  of freezing.
+
+### SD-card wear
+- Volume, mute and output-delay changes are debounced: at most one
+  `identity.json` write per 2 s (Music Assistant can send rapid volume
+  ramps), flushed on disconnect, before a reconnect, and on exit.
+  `config.txt` saves are debounced the same way. Pairing writes remain
+  immediate.
+
+### Notes
+- A power cut within the 2 s debounce window can lose the last
+  volume/mute/delay change; everything else persists as before.
+- The discovery budget is fixed at 12 s; a config key may follow.
+
+## v — 2026-11-24
 
 Verified on two original Wii consoles, synchronised alongside other Sendspin
 players. Supersedes the v1.0 development build.
@@ -31,7 +69,14 @@ players. Supersedes the v1.0 development build.
 - Warning-free build: bounded `snprintf` precisions in `position_line`,
   split misleading-indentation statements in `noise.c`, length guard in
   `noise_seal`.
-- Reported `software_version` is now 1.5 (was hardcoded 1.0).
+- Reported `software_version` is now 1.5.1 (was hardcoded 1.0).
+- `server/unpair` now sends `client/goodbye` reason `unpaired` and closes,
+  per spec.
+- `stream/end` respects the `roles` list instead of always ending both
+  streams.
+- `pairing_index` resets on in-band re-handshake; graceful exit sends
+  `client/goodbye` reason `shutdown`.
+- `identity.json` loading guards against missing/non-numeric fields.
 
 ### Packaging
 - Homebrew Channel metadata bumped to 1.5 with the current control scheme.
