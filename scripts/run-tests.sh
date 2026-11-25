@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-if [ ! -f third_party/monocypher.c ] || [ ! -f third_party/sha512.c ]; then
+if [ ! -f third_party/monocypher.c ]; then
   sh scripts/fetch-deps.sh
 fi
 
@@ -13,7 +13,7 @@ cc -std=c99 -g -O2 -Wall \
   tests/test_cpace.c \
   src/cpace.c src/f25519.c src/paircode.c src/hash512.c \
   src/crypto.c src/b64.c \
-  third_party/monocypher.c third_party/sha256.c third_party/sha512.c \
+  third_party/monocypher.c third_party/sha256.c \
   -o build-host/test_cpace
 
 ./build-host/test_cpace
