@@ -6,7 +6,8 @@
 # viz_color       -> 1 colour spectrum bars, 0 plain ASCII
 # disc_light      -> 1 fade the disc-slot LED in time with the beat.
 #                    Direct GPIO, no third-party library.
-# Everything below except the URLs is also editable from the B menu.
+# latency_us, ui_theme, viz_color and disc_light are also in the B menu.
+# The URLs, player_name, allow_unpaired and auto_reconnect are file-only.
 server_url=auto
 fallback_url=ws://10.0.0.100:8927/sendspin
 player_name=Wii Player

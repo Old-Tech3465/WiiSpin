@@ -1,11 +1,94 @@
 # Changelog
 
+## v1.6.0 — 2026-11-25
+
+Feature release. Pair your Wii with a six-digit code shown on the TV, and a
+menu-driven interface with selectable colour themes. Verified on an original
+Wii against Music Assistant.
+
+### Six-digit pairing code
+
+- **Pair without copying a token.** Music Assistant shows a pairing-code
+  option for this player; open the pairing window on the Wii, and six large
+  digits appear on the TV. Type them into Music Assistant and you are paired.
+  The long `SP:0…` token is still available as a fallback.
+- Implements **CPACE-X25519-SHA512** (draft-irtf-cfrg-cpace-21) in C: a
+  25519 field backend with the Elligator2 generator map, the PAKE itself,
+  the commitment/code/session-id helpers, and an in-tree SHA-512 and
+  HMAC-SHA-512. No new third-party dependency.
+- The attempt is **server-initiated and gesture-gated**. Music Assistant
+  asks first; the code is only revealed after a physical button press on the
+  Wiimote. A server that can drive our display through a role still cannot
+  make us show a code it chose.
+- Commit-and-reveal binds the code to the Noise handshake, the pairing
+  attempt and the round. A wrong code retries with the **same** digits, up
+  to 20 rounds, then aborts. The window lasts five minutes; an attempt times
+  out after two.
+- While the pairing window is open the output is muted and the disc LED is
+  darkened, as the spec's out-channel hold requires. The stream and its
+  timeline keep running.
+- **Fixed `pairing_index` being off by one.** The first pairing activation
+  since a handshake is 1, not 0. Music Assistant silently discards a lower
+  index as a superseded attempt, which left both sides waiting forever with
+  no error. This also affected the older token pairing flow.
+- The client now checks whether `identity.json` was actually written and
+  logs the pairing count, so "Paired" cannot be reported for a pairing that
+  would not survive a reboot.
+
+### Menu-driven interface
+
+- Drawing and button handling moved into a new `src/ui.c`. The player screen
+  is unchanged; **B** now opens a boxed setup menu instead of a second page.
+- Menu pages: **Server & connection**, **Pairing**, **Audio & sync**,
+  **Appearance**, **Diagnostics**. Up/Down move, A selects, B goes back, and
+  Left/Right changes a value only inside a submenu.
+- **No button combinations remain.** `B+1`, `B+2`, `B+A` and `+`&`-` are menu
+  rows now. Only `+/-` volume, `1` mute and `HOME` stay global, so the D-pad
+  can no longer change your calibration by accident and `A` can no longer
+  drop the connection mid-track.
+- A live pairing code takes the whole screen and is drawn as 5×5 ASCII
+  digits, readable from across the room.
+
+### Colour themes
+
+- Four themes on a black background: **green** (default), **amber**, **blue**
+  and **mono**. The accent colours the headings, the menu cursor and the
+  spectrum bars.
+- New `ui_theme` key in `config.txt`, also selectable from Appearance. It
+  persists across restarts. `viz_color` keeps its existing meaning.
+
+### Fixes
+
+- **Visualizer redraw rate.** Moving drawing into `ui.c` dropped the partial
+  spectrum repaint, so the bars were only painted by the full-page redraw at
+  ~4 Hz instead of ~20 Hz and looked like they were lagging. Restored, and
+  gated so it never paints over the menu or the pairing-code screen.
+
+### Verification
+
+- 34 host known-answer checks against the draft-21 X25519 vector and the
+  Sendspin pairing vectors, plus SHA-512 and HMAC RFC vectors.
+- 37 host flow checks driving a full pairing round against a real CPace
+  initiator: the confirmation tag, the commitment opening and both wrapped
+  values are all verified.
+- Both suites gate the release in CI, before the DOL is built.
+- On hardware: paired first try, about 220 ms of protocol and crypto work,
+  and the pairing survived a restart (`cred=lt` on the next boot).
+
+### Notes
+
+- SHA-512 is vendored in `src/hash512.c` rather than fetched: the SHA-1/SHA-256
+  source we already use does not ship a SHA-512.
+- Keys are still seeded from timebase jitter across VSyncs. Adequate for a
+  LAN player, not a certified CSPRNG.
+
 ## v1.5.1 — 2026-11-25
 
 Patch release. Connection and discovery fixes, verified on an original Wii
 against Music Assistant.
 
 ### Fixes
+
 - **Music Assistant sessions no longer drop at `group/update`.** A strict
   spec check added during the protocol audit required a 43-character
   base64url `group_id` and closed the connection otherwise. Music Assistant
@@ -27,6 +110,7 @@ against Music Assistant.
   of freezing.
 
 ### SD-card wear
+
 - Volume, mute and output-delay changes are debounced: at most one
   `identity.json` write per 2 s (Music Assistant can send rapid volume
   ramps), flushed on disconnect, before a reconnect, and on exit.
@@ -34,16 +118,18 @@ against Music Assistant.
   immediate.
 
 ### Notes
+
 - A power cut within the 2 s debounce window can lose the last
   volume/mute/delay change; everything else persists as before.
 - The discovery budget is fixed at 12 s; a config key may follow.
 
-## v — 2026-11-24
+## v1.5 — 2026-11-24
 
 Verified on two original Wii consoles, synchronised alongside other Sendspin
 players. Supersedes the v1.0 development build.
 
 ### Disc-slot LED
+
 - Replaced the prebuilt 2007 `libwiilight.a` with an **in-tree direct-GPIO
   backend**. The slot LED is bit 5 of the Hollywood GPIO output register at
   `0xCD0000C0`; no third-party binary is linked any more.
@@ -61,6 +147,7 @@ players. Supersedes the v1.0 development build.
 - Removed the on-screen beat counter, which was debug-only.
 
 ### Fixes
+
 - libwiilight detection was silently lost in the `build/` sub-make because
   the wildcard path was relative, so the LED compiled to stubs while the
   build banner claimed it was built in. All detection is gone now.
@@ -79,12 +166,14 @@ players. Supersedes the v1.0 development build.
 - `identity.json` loading guards against missing/non-numeric fields.
 
 ### Packaging
+
 - Homebrew Channel metadata bumped to 1.5 with the current control scheme.
 - `disc_light` defaults to 1.
 - The release zip includes `README.md` alongside `boot.dol`, `meta.xml`
   and `config.txt`.
 
 ### Known limitations
+
 - 48 kHz / 16-bit analog output only; the server resamples.
 - No controllable slot LED on Wii Mini, vWii or Dolphin.
 - UDP `sendto` fails on this libogc build (`errno=22`), so discovery falls

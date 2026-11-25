@@ -226,7 +226,7 @@ static void draw_player(const ui_view_t *v) {
   int hm = ss->meta_cur.valid;
   position_line(ss, pos, sizeof pos);
 
-  rowc(1, ACC, "  SENDSPIN  Wii Player 1.5.1                             [B] Menu");
+  rowc(1, ACC, "  SENDSPIN  Wii Player 1.6.0                             [B] Menu");
   rowc(2, DIM, "  ------------------------------------------------------------------------");
   rowc(3, ACC, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss->meta_cur.title) : "(nothing playing)");

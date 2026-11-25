@@ -69,7 +69,7 @@ static void save_config(void) {
     "# ui_theme        -> green | amber | blue | mono\n"
     "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
     "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
-    "#                    All of these are also editable from the B menu.\n"
+    "#                    Theme, spectrum colour and LED are in the B menu.\n"
     "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
     "ui_theme=%s\nviz_color=%d\ndisc_light=%d\n",
@@ -324,7 +324,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   ui_init(UI_THEME_GREEN, 1);
   ui_clear();
-  ui_boot(1, "SENDSPIN  Wii Player 1.5.1");
+  ui_boot(1, "SENDSPIN  Wii Player 1.6.0");
   ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {
@@ -337,7 +337,7 @@ int main(void) {
   log_open();
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
-  log_printf("build 1.5.1: menu UI, colour themes, six-digit pairing");
+  log_printf("build 1.6.0: six-digit pairing, menu UI, colour themes");
   log_printf("config: url=%s latency_us=%d ui_theme=%s viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
              cfg.viz_color, cfg.disc_light);

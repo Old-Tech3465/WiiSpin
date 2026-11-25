@@ -9,7 +9,7 @@ fades in time with the music.
 Verified on two consoles, synchronised alongside two other speakers.
 
 ```
-  SENDSPIN  Wii Player 1.5.1                            [B] Setup
+  SENDSPIN  Wii Player 1.6.0                             [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -17,21 +17,42 @@ Verified on two consoles, synchronised alongside two other speakers.
     Album     Only Time: The Collection
     Position  1:23 / 4:28 [#####-----------]
 
-    Server    Music Assistant          State  playing
+    Server    Music Assistant       State  playing
     Group     Living Room
     Vol  55%      Delay 1310 ms   Buf 169 kB   Clk ok
     Playing PCM 16-bit / 48000 Hz / stereo
 
   SPECTRUM  26 bins / 30 Hz   disc LED on
-                                  --  ##       ##
-                        --  ##   ##  ##   ##  ##
-                --  ##  ##  ##   ##  ##   ##  ##
-        ##  ##  ##  ##  ##  ##   ##  ##   ##  ##
-    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
-    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
-    ##  ##  ##  ##  ##  ##  ##   ##  ##   ##  ##  ##
+      ##              ##
+      ##      ##      ##      ##
+      ##  ##  ##  ##  ##  ##  ##  ##
+  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
+  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
+  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
+  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
-  +/- vol  1 mute  2 stats  B+2 LED  +&- test  A recon  HOME
+  +/- volume   1 mute   B menu   HOME exit
+```
+
+Press **B** for the setup menu:
+
+```
++--------------------------------------------------------------------------+
+|  SENDSPIN // SETUP                                                       |
++--------------------------------------------------------------------------+
+|                                                                          |
+|   > Server & connection                                                  |
+|     Pairing                                                              |
+|     Audio & sync                                                         |
+|     Appearance                                                           |
+|     Diagnostics                                                          |
+|                                                                          |
+|  Server Music Assistant   State playing   Clock ok                       |
+|  Vol 55%   Delay 1310 ms   LED on                                        |
+|                                                                          |
++--------------------------------------------------------------------------+
+|  Up/Down move   A select   B player   HOME exit                          |
++--------------------------------------------------------------------------+
 ```
 
 ## Features
@@ -40,12 +61,13 @@ Verified on two consoles, synchronised alongside two other speakers.
 |---|---|
 | **Transport** | Hand-written RFC 6455 WebSocket client over libogc BSD sockets |
 | **Encryption** | Noise `KKpsk2_25519_ChaChaPoly_SHA256` (client is the responder) |
-| **Pairing** | `SP:0…` token, long-term PSKs persisted on SD, key rotation |
+| **Pairing** | Six-digit code via CPACE-X25519-SHA512, or the `SP:0…` token; long-term PSKs persisted on SD, key rotation |
 | **Audio** | Raw AI DMA double buffer, 48 kHz / 16-bit, mono or stereo |
 | **Sync** | Two-state Kalman clock filter (offset + drift), per-frame gating |
 | **Roles** | `player@v1`, `metadata@v1`, `visualizer@v1` |
 | **Discovery** | mDNS, falling back to a TCP probe of port 8927 |
 | **Control** | Volume / mute / output delay from Music Assistant *and* the Wiimote |
+| **Interface** | Menu-driven setup, four colour themes, big-digit pairing screen |
 | **Disc LED** | Beat-predictive fade, driven by direct GPIO — no third-party blob |
 | **Diagnostics** | Rotating SD log, 1 Hz heartbeat, heap + stack high-water marks |
 
@@ -59,18 +81,47 @@ Verified on two consoles, synchronised alongside two other speakers.
 
 ## Install
 
-1. Download `sendspin-wii-1.5.1.zip` from [Releases](../../releases).
+1. Download `sendspin-wii-v1.6.0.zip` from [Releases](../../releases).
 2. Extract to the **root** of your SD card so you get:
-   ```
-   SD:/apps/sendspin-wii/boot.dol
-   SD:/apps/sendspin-wii/meta.xml
-   SD:/apps/sendspin-wii/config.txt
-   ```
+
+```
+SD:/apps/sendspin-wii/boot.dol
+SD:/apps/sendspin-wii/meta.xml
+SD:/apps/sendspin-wii/config.txt
+```
+
 3. Launch **Sendspin Wii Player** from the Homebrew Channel.
 4. It finds your server and appears in Music Assistant as `Wii Player`.
 
-To pair properly, press **B** and copy the `SP:0…` token into Music Assistant's
-Sendspin pairing screen. With `allow_unpaired=1` it plays without pairing too.
+With `allow_unpaired=1` it plays without pairing too, but pairing is
+recommended — see below.
+
+## Pairing
+
+### Six-digit code (recommended)
+
+1. In Music Assistant, choose **Pair device → pairing code** for the Wii.
+2. On the Wii press **B**, go to **Pairing**, and select
+   **Open pairing window**.
+3. Six large digits appear on the TV. Type them into Music Assistant.
+4. Done — the Wii is paired and the credential is saved to the SD card.
+
+The code is only revealed after a physical button press on the Wiimote. That
+is deliberate: a server can drive this player's display through a role, so it
+must not be able to make the Wii show a code the server chose.
+
+The window stays open for five minutes. A wrong code retries with the same
+digits, up to 20 attempts. While the window is open the audio is muted and the
+disc LED is dark; playback resumes as soon as pairing finishes.
+
+### Long token (fallback)
+
+**B → Pairing → Show the long pairing token** reveals the `SP:0…` token for
+60 seconds. Copy it into Music Assistant's Sendspin pairing screen.
+
+Both methods store the same kind of long-term credential. Without pairing,
+Sentinel encryption still protects the stream but does not authenticate the
+server.
 
 ## Configuration — `SD:/apps/sendspin-wii/config.txt`
 
@@ -82,32 +133,46 @@ Sendspin pairing screen. With `allow_unpaired=1` it plays without pairing too.
 | `allow_unpaired` | `1` | Accept playback without a long-term pairing |
 | `auto_reconnect` | `1` | Retry with exponential backoff (1 s → 60 s) |
 | `latency_us` | `4000` | Wii DAC/DMA compensation. **`0` makes MA's delay slider the total delay** |
-| `viz_color` | `1` | ANSI colour bars; set `0` for plain ASCII |
+| `ui_theme` | `green` | `green`, `amber`, `blue` or `mono` — black background, coloured accent |
+| `viz_color` | `1` | Colour spectrum bars; set `0` for plain ASCII |
 | `disc_light` | `1` | Fade the disc-slot LED in time with the beat |
+
+`latency_us`, `ui_theme`, `viz_color` and `disc_light` are also editable from
+the menu. The URLs, `player_name`, `allow_unpaired` and `auto_reconnect` are
+file-only.
 
 Volume, mute and output delay live in `identity.json` alongside the device keys.
 
 ## Controls (Wiimote)
 
-| Button | Action |
-|---|---|
-| **+ / −** | Volume ±5 % |
-| **1** | Mute toggle |
-| **2** | Write a stats snapshot to the log |
-| **A** | Reconnect now (re-runs discovery) |
-| **B** | Switch Player ↔ Setup & Diagnostics |
-| **Hold B, tap 2** | Disc-slot LED on/off (saved to config) |
-| **Hold +, tap −** | LED self-test: 4 × 1 s on / 1 s off |
-| **D-pad ← / →** | Output delay ∓/±10 ms (reported back to MA) |
-| **D-pad ↑ / ↓** | Wii hardware latency ±250 µs (saved to config) |
-| **HOME** | Exit to the Homebrew Channel |
+| Button | Player screen | In the menu |
+|---|---|---|
+| **+ / −** | Volume ±5 % | Volume ±5 % |
+| **1** | Mute toggle | Mute toggle |
+| **B** | Open the menu | Back one level |
+| **A** | Open the menu | Select the highlighted row |
+| **Up / Down** | — | Move the cursor |
+| **Left / Right** | — | Change the highlighted value |
+| **HOME** | Exit to the Homebrew Channel | Exit |
+
+There are no button combinations. Everything else lives in the menu:
+
+- **Server & connection** — URL, discovery result, credential, roles, IP, reconnect
+- **Pairing** — open the window, show the long token, client ID
+- **Audio & sync** — volume, mute, output delay, Wii latency, clock status
+- **Appearance** — colour theme, spectrum colour, disc LED on/off, LED self-test
+- **Diagnostics** — audio and visualizer counters, heap and stack, write stats to the log
+
+While a pairing code is on screen, only volume, mute, **B** (cancel pairing)
+and **HOME** do anything.
 
 ## Calibrating sync
 
 1. Group the Wii with another player and play something with a sharp beat.
 2. Use **Music Assistant's delay slider** — changes re-time the buffered audio
    immediately.
-3. Fine-tune with **D-pad ↑/↓** (250 µs steps); the value persists.
+3. Fine-tune under **B → Audio & sync → Wii latency** (250 µs steps); the value
+   persists.
 4. Or set `latency_us=0` and do everything from MA with no hidden offset.
 
 ## Disc-slot LED
@@ -186,7 +251,12 @@ project**; they are credited as mechanism references only.
 - **Visualizer**: the server does the FFT and sends spectrum/loudness/beat/peak
   frames timestamped in its clock domain; the Wii releases them through the
   same filter, so the bars move with what you actually hear. Beat events also
-  feed the LED envelope.
+  feed the LED envelope. The bars repaint at ~20 Hz, independently of the
+  slower full-screen redraw.
+- **Pairing**: CPACE-X25519-SHA512 proves knowledge of the six-digit code
+  without revealing it, and derives a strong shared key. The new long-term
+  credential is wrapped under that key and only persisted once the server
+  acknowledges it.
 - **Threading**: audio runs in the AI DMA interrupt, the protocol on an LWP
   thread with a 128 KB stack, the LED PWM on an LWP thread with an 8 KB stack,
   and the UI on the main thread. Both stacks are canary-checked and reported.
@@ -212,17 +282,22 @@ CI builds every push with the official devkitPro container:
 container: devkitpro/devkitppc:20261102
 ```
 
+Two host test suites run first and gate the release: the pairing crypto
+known-answer vectors, and a full pairing round against a real CPace initiator.
+They need nothing but a C compiler.
+
 Locally, with [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed:
 
 ```bash
 sh scripts/fetch-deps.sh   # cJSON, Monocypher, SHA-256/SHA-1
+sh scripts/run-tests.sh    # host known-answer and pairing flow tests
 make                       # -> sendspin-wii.dol
 ```
 
 Tag a release to produce the SD-ready zip:
 
 ```bash
-git tag v1.5.1 && git push origin v1.5
+git tag v1.6.0 && git push origin v1.6.0
 ```
 
 There are no vendored binaries. Everything except the four fetched third-party
@@ -231,8 +306,14 @@ sources is in `src/`.
 ## Source layout
 
 ```
-src/main.c        console UI, Wiimote, reconnect, discovery
+src/main.c        Wiimote, reconnect, discovery, side effects
+src/ui.c          player screen, setup menu, themes, pairing-code screen
 src/sendspin.c    protocol state machine (init/hello/activate/stream/pairing)
+src/pairing.c     pairing window, rounds and the six-digit code flow
+src/cpace.c       CPACE-X25519-SHA512 (draft-irtf-cfrg-cpace-21)
+src/f25519.c      GF(2^255-19) arithmetic and the Elligator2 generator map
+src/paircode.c    commitment, code derivation, session id, AEAD wrapping
+src/hash512.c     SHA-512 and HMAC-SHA-512, in-tree
 src/noise.c       Noise KKpsk2 responder + transport ciphers
 src/crypto.c      HMAC/HKDF, RFC 8439 AEAD, jitter-seeded DRBG
 src/ws.c          RFC 6455 WebSocket client
@@ -243,6 +324,7 @@ src/mdns.c        mDNS + TCP discovery
 src/timefilter.c  Kalman offset/drift filter
 src/identity.c    keys, pairings, persisted player state
 src/log.c         rotating SD logger, IRQ-safe event ring
+tests/            host known-answer and pairing flow tests
 AGENTS.md         conventions and gotchas for AI coding assistants
 ```
 
@@ -252,6 +334,7 @@ AGENTS.md         conventions and gotchas for AI coding assistants
 - [Monocypher](https://monocypher.org/) — CC0 / BSD-2-Clause
 - [cJSON](https://github.com/DaveGamble/cJSON) — MIT
 - SHA-256/SHA-1 by Brad Conte — public domain
+- SHA-512 / HMAC-SHA-512 implemented in-tree from FIPS 180-4 and RFC 2104
 - [devkitPro / libogc](https://github.com/devkitPro/libogc) — zlib-style
 - GPIO mechanism references (no code used):
   [libwiilight](https://wiibrew.org/wiki/Libwiilight) by Cboomf / Bool's wiilight
