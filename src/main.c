@@ -46,6 +46,10 @@ static void flush_deferred_saves(void) {
 /* Edge detector only - no on-screen beat counter any more. */
 static u32 beat_seen;
 
+/* Pairing token is a credential: hidden by default, revealed for 60 s. */
+static int show_token;
+static s64 token_until;
+
 typedef struct {
   char url[256]; char fallback[256]; char name[64];
   int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
@@ -331,12 +335,22 @@ static void draw_setup(u32 heap_free, u32 heap_low, u32 stk,
   row(15, "    Heap %lu K (low %lu K)   Stack free %lu K   DMA %lu",
       (unsigned long)(heap_free / 1024), (unsigned long)(heap_low / 1024),
       (unsigned long)(stk / 1024), (unsigned long)as.dma_calls);
-  row(16, "  PAIRING  -  enter this token in Music Assistant");
-  row(17, "    Client ID  %s", id.client_id);
-  row(18, "    %.74s", token);
-  row(19, "    %s", token + 74);
+  if (show_token && now_us() < token_until) {
+    s64 secs = (token_until - now_us() + 999999) / 1000000;
+    row(16, "  PAIRING  -  enter this token in Music Assistant (%lld s)",
+    (long long)secs);
+    row(17, "    Client ID  %s", id.client_id);
+    row(18, "    %.74s", token);
+    row(19, "    %s", token + 74);
+  } else {
+    row(16, "  PAIRING");
+    row(17, "    Client ID  %s", id.client_id);
+    row(18, "    Token hidden.  Hold B + tap 1 to reveal it for 60 s.");
+    row(19, "    Unpaired access: %s",
+    cfg.allow_unpaired ? "enabled" : "disabled - pairing required");
+  }
   blank(20);
-  row(21, "    Hold B + tap 2: LED on/off    Hold + tap -: 1 s LED test");
+  row(21, "    B+1 token   B+2 LED on/off   +&- LED test");
   if (msg[0]) row(22, "  %s", msg);
   else row(22, "  D-pad L/R delay +/-10 ms    U/D Wii latency +/-250 us");
   row(23, "  +/- vol  1 mute  2 stats  A reconnect  B player  HOME exit");
@@ -447,6 +461,16 @@ int main(void) {
       msg_until = now_us() + 4000000;
       log_printf("disc LED toggled: %s", msg);
       b &= ~WPAD_BUTTON_2;
+      dirty = 1;
+    }
+
+    /* Hold B + tap 1: reveal the pairing token for 60 s. Swallow the 1 bit
+     * so it doesn't also toggle mute. */
+    if ((held & WPAD_BUTTON_B) && (b & WPAD_BUTTON_1)) {
+      show_token = 1;
+      token_until = now_us() + 60000000;
+      log_printf("pairing token revealed for 60 s");
+      b &= ~WPAD_BUTTON_1;
       dirty = 1;
     }
 
