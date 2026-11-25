@@ -59,9 +59,19 @@ jobs:
           path: dist
       - name: Zip for SD card
         run: cd dist && zip -r "../sendspin-wii-${GITHUB_REF_NAME}.zip" apps
+      # Publish only the newest changelog section, not the whole history.
+      - name: Extract the newest changelog entry
+        run: |
+          awk '/^## /{n++; if (n == 2) exit} n == 1' CHANGELOG.md > RELEASE_BODY.md
+          if [ ! -s RELEASE_BODY.md ]; then
+            echo "No '## ' section found; falling back to the whole changelog"
+            cp CHANGELOG.md RELEASE_BODY.md
+          fi
+          echo '--- release body ---'
+          cat RELEASE_BODY.md
       - uses: softprops/action-gh-release@v2
         with:
           name: Sendspin Wii Player ${{ github.ref_name }}
-          body_path: CHANGELOG.md
+          body_path: RELEASE_BODY.md
           files: sendspin-wii-*.zip
           fail_on_unmatched_files: true
