@@ -324,7 +324,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   ui_init(UI_THEME_GREEN, 1);
   ui_clear();
-wiispin  ui_boot(1, "WiiSpin 1.6.1");
+  ui_boot(1, "WiiSpin 1.6.1");
   ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {
