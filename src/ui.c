@@ -271,7 +271,7 @@ static void draw_player(const ui_view_t *v) {
   int hm = ss->meta_cur.valid;
   position_line(ss, pos, sizeof pos);
 
-  rowc(1, ACC, "  SENDSPIN  Wii Player 1.5.1                             [B] Menu");
+  rowc(1, ACC, "  WiiSpin 1.6.1                                          [B] Menu");
   rowc(2, DIM, "  ------------------------------------------------------------------------");
   rowc(3, ACC, "  NOW PLAYING");
   row(4, "    Title     %s", hm ? dash(ss->meta_cur.title) : "(nothing playing)");
@@ -461,7 +461,7 @@ static void draw_menu(const ui_view_t *v) {
   if (last > content_last) last = content_last;
 
   box_rule(1);
-  box_row(2, ACC, "  SENDSPIN // %s", page_title(page));
+  box_row(2, ACC, "  WIISPIN // %s", page_title(page));
   box_rule(3);
   for (int r = 4; r <= content_last; r++) box_row(r, NULL, "%s", "");
 

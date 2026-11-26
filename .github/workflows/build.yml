@@ -33,7 +33,7 @@ jobs:
       - name: Package Homebrew Channel layout
         run: |
           mkdir -p dist/apps/WiiSpin
-          cp sendspin-wii.dol dist/apps/WiiSpin/boot.dol
+          cp wiispin.dol dist/apps/WiiSpin/boot.dol
           cp hbc/meta.xml     dist/apps/WiiSpin/meta.xml
           cp hbc/config.txt   dist/apps/WiiSpin/config.txt
           cp hbc/icon.png     dist/apps/WiiSpin/icon.png

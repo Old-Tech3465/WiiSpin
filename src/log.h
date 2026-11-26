@@ -2,8 +2,8 @@
 #define LOG_H
 #include "common.h"
 
-#define LOG_PATH  "sd:/apps/sendspin-wii/log.txt"
-#define LOG_PATH1 "sd:/apps/sendspin-wii/log.1.txt"
+#define LOG_PATH  "sd:/apps/WiiSpin/log.txt"
+#define LOG_PATH1 "sd:/apps/WiiSpin/log.1.txt"
 
 /* IRQ-safe event codes: the audio interrupt only stores numbers, never printf. */
 #define LEV_ANCHOR   1   /* x=target_us y=now_us z=queued_bytes */

@@ -4,7 +4,7 @@
 #include "common.h"
 #include "noise.h"
 #define ID_MAX_PAIRINGS 5
-#define ID_PATH "sd:/apps/sendspin-wii/identity.json"
+#define ID_PATH "sd:/apps/WiiSpin/identity.json"
 
 typedef struct {
   u8 priv[32], pub[32];

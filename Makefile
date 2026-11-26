@@ -4,7 +4,7 @@ $(error "Please set DEVKITPPC in your environment. export DEVKITPPC=<path to>dev
 endif
 include $(DEVKITPPC)/wii_rules
 
-TARGET   := sendspin-wii
+TARGET   := wiispin
 BUILD    := build
 SOURCES  := src third_party
 DATA     :=
@@ -41,7 +41,7 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 .PHONY: $(BUILD) clean
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
-	@echo ">>> Sendspin Wii 1.6.1 - six-digit pairing, menu UI, colour themes"
+	@echo ">>> WiiSpin 1.6.1 - Sendspin multiroom player for the Wii"
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:

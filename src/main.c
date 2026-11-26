@@ -58,12 +58,12 @@ static config_t cfg = {
   AUDIO_LATENCY_DEFAULT_US, 1, 1, UI_THEME_GREEN
 };
 
-#define CFG_PATH "sd:/apps/sendspin-wii/config.txt"
+#define CFG_PATH "sd:/apps/WiiSpin/config.txt"
 
 static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
-  fprintf(f, "# Sendspin Wii player configuration\n"
+  fprintf(f, "# WiiSpin configuration\n"
     "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
     "# ui_theme        -> green | amber | blue | mono\n"
@@ -324,7 +324,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   ui_init(UI_THEME_GREEN, 1);
   ui_clear();
-  ui_boot(1, "SENDSPIN  Wii Player 1.6.1");
+wiispin  ui_boot(1, "WiiSpin 1.6.1");
   ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {

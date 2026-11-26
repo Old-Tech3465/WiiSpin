@@ -1,4 +1,4 @@
-# Sendspin Wii Player
+# WiiSpin
 
 A [Sendspin](https://www.sendspin-audio.com/) client for the **Nintendo Wii**,
 written in C against libogc. Turns a 2006 games console into a sample-accurate
@@ -9,7 +9,7 @@ fades in time with the music.
 Verified on two consoles, synchronised alongside two other speakers.
 
 ```
-  SENDSPIN  Wii Player 1.6.1                             [B] Menu
+  WiiSpin 1.6.1                                          [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -38,7 +38,7 @@ Press **B** for the setup menu:
 
 ```
 +--------------------------------------------------------------------------+
-|  SENDSPIN // SETUP                                                       |
+|  WIISPIN // SETUP                                                        |
 +--------------------------------------------------------------------------+
 |                                                                          |
 |   > Server & connection                                                  |
@@ -81,16 +81,16 @@ Press **B** for the setup menu:
 
 ## Install
 
-1. Download `sendspin-wii-v1.6.1.zip` from [Releases](../../releases).
+1. Download `WiiSpin-v1.6.1.zip` from [Releases](../../releases).
 2. Extract to the **root** of your SD card so you get:
 
 ```
-SD:/apps/sendspin-wii/boot.dol
-SD:/apps/sendspin-wii/meta.xml
-SD:/apps/sendspin-wii/config.txt
+SD:/apps/WiiSpin/boot.dol
+SD:/apps/WiiSpin/meta.xml
+SD:/apps/WiiSpin/config.txt
 ```
 
-3. Launch **Sendspin Wii Player** from the Homebrew Channel.
+3. Launch **WiiSpin** from the Homebrew Channel.
 4. It finds your server and appears in Music Assistant as `Wii Player`.
 
 With `allow_unpaired=1` it plays without pairing too, but pairing is
@@ -123,7 +123,7 @@ Both methods store the same kind of long-term credential. Without pairing,
 Sentinel encryption still protects the stream but does not authenticate the
 server.
 
-## Configuration — `SD:/apps/sendspin-wii/config.txt`
+## Configuration — `SD:/apps/WiiSpin/config.txt`
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -297,7 +297,7 @@ Locally, with [devkitPro](https://devkitpro.org/wiki/Getting_Started) installed:
 ```bash
 sh scripts/fetch-deps.sh   # cJSON, Monocypher, SHA-256/SHA-1
 sh scripts/run-tests.sh    # host known-answer and pairing flow tests
-make                       # -> sendspin-wii.dol
+make                       # -> wiispin.dol
 ```
 
 Tag a release to produce the SD-ready zip:

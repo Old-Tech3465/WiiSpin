@@ -20,10 +20,10 @@ truth. Every push builds in `devkitpro/devkitppc:20261102` via
 
 ```bash
 sh scripts/fetch-deps.sh    # cJSON, Monocypher, SHA-256, SHA-1 into third_party/
-make -j"$(nproc)"           # -> sendspin-wii.dol, packaged as dist/apps/sendspin-wii/
+make -j"$(nproc)"           # -> wiispin.dol, packaged as dist/apps/WiiSpin/
 ```
 
-The artifact is `sendspin-wii-hbc`. **The build must stay warning-free.** A new
+The artifact is `WiiSpin-hbc`. **The build must stay warning-free.** A new
 warning is a regression, not noise.
 
 `third_party/` is gitignored and populated by `fetch-deps.sh`. Do not commit
@@ -121,7 +121,7 @@ Do not reintroduce any of these.
 1. Make the change; keep the build warning-free.
 2. Give the user a `grep`-based sanity check for the specific edit.
 3. State the expected log lines and the on-screen state.
-4. Ask for `sd:/apps/sendspin-wii/log.txt` (and `log.1.txt`) after the hardware
+4. Ask for `sd:/apps/WiiSpin/log.txt` (and `log.1.txt`) after the hardware
    test. The heartbeat carries `rx / late / gap / und / dma / heap / stk / dly /
    viz / vizlate / led`, which is usually enough to diagnose without guessing.
 5. Only then commit.

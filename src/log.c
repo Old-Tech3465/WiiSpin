@@ -48,12 +48,12 @@ void log_open(void) {
     long p = ftell(lf);
     written = p > 0 ? (u32)p : 0;
   }
-  log_printf("=== Sendspin Wii start ===");
+  log_printf("=== WiiSpin start ===");
 }
 
 void log_close(void) {
   log_pump();
-  log_printf("=== Sendspin Wii exit ===");
+  log_printf("=== WiiSpin exit ===");
   if (mu_ready) LWP_MutexLock(log_mu);
   if (lf) { fflush(lf); fclose(lf); lf = NULL; }
   if (mu_ready) LWP_MutexUnlock(log_mu);
