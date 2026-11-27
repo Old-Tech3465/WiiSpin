@@ -12,14 +12,12 @@ Noise-encrypted transport (KKpsk2), sample-accurate sync via a Kalman
 clock filter, mDNS/TCP discovery, track metadata and a live spectrum
 analyser on your TV. The disc-slot light fades in time with the beat,
 ramping up before each beat so the peak lands on it.
+Pair with a six-digit code shown on your TV.
 
-Pair with a six-digit code shown on your TV, or with the long token.
-
-Wiimote: +/- volume, 1 mute, B opens the setup menu, HOME exits.
+Wiimote: +/- volume, 1 mute, A or B opens the setup menu, HOME exits.
 In the menu: Up/Down move, A selects, B goes back, Left/Right changes
 the highlighted value. Server, Pairing, Audio and sync, Appearance
 and Diagnostics are all in there.
-
 Four colour themes: green, amber, blue and mono.
 
 Edit config.txt on the SD card for server, player name and latency.

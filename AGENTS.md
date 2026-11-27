@@ -67,9 +67,17 @@ buffer instead (see postmortems).
    drives the LED, not a display. Do not re-add a counter to the UI.
 9. **`disc_led.c` owns exactly one worker thread**, created at most once per
    start, stopped and joined on shutdown with the GPIO pin forced low.
+10. **The long pairing token is hidden from the UI.** `identity_token()` and the
+    `pairing_psk` flow remain in the backend (`identity.c`, `sendspin.c`) for
+    protocol completeness, but the UI (`ui.c`) deliberately only exposes the
+    six-digit dynamic code. Do not re-add the "Show the long pairing token" row
+    to the setup menu.
 
 ## Hardware facts confirmed on real consoles
 
+- Tested on **two real Wiis**. **Not tested on Wii U (vWii)** — it may work, but
+  the slot LED is absent. **Dolphin** runs it, but lacks the slot LED (detected
+  by opening `/dev/dolphin`).
 - **Disc-slot LED = bit 5 of `0xCD0000C0`** (uncached PPC mirror of the Hollywood
   GPIO output register `0x0D0000C0`). Single 32-bit read-modify-write, IRQ-guarded,
   touching only bit 5. Verified working.
@@ -109,10 +117,10 @@ Do not reintroduce any of these.
 - Two-space indent, `snake_case`, `static` for anything file-local.
 - Prefer bounded `snprintf` with explicit precisions so GCC can prove the output
   fits.
-- **Deliver whole files, not fragments.** Partial edits have been misapplied
-  repeatedly in this repo. If a change is genuinely small, give exact
-  find/replace anchors *and* a `grep` check.
-- Explain what a change does and why; note anything not verified on hardware.
+- **Deliver whole files with changes, not fragments or diffs.** Partial edits
+  have been misapplied repeatedly in this repo. If a change is genuinely small,
+  give exact find/replace anchors *and* a `grep` check.
+- **Explain what you are doing and why.** Note anything not verified on hardware.
 - Do not add a dependency without either fetching it in `scripts/fetch-deps.sh`
   or vendoring the source into `src/`. Do not commit prebuilt `.a` files.
 
@@ -131,7 +139,8 @@ Do not reintroduce any of these.
 Be explicit about these rather than asserting they work:
 
 - Anything not yet run on a real Wii by the user.
-- Behaviour on Wii Mini / vWii (no slot LED; untested paths).
+- Behaviour on **Wii U (vWii)**. It is explicitly untested; assume no slot LED
+  and potentially different memory map/timing quirks.
 - Exact `usleep` granularity on libogc — the PWM carrier is nominally ~125 Hz but
   scheduler overshoot may lower it. If low brightness flickers, reduce
   `PWM_STEPS`.

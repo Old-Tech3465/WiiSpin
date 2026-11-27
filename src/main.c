@@ -53,9 +53,11 @@ typedef struct {
   int ui_theme;
 } config_t;
 
+/* fallback_url ships empty: discovery first, then the user's own server.
+ * A saved config.txt on the SD card always overrides this default. */
 static config_t cfg = {
-  "auto", "ws://10.0.0.100:8927/sendspin", "Wii Player", 1, 1,
-  AUDIO_LATENCY_DEFAULT_US, 1, 1, UI_THEME_GREEN
+    "auto", "", "Wii Player", 1, 1,
+    AUDIO_LATENCY_DEFAULT_US, 1, 1, UI_THEME_GREEN
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -139,7 +141,7 @@ static int resolve_server(void) {
 
   disc_start_us = now_us();
   ui_boot(4, "Searching for a Sendspin server...");
-  ui_boot(5, "A = skip to fallback    HOME = exit");
+  ui_boot(5, "A = skip searching    HOME = exit");
   mdns_result_t m;
   int rc = mdns_find_sendspin(&m, 12000, hint, ip_str, discovery_poll);
   if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }
@@ -147,14 +149,22 @@ static int resolve_server(void) {
     snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
     snprintf(discovery_info, sizeof discovery_info, "%s: %s",
              m.via_mdns ? "mDNS" : "TCP scan", m.name);
-  } else {
-    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
-    snprintf(discovery_info, sizeof discovery_info, "%s",
-             rc == MDNS_SKIP ? "skipped -> fallback" : "discovery failed -> fallback");
-    log_printf("discovery: %s",
-               rc == MDNS_SKIP ? "skipped to fallback" : "no server found, using fallback");
-  }
-  return 0;
+    } else if (cfg.fallback[0]) {
+        snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
+        snprintf(discovery_info, sizeof discovery_info, "%s",
+                 rc == MDNS_SKIP ? "skipped -> fallback" : "discovery failed -> fallback");
+        log_printf("discovery: %s",
+                   rc == MDNS_SKIP ? "skipped to fallback" : "no server found, using fallback");
+    } else {
+        /* Nothing found and no fallback: start the session anyway with an
+         * empty URL. ws_connect() fails fast, and the reconnect loop keeps
+         * re-running discovery on backoff until a server appears. */
+        resolved_url[0] = 0;
+        snprintf(discovery_info, sizeof discovery_info, "no server, no fallback");
+        log_printf("discovery: %s and no fallback_url set - set server_url in config.txt",
+                   rc == MDNS_SKIP ? "search skipped," : "no server found,");
+    }
+    return 0;
 }
 
 /* Returns 0 = thread started, 1 = user pressed HOME during discovery. */
