@@ -1,6 +1,5 @@
 #ifndef UI_H
 #define UI_H
-
 #include "common.h"
 #include "sendspin.h"
 #include "identity.h"
@@ -10,11 +9,11 @@
 /* Colour themes. The console background stays black; a theme picks the
  * accent used for headings, the menu cursor and the spectrum bars. */
 enum {
-  UI_THEME_GREEN = 0,
-  UI_THEME_AMBER,
-  UI_THEME_BLUE,
-  UI_THEME_MONO,
-  UI_THEME_COUNT
+    UI_THEME_GREEN = 0,
+    UI_THEME_AMBER,
+    UI_THEME_BLUE,
+    UI_THEME_MONO,
+    UI_THEME_COUNT
 };
 
 /* Action bits returned by ui_input(). The UI owns navigation and decides
@@ -25,7 +24,7 @@ enum {
 #define UI_MUTE        (1u << 2)
 #define UI_RECONNECT   (1u << 3)
 #define UI_PAIR_TOGGLE (1u << 4)
-#define UI_TOKEN_SHOW  (1u << 5)
+#define UI_TOKEN_SHOW  (1u << 5)   /* reserved: long token is not shown in the UI */
 #define UI_LED_TOGGLE  (1u << 6)
 #define UI_LED_TEST    (1u << 7)
 #define UI_DELAY_DOWN  (1u << 8)
@@ -38,19 +37,22 @@ enum {
 #define UI_STATS       (1u << 15)
 #define UI_EXIT        (1u << 16)
 #define UI_DIRTY       (1u << 17)
+#define UI_BUF_DOWN    (1u << 18)
+#define UI_BUF_UP      (1u << 19)
 
 /* Everything the screens read. Filled by main.c once per redraw so ui.c
  * never reaches into globals or calls into the protocol. */
 typedef struct {
-  const sendspin_t *ss;
-  const identity_t *id;
-  const viz_view_t *vv;
-  const audio_stats_t *as;
-  const char *url, *discovery, *ip, *msg;
-  u32 heap_free, heap_low, stack_free;
-  int latency_us, viz_color, disc_light;
-  int pair_hold, reconnecting, attempts, disconnected;
-  s64 reconnect_secs;
+    const sendspin_t *ss;
+    const identity_t *id;
+    const viz_view_t *vv;
+    const audio_stats_t *as;
+    const char *url, *discovery, *ip, *msg;
+    u32 heap_free, heap_low, stack_free;
+    int latency_us, viz_color, disc_light;
+    int buffer_ms;
+    int pair_hold, reconnecting, attempts, disconnected;
+    s64 reconnect_secs;
 } ui_view_t;
 
 void ui_init(int theme, int viz_color);
@@ -76,5 +78,4 @@ void ui_draw_live(const viz_view_t *v, u32 code_packed);
 /* Boot / discovery lines, before the main loop starts. */
 void ui_boot(int row, const char *fmt, ...);
 void ui_search(s64 elapsed_us);
-
 #endif

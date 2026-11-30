@@ -89,6 +89,7 @@ Edit it with the app **closed** — the menu rewrites this file.
 | `allow_unpaired` | `1` | `0` = require pairing before playback |
 | `auto_reconnect` | `1` | Reconnect after a drop |
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
+| `buffer_ms` | `buffer_ms` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
 | `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |

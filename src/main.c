@@ -48,16 +48,17 @@ static u32 beat_seen;
 static int pair_hold;
 
 typedef struct {
-  char url[256]; char fallback[256]; char name[64];
-  int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
-  int ui_theme;
+    char url[256]; char fallback[256]; char name[64];
+    int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
+    int buffer_ms;
+    int ui_theme;
 } config_t;
 
 /* fallback_url ships empty: discovery first, then the user's own server.
  * A saved config.txt on the SD card always overrides this default. */
 static config_t cfg = {
     "auto", "", "Wii Player", 1, 1,
-    AUDIO_LATENCY_DEFAULT_US, 1, 1, UI_THEME_GREEN
+    AUDIO_LATENCY_DEFAULT_US, AUDIO_BUF_DEFAULT_MS, 1, 1, UI_THEME_GREEN
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -73,10 +74,10 @@ static void save_config(void) {
     "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
     "#                    Theme, spectrum colour and LED are in the B menu.\n"
     "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
-    "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\n"
+    "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nbuffer_ms=%d\n"
     "ui_theme=%s\nviz_color=%d\ndisc_light=%d\n",
     cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
-    cfg.auto_reconnect, cfg.latency_us,
+    cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
     ui_theme_name(cfg.ui_theme), cfg.viz_color, cfg.disc_light);
   fclose(f);
 }
@@ -97,6 +98,7 @@ static void load_config(void) {
     else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
     else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
     else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
+    else if (!strcmp(k, "buffer_ms")) cfg.buffer_ms = atoi(v);
     else if (!strcmp(k, "ui_theme")) cfg.ui_theme = ui_theme_parse(v);
     else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
     else if (!strcmp(k, "disc_light")) cfg.disc_light = atoi(v);
@@ -104,6 +106,8 @@ static void load_config(void) {
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
+  if (cfg.buffer_ms < AUDIO_BUF_MIN_MS) cfg.buffer_ms = AUDIO_BUF_MIN_MS;
+  if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
 }
 
 static u32 stack_free_bytes(void) {
@@ -182,6 +186,7 @@ static int start_session(void) {
   ss.thread_done = 0;
   ss.cmd_volume = ss.cmd_mute = ss.cmd_delay = -1;
   ss.cmd_pair_open = ss.cmd_pair_cancel = 0;
+  ss.cmd_state_refresh = 0;
   pair_hold = 0;
   snprintf(ss.status, sizeof ss.status, "Connecting...");
   audio_set_gain(ss.volume, ss.muted);
@@ -248,6 +253,22 @@ static void do_latency(int delta, char *msg, size_t cap, s64 *until) {
   cfg_save_defer();
   snprintf(msg, cap, "Wii latency %d.%03d ms", us / 1000, us % 1000);
   *until = now_us() + 2000000;
+}
+
+static void do_buffer(int delta, char *msg, size_t cap, s64 *until) {
+    int ms = cfg.buffer_ms + delta;
+    if (ms < AUDIO_BUF_MIN_MS) ms = AUDIO_BUF_MIN_MS;
+    if (ms > AUDIO_BUF_MAX_MS) ms = AUDIO_BUF_MAX_MS;
+    if (ms == cfg.buffer_ms) return;
+    cfg.buffer_ms = ms;
+    audio_set_buffer_ms(ms);
+    cfg_save_defer();
+    /* min_buffer_ms goes out now; buffer_capacity only on the next hello. */
+    if (!ss.thread_done) ss.cmd_state_refresh = 1;
+    log_printf("menu buffer %d ms (%lu B)", ms,
+               (unsigned long)audio_bytes_for_ms(ms));
+    snprintf(msg, cap, "Buffer %d ms - reconnect for full effect", ms);
+    *until = now_us() + 3000000;
 }
 
 static void do_theme(int dir, char *msg, size_t cap, s64 *until) {
@@ -376,6 +397,7 @@ int main(void) {
 
   audio_init();
   audio_set_latency_us(cfg.latency_us);
+  audio_set_buffer_ms(cfg.buffer_ms);
 
   ui_boot(4, "Initializing network (DHCP)...");
   char mask[16], gw[16];
@@ -423,6 +445,8 @@ int main(void) {
     if (act & UI_DELAY_DOWN) { do_delay(-10, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_LAT_UP)   { do_latency(250, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_LAT_DOWN) { do_latency(-250, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_BUF_UP)   { do_buffer(AUDIO_BUF_STEP_MS, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_BUF_DOWN) { do_buffer(-AUDIO_BUF_STEP_MS, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_THEME_NEXT) { do_theme(1, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_THEME_PREV) { do_theme(-1, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_VIZ_TOGGLE) { do_viz_color(msg, sizeof msg, &msg_until); dirty = 1; }
@@ -524,6 +548,7 @@ int main(void) {
       view.ip = ip_str; view.msg = line;
       view.heap_free = heap_free; view.heap_low = heap_low; view.stack_free = stk;
       view.latency_us = cfg.latency_us;
+      view.buffer_ms = cfg.buffer_ms;
       view.viz_color = cfg.viz_color; view.disc_light = cfg.disc_light;
       view.pair_hold = pair_hold;
       view.reconnecting = reconnecting; view.attempts = attempts;

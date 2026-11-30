@@ -14,6 +14,7 @@ player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
+buffer_ms=3000
 ui_theme=green
 viz_color=1
 disc_light=1

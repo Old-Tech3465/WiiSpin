@@ -208,8 +208,12 @@ static void send_state(sendspin_t *ss, int available) {
     cJSON_AddNumberToObject(p, "volume", ss->volume);
     cJSON_AddBoolToObject(p, "muted", ss->muted);
     cJSON_AddNumberToObject(p, "output_delay_ms", ss->output_delay_ms);
+    /* Ask the server to keep 75% of our ring queued so a Wi-Fi blip is
+     * absorbed instead of audibly dropping out. */
+    int minbuf = audio_get_buffer_ms() * 3 / 4;
+    if (minbuf < 250) minbuf = 250;
     cJSON_AddNumberToObject(p, "required_lead_time_ms", 250);
-    cJSON_AddNumberToObject(p, "min_buffer_ms", 500);
+    cJSON_AddNumberToObject(p, "min_buffer_ms", minbuf);
     cJSON *cmds = cJSON_AddArrayToObject(p, "supported_commands");
     cJSON_AddItemToArray(cmds, cJSON_CreateString("volume"));
     cJSON_AddItemToArray(cmds, cJSON_CreateString("mute"));
@@ -655,7 +659,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
         cJSON_AddNumberToObject(f, "bit_depth", 16);
         cJSON_AddItemToArray(fmts, f);
       }
-      cJSON_AddNumberToObject(sup, "buffer_capacity", AUDIO_BUF_CAPACITY);
+      cJSON_AddNumberToObject(sup, "buffer_capacity", audio_capacity_bytes());
       cJSON *vsup = cJSON_AddObjectToObject(h, "visualizer@v1_support");
       cJSON_AddNumberToObject(vsup, "buffer_capacity", VIZ_BUF_CAP);
       cJSON *pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
@@ -867,6 +871,7 @@ void *sendspin_thread(void *arg) {
   ss->pairing_pending = 0; ss->pairing_index = 0; ss->psk_staged = 0;
   ss->id_dirty = 0; ss->id_save_due_us = 0;
   ss->cmd_pair_open = 0; ss->cmd_pair_cancel = 0;
+  ss->cmd_state_refresh = 0;
   pair_host_setup(ss);
   ss->frag_inflight = 0; ss->frag_len = 0;
   ss->outstanding_tx = -1; ss->next_burst_us = 0;
@@ -923,6 +928,10 @@ void *sendspin_thread(void *arg) {
     if (ss->cmd_delay >= 0) {
       int d = ss->cmd_delay; ss->cmd_delay = -1;
       if (ss->transport_up) apply_output_delay(ss, d, "Wiimote");
+    }
+    if (ss->cmd_state_refresh) {
+        ss->cmd_state_refresh = 0;
+        if (ss->transport_up && ss->player_active) send_state(ss, ss->clock_synced);
     }
     if (ss->cmd_pair_open) {
       ss->cmd_pair_open = 0;

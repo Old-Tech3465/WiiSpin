@@ -297,7 +297,7 @@ static int page_rows(int p) {
     case PAGE_ROOT:       return 5;
     case PAGE_SERVER:     return 6;
     case PAGE_PAIRING:    return 3;   /* state, gesture, client ID */
-    case PAGE_AUDIO:      return 5;
+    case PAGE_AUDIO:      return 6;
     case PAGE_APPEARANCE: return 4;
     default:              return 6;   /* PAGE_DIAG */
     }
@@ -316,7 +316,7 @@ static const char *page_title(int p) {
 
 /* Value rows accept Left/Right; action rows fire on A. */
 static int row_is_value(int p, int i) {
-    if (p == PAGE_AUDIO) return i == 0 || i == 2 || i == 3;
+    if (p == PAGE_AUDIO) return i == 0 || i == 2 || i == 3 || i == 4;
     if (p == PAGE_APPEARANCE) return i == 0 || i == 1 || i == 2;
     return 0;
 }
@@ -385,6 +385,9 @@ static void page_text(int p, int i, const ui_view_t *v, char *out, size_t cap) {
         case 2: snprintf(out, cap, "Output delay %d ms", ss->output_delay_ms); break;
         case 3: snprintf(out, cap, "Wii latency  %d.%03d ms",
                          v->latency_us / 1000, v->latency_us % 1000); break;
+        case 4: snprintf(out, cap, "Buffer       %d ms (%lu kB)",
+                         v->buffer_ms,
+                         (unsigned long)(audio_bytes_for_ms(v->buffer_ms) / 1024)); break;
         default:
             snprintf(out, cap, "Clock        %s  err %lld.%02lld ms  drift %lld ppm",
                      ss->clock_synced ? "ok" : "..",
@@ -486,7 +489,7 @@ static void draw_menu(const ui_view_t *v) {
         if (r_info1 > last && r_info1 <= content_last)
             box_row(r_info1, MUT, "  Left/Right changes the highlighted value.");
         if (r_info2 > last && r_info2 <= content_last)
-            box_row(r_info2, MUT, "  Delay is reported to Music Assistant.");
+            box_row(r_info2, MUT, "  Buffer survives Wi-Fi drops; reconnect to apply.");
     } else if (page == PAGE_PAIRING) {
         if (r_info1 > last && r_info1 <= content_last)
             box_row(r_info1, MUT, "  In Music Assistant: Pair device, then pairing code.");
@@ -609,7 +612,8 @@ u32 ui_input(u32 down, u32 code_packed) {
             if (page == PAGE_AUDIO) {
                 if (sel == 0) a |= right ? UI_VOL_UP : UI_VOL_DOWN;
                 else if (sel == 2) a |= right ? UI_DELAY_UP : UI_DELAY_DOWN;
-                else a |= right ? UI_LAT_UP : UI_LAT_DOWN;
+                else if (sel == 3) a |= right ? UI_LAT_UP : UI_LAT_DOWN;
+                else a |= right ? UI_BUF_UP : UI_BUF_DOWN;
             } else if (page == PAGE_APPEARANCE) {
                 if (sel == 0) a |= right ? UI_THEME_NEXT : UI_THEME_PREV;
                 else if (sel == 1) a |= UI_VIZ_TOGGLE;
