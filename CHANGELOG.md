@@ -14,6 +14,8 @@
 - Simplified the Modern player into one translucent background overlay and added
   IR-pointer hover/click controls for previous, play/pause, and next.
 - Enabled Wii Remote IR reporting at the dashboard's 640x480 coordinate size.
+- Added Modern IR pointer hover/click for setup rows and text-entry keys; the
+  dashboard now opens setup from its on-screen Menu button or the B shortcut.
 - Reduced the opacity of Modern UI panels and selection fills so more album art
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
