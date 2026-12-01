@@ -249,7 +249,7 @@ void ui_gx_begin(int theme) {
     gx_textured_quad(&gx_art_tex, 0, 0, gx_width, gx_height, ART_SIZE, ART_SIZE);
   else
     ui_gx_fill(0, 0, gx_width, gx_height, color);
-  ui_gx_fill(0, 0, gx_width, gx_height, 0x000000A8);
+  ui_gx_fill(0, 0, gx_width, gx_height, 0x00000070);
 }
 
 void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {

@@ -11,6 +11,8 @@
   socket nonblocking so a delayed packet cannot trap the discovery worker.
 - Corrected Modern album-art orientation, changed text panels to translucent
   black, and clear the framebuffer when switching back to Retro mode.
+- Simplified the Modern player into one translucent background overlay and added
+  IR-pointer hover/click controls for previous, play/pause, and next.
 - Reduced the opacity of Modern UI panels and selection fills so more album art
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and

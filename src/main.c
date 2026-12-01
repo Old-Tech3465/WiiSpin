@@ -866,7 +866,14 @@ int main(void) {
       }
     }
 
-    u32 act = ui_input(down, ss.pair.code_packed, &ss);
+    WPADData *wpad = WPAD_Data(0);
+    int pointer_x = wpad ? wpad->ir.x : 0;
+    int pointer_y = wpad ? wpad->ir.y : 0;
+    int pointer_valid = wpad && wpad->ir.valid &&
+                        pointer_x >= 0 && pointer_x < 640 &&
+                        pointer_y >= 0 && pointer_y < 480;
+    u32 act = ui_input(down, ss.pair.code_packed, &ss,
+                       pointer_valid, pointer_x, pointer_y);
     if (act & UI_DIRTY) dirty = 1;
     if (act & UI_EXIT) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
     if (act & UI_VOL_UP)   { do_volume(5, msg, sizeof msg, &msg_until); dirty = 1; }
@@ -1068,6 +1075,8 @@ int main(void) {
       view.allow_unpaired = cfg.allow_unpaired;
       view.auto_reconnect = cfg.auto_reconnect;
       view.pair_hold = pair_hold;
+      view.pointer_valid = pointer_valid;
+      view.pointer_x = pointer_x; view.pointer_y = pointer_y;
       view.reconnecting = reconnecting; view.attempts = attempts;
       view.disconnected = ss.thread_done && !user_exit;
       view.reconnect_secs = reconnecting

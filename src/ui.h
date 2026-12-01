@@ -69,6 +69,7 @@ typedef struct {
     int allow_unpaired, auto_reconnect;
     int buffer_ms;
     int pair_hold, reconnecting, attempts, disconnected;
+    int pointer_valid, pointer_x, pointer_y;
     s64 reconnect_secs;
 } ui_view_t;
 
@@ -86,7 +87,8 @@ void ui_set_viz_color(int on);
 
 /* code_packed is ss.pair.code_packed: while a code is live the only keys
  * that do anything are volume, mute, B (cancel pairing) and HOME. */
-u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss);
+u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
+              int pointer_valid, int pointer_x, int pointer_y);
 void ui_close_menu(void);
 void ui_clear(void);
 void ui_draw(const ui_view_t *v);

@@ -28,6 +28,7 @@
 #define SPEC_ROWS 7
 #define SPEC_TOP  16
 #define SPEC_BINS VIZ_DEF_BINS
+#define DASH_CONTROLS_Y 296
 
 enum {
     PAGE_ROOT = 0,
@@ -745,13 +746,12 @@ static void draw_player_gx(const ui_view_t *v) {
     s64 duration = ss->meta_cur.duration_ms;
 
     ui_gx_begin(theme);
-    ui_gx_fill(20, 18, 600, 52, 0x00000070);
+    ui_gx_fill(12, 12, 616, 456, 0x00000030);
     ui_gx_text(36, 31, 24, accent, "WIISPIN");
     ui_gx_text(174, 36, 16, 0xC8D1DAFF, WIISPIN_VERSION);
     gx_text_limited(310, 37, 15, 0xD6DEE5FF,
                     ss->server_name, 275);
 
-    ui_gx_fill(20, 82, 600, 224, 0x00000060);
     ui_gx_text(38, 98, 16, accent, "NOW PLAYING");
     if (ss->meta_cur.valid) {
         gx_text_limited(38, title_y, 28, 0xFFFFFFFF,
@@ -785,13 +785,31 @@ static void draw_player_gx(const ui_view_t *v) {
         if (f) ui_gx_fill(40, 279, f, 8, accent);
     }
 
-    ui_gx_fill(20, 320, 600, 94, 0x00000060);
+    int play_command = !strcmp(ss->playback_state, "playing")
+        ? SS_CTL_PAUSE : SS_CTL_PLAY;
+    int controls[3] = {SS_CTL_PREVIOUS, play_command, SS_CTL_NEXT};
+    const char *labels[3] = {"PREV", play_command == SS_CTL_PAUSE ? "PAUSE" : "PLAY",
+                             "NEXT"};
+    for (int i = 0; i < 3; i++) {
+        int x = 222 + i * 68;
+        int hovered = v->pointer_valid && v->pointer_x >= x &&
+                      v->pointer_x < x + 60 &&
+                      v->pointer_y >= DASH_CONTROLS_Y &&
+                      v->pointer_y < DASH_CONTROLS_Y + 28;
+        int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
+        u32 fill = hovered ? (enabled ? 0x315A4780 : 0x30303070)
+                           : (enabled ? 0x00000050 : 0x00000030);
+        ui_gx_fill(x, DASH_CONTROLS_Y, 60, 28, fill);
+        ui_gx_text(x + 5, DASH_CONTROLS_Y + 7, 13,
+                   enabled ? 0xFFFFFFFF : 0xA0A0A0FF, labels[i]);
+    }
+
     snprintf(line, sizeof line, "GROUP  %.32s", dash(ss->group_name));
-    ui_gx_text(38, 334, 16, 0xE2E8EEFF, line);
+    ui_gx_text(38, 338, 16, 0xE2E8EEFF, line);
     snprintf(line, sizeof line, "%s   %d%% %s   DELAY %d MS",
              ss->playback_state, ss->volume, ss->muted ? "MUTED" : "",
              ss->output_delay_ms);
-    gx_text_limited(320, 334, 15, 0xB8C6D0FF, line, 280);
+    gx_text_limited(320, 338, 15, 0xB8C6D0FF, line, 280);
     if (v->vv->active && !v->pair_hold) {
         int count = v->vv->n_bins;
         if (count > VIZ_DEF_BINS) count = VIZ_DEF_BINS;
@@ -808,12 +826,15 @@ static void draw_player_gx(const ui_view_t *v) {
                         ss->status, 550);
     }
 
-    ui_gx_fill(20, 428, 600, 34, 0x00000060);
     if (v->msg && v->msg[0])
-        gx_text_limited(34, 437, 13, accent, v->msg, 570);
+        gx_text_limited(34, 440, 13, accent, v->msg, 570);
     else
-        ui_gx_text(34, 437, 13, 0xD1D8DFFF,
-                   "A/B MENU    +/- VOLUME    1 MUTE    HOME EXIT");
+        ui_gx_text(34, 440, 13, 0xD1D8DFFF,
+                   "POINT + A: PREV / PLAY / NEXT    B MENU    HOME EXIT");
+    if (v->pointer_valid) {
+        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
+        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
+    }
     ui_gx_end();
 }
 
@@ -920,7 +941,8 @@ void ui_draw_live(const viz_view_t *v, u32 code_packed) {
 }
 
 /* ---- input ---- */
-u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss) {
+u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
+             int pointer_valid, int pointer_x, int pointer_y) {
     u32 a = UI_NONE;
     if (!down) return a;
     if (down & WPAD_BUTTON_HOME) return UI_EXIT;
@@ -935,6 +957,25 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss) {
     }
 
     if (!menu_open) {
+        if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
+            pointer_y >= DASH_CONTROLS_Y &&
+            pointer_y < DASH_CONTROLS_Y + 28) {
+            int command = 0;
+            if (pointer_x >= 222 && pointer_x < 282)
+                command = SS_CTL_PREVIOUS;
+            else if (pointer_x >= 290 && pointer_x < 350)
+                command = !strcmp(ss->playback_state, "playing")
+                    ? SS_CTL_PAUSE : SS_CTL_PLAY;
+            else if (pointer_x >= 358 && pointer_x < 418)
+                command = SS_CTL_NEXT;
+            if (command &&
+                (ss->controller_supported & SS_CTL_MASK(command))) {
+                pending_controller_command = command;
+                pending_controller_arg = 0;
+                a |= UI_CONTROLLER;
+            }
+            return a | UI_DIRTY;
+        }
         if (down & (WPAD_BUTTON_A | WPAD_BUTTON_B)) {
             menu_open = 1; page = PAGE_ROOT; sel = 0;
             a |= UI_DIRTY;
