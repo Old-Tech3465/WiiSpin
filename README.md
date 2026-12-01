@@ -23,7 +23,7 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`, `vis
 The UI is plain text on the libogc console — this is a character mock-up, not a screenshot:
 
 ```text
-  WiiSpin 1.7                                             [B] Menu
+  WiiSpin 1.7.0                                           [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -175,7 +175,7 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 ---
 
-Current version: **1.7** — the number on the player screen, and what the Wii reports
+Current version: **1.7.0** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence

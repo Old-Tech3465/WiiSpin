@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.7 — Unreleased
+## v1.7.0 — 2026-12-01
 
 - Reconnects now join the previous network thread before reusing its shared
   state, and network-thread creation failures are surfaced and retried through
