@@ -14,6 +14,7 @@
 #include <console.h>
 #include <fat.h>
 #include <ogc/if_config.h>
+#include <ogc/system.h>
 #include <wiiuse/wpad.h>
 #include <unistd.h>
 #include <strings.h>
@@ -21,6 +22,8 @@
 #include <limits.h>
 
 #define NET_STACK_SZ (128 * 1024)
+#define DHCP_STACK_SZ (32 * 1024)
+#define DHCP_TIMEOUT_US 20000000LL
 #define STACK_FILL   0x5A
 #define SAVE_DEBOUNCE_US 2000000
 
@@ -31,6 +34,11 @@ static identity_t id;
 static lwp_t net_tid;
 static int net_thread_started;
 static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
+static lwp_t dhcp_tid;
+static u8 dhcp_stack[DHCP_STACK_SZ] ATTRIBUTE_ALIGN(32);
+static volatile int dhcp_done;
+static int dhcp_started, dhcp_result;
+static char dhcp_ip[16], dhcp_mask[16], dhcp_gateway[16];
 static char ip_str[16] = "0.0.0.0";
 static char netmask_str[16] = "255.255.255.0";
 static char resolved_url[256] = "";
@@ -54,6 +62,61 @@ static void flush_deferred_saves(void) {
     if (identity_save(&id) < 0) log_printf("identity: deferred save failed");
   }
   if (cfg_save_due) { cfg_save_due = 0; save_config(); }
+}
+
+static void *dhcp_thread(void *arg) {
+  (void)arg;
+  dhcp_result = if_config(dhcp_ip, dhcp_mask, dhcp_gateway, true, 10);
+  dhcp_done = 1;
+  return NULL;
+}
+
+static int dhcp_start(void) {
+  if (dhcp_started) return -1;
+  snprintf(dhcp_ip, sizeof dhcp_ip, "0.0.0.0");
+  snprintf(dhcp_mask, sizeof dhcp_mask, "0.0.0.0");
+  snprintf(dhcp_gateway, sizeof dhcp_gateway, "0.0.0.0");
+  dhcp_result = -1;
+  dhcp_done = 0;
+  memset(dhcp_stack, STACK_FILL, sizeof dhcp_stack);
+  if (LWP_CreateThread(&dhcp_tid, dhcp_thread, NULL, dhcp_stack,
+                       sizeof dhcp_stack, 80) != 0) {
+    log_printf("network: could not start DHCP worker");
+    return -1;
+  }
+  dhcp_started = 1;
+  return 0;
+}
+
+static int dhcp_join(void) {
+  if (!dhcp_started) return 0;
+  if (LWP_JoinThread(dhcp_tid, NULL) != 0) {
+    log_printf("network: could not join DHCP worker");
+    return -1;
+  }
+  dhcp_started = 0;
+  u32 free_bytes = 0;
+  while (free_bytes < sizeof dhcp_stack &&
+         dhcp_stack[free_bytes] == STACK_FILL)
+    free_bytes++;
+  log_printf("network: DHCP worker stack free %lu B",
+             (unsigned long)free_bytes);
+  return 0;
+}
+
+static void return_to_menu(void) {
+  log_printf("network: abandoning stalled initialization; returning to menu");
+  log_flush();
+  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
+  for (;;) VIDEO_WaitVSync();
+}
+
+static void exit_during_network_init(void) {
+  if (dhcp_started && !dhcp_done) return_to_menu();
+  if (dhcp_join() < 0) return_to_menu();
+  disc_led_shutdown();
+  audio_shutdown();
+  log_close();
 }
 
 static void ui_art_clear_current(s64 timestamp) {
@@ -648,23 +711,55 @@ int main(void) {
   audio_set_latency_us(cfg.latency_us);
   audio_set_buffer_ms(cfg.buffer_ms);
 
-  ui_boot(4, "Initializing network (DHCP)...");
-  char mask[16], gw[16];
   for (;;) {
-    int rc = if_config(ip_str, mask, gw, true, 10);
-    log_printf("if_config rc=%d ip=%s mask=%s gw=%s", rc, ip_str, mask, gw);
-    if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) {
-      if (mask[0]) snprintf(netmask_str, sizeof netmask_str, "%s", mask);
-      break;
+    ui_boot(4, "Initializing network (DHCP)...");
+    if (dhcp_start() == 0) {
+      s64 deadline = now_us() + DHCP_TIMEOUT_US;
+      int timed_out = 0;
+      for (;;) {
+        VIDEO_WaitVSync();
+        WPAD_ScanPads();
+        if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) {
+          exit_during_network_init();
+          return 0;
+        }
+        if (dhcp_done) break;
+        if (!timed_out && now_us() >= deadline) {
+          timed_out = 1;
+          ui_boot(4, "Network init stuck.   HOME returns to menu.");
+          log_printf("network: DHCP worker exceeded %lu second deadline",
+                     (unsigned long)(DHCP_TIMEOUT_US / 1000000));
+          log_flush();
+        }
+        disc_led_tick();
+        log_pump();
+      }
+
+      if (dhcp_join() < 0) return_to_menu();
+      log_printf("if_config rc=%d ip=%s mask=%s gw=%s",
+                 dhcp_result, dhcp_ip, dhcp_mask, dhcp_gateway);
+      if (dhcp_result >= 0 && dhcp_ip[0] &&
+          strcmp(dhcp_ip, "0.0.0.0") != 0) {
+        snprintf(ip_str, sizeof ip_str, "%s", dhcp_ip);
+        if (dhcp_mask[0] && strcmp(dhcp_mask, "0.0.0.0") != 0)
+          snprintf(netmask_str, sizeof netmask_str, "%s", dhcp_mask);
+        break;
+      }
     }
+
     ui_boot(4, "Network init failed.   A = retry,   HOME = exit.");
     for (;;) {
-      VIDEO_WaitVSync(); WPAD_ScanPads();
-      u32 b = WPAD_ButtonsDown(0);
-      if (b & WPAD_BUTTON_HOME) { disc_led_shutdown(); log_close(); return 0; }
-      if (b & WPAD_BUTTON_A) break;
+      VIDEO_WaitVSync();
+      WPAD_ScanPads();
+      u32 buttons = WPAD_ButtonsDown(0);
+      if (buttons & WPAD_BUTTON_HOME) {
+        exit_during_network_init();
+        return 0;
+      }
+      if (buttons & WPAD_BUTTON_A) break;
+      disc_led_tick();
+      log_pump();
     }
-    ui_boot(4, "Initializing network (DHCP)...");
   }
 
   ui_clear();

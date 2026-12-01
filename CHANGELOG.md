@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Run DHCP initialization on a monitored worker so the UI and HOME button stay
+  responsive; a stalled worker times out visibly and HOME safely returns to the
+  Wii menu instead of abandoning a live thread.
+- Reduced the opacity of Modern UI panels and selection fills so more album art
+  shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
   scaled the 640×480 UI to the active framebuffer dimensions.
 - Reworked TCP discovery to honor the Wii's netmask, prioritize its local /24,
