@@ -27,6 +27,7 @@
 #define SAVE_DEBOUNCE_US 2000000
 
 static void *xfb;
+static GXRModeObj rmode_obj;
 static GXRModeObj *rmode;
 static sendspin_t ss;
 static identity_t id;
@@ -103,9 +104,11 @@ static int dhcp_join(void) {
 }
 
 static void return_to_menu(void) {
-  log_printf("startup: abandoning stalled worker; returning to menu");
+  log_printf("startup: abandoning stalled worker; returning to loader");
   log_flush();
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
+  /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
+   * force_menu = TRUE is what forced the Wii system menu. */
+  SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
   for (;;) VIDEO_WaitVSync();
 }
 
@@ -202,6 +205,7 @@ typedef struct {
     int ui_theme;
     int ui_mode;
     int screen_sleep_min;
+    int disp_width, disp_shift_x, disp_shift_y;
 } config_t;
 
 static config_t cfg = {
@@ -226,12 +230,13 @@ static void save_config(void) {
     "#                    Theme, spectrum colour and LED are in the B menu.\n"
     "server_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nbuffer_ms=%d\n"
-    "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n",
+    "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n"
+    "disp_width=%d\ndisp_shift_x=%d\ndisp_shift_y=%d\n",
     cfg.url, cfg.name, cfg.allow_unpaired,
     cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
     ui_theme_name(cfg.ui_theme), ui_mode_name(cfg.ui_mode),
     cfg.viz_color, cfg.disc_light,
-    cfg.screen_sleep_min) >= 0;
+    cfg.screen_sleep_min, cfg.disp_width, cfg.disp_shift_x, cfg.disp_shift_y) >= 0;
   if (fclose(f) != 0) ok = 0;
   if (!ok) log_printf("config: failed while writing %s", CFG_PATH);
 }
@@ -310,6 +315,9 @@ static void load_config(void) {
     else if (!strcmp(k, "viz_color")) config_bool(v, &cfg.viz_color, k);
     else if (!strcmp(k, "disc_light")) config_bool(v, &cfg.disc_light, k);
     else if (!strcmp(k, "screen_sleep_min")) config_int(v, &cfg.screen_sleep_min, k);
+    else if (!strcmp(k, "disp_width")) config_int(v, &cfg.disp_width, k);
+    else if (!strcmp(k, "disp_shift_x")) config_int(v, &cfg.disp_shift_x, k);
+    else if (!strcmp(k, "disp_shift_y")) config_int(v, &cfg.disp_shift_y, k);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
@@ -318,7 +326,18 @@ static void load_config(void) {
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
-}
+  {
+    display_cfg_t d;
+    d.width = cfg.disp_width;
+    d.shift_x = cfg.disp_shift_x;
+    d.shift_y = cfg.disp_shift_y;
+    display_set(&d);
+    display_apply();
+    char geo[96];
+    display_geometry(geo, sizeof geo);
+    log_printf("display: %s", geo);
+  }
+}  
 
 static u32 stack_free_bytes(void) {
   u32 i = 0;
@@ -595,7 +614,8 @@ int main(void) {
   WPAD_Init();
   WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
   WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
-  rmode = VIDEO_GetPreferredMode(NULL);
+  rmode_obj = *VIDEO_GetPreferredMode(NULL);
+  rmode = &rmode_obj;
   CONF_Init();
   log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
              rmode->fbWidth, rmode->efbHeight,
@@ -603,6 +623,7 @@ int main(void) {
              rmode->viXOrigin, rmode->viYOrigin,
              CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+  display_init(rmode, xfb);
   CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
            rmode->fbWidth * VI_DISPLAY_PIX_SZ);
   VIDEO_Configure(rmode);
@@ -847,6 +868,31 @@ int main(void) {
       msg_until = now_us() + 3000000;
       dirty = 1;
     }
+    if (act & UI_CALIBRATE) {
+      if (!ui_mode_is_modern()) {
+        snprintf(msg, sizeof msg, "Calibration needs the Modern UI");
+      } else {
+        int saved = display_calibrate(cfg.screen_sleep_min);
+        display_cfg_t d;
+        display_get(&d);
+        last_activity_us = now_us();
+        if (saved) {
+          cfg.disp_width = d.width;
+          cfg.disp_shift_x = d.shift_x;
+          cfg.disp_shift_y = d.shift_y;
+          cfg_save_defer();
+          snprintf(msg, sizeof msg, "Screen calibration saved");
+        } else {
+          snprintf(msg, sizeof msg, "Screen calibration cancelled");
+        }
+        char geo[96];
+        display_geometry(geo, sizeof geo);
+        log_printf("display: %s", geo);
+        ui_clear();
+      }
+      msg_until = now_us() + 3000000;
+      dirty = 1;
+    }
     if (act & UI_PAIR_TOGGLE) { do_pair_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_STATS) { do_stats(&vv, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_CONTROLLER) {
@@ -968,6 +1014,9 @@ int main(void) {
       view.buffer_ms = cfg.buffer_ms;
       view.viz_color = cfg.viz_color; view.disc_light = cfg.disc_light;
       view.screen_sleep_min = cfg.screen_sleep_min;
+      view.disp_width = cfg.disp_width;
+      view.disp_shift_x = cfg.disp_shift_x;
+      view.disp_shift_y = cfg.disp_shift_y;
       view.allow_unpaired = cfg.allow_unpaired;
       view.auto_reconnect = cfg.auto_reconnect;
       view.pair_hold = pair_hold;
@@ -1011,6 +1060,8 @@ int main(void) {
   disc_led_shutdown();
   audio_shutdown();
   log_close();
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
+  /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
+   * force_menu = TRUE is what forced the Wii system menu. */
+  SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
   return 0;
 }

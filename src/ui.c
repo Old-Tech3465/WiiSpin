@@ -132,17 +132,19 @@ static const char *text_keys[7][8] = {
 static void gx_text_limited(int x, int y, int size, u32 color,
                             const char *text, int max_width);
 
+static u32 gx_accent(void);
+
 /* ---- Wii Remote pointer -------------------------------------------------
- * Three poses: pointing (idle), closed grip (A held / seeking), open palm
- * (nothing clickable underneath). Each pose is a union of rounded shapes
- * drawn in two passes - a black pass PTR_OUT larger, then the white pass
- * inset - so the outline follows the silhouette and no internal seams show.
- * The hotspot stays at (x, y); the pose mirrors near the screen edges so it
- * is never clipped away. */
+ * Pose is read LIVE here, never cached by a caller: ui_edit_text() and
+ * display_calibrate() run their own loops and do not call ui_input(), so a
+ * caller-set flag froze at whatever it was on entry (the stuck-grip bug).
+ *   pointing = idle
+ *   grip     = A held
+ *   open     = hovering something draggable (seek bar, text field)
+ * Two passes per pose: black silhouette PTR_OUT larger, then the white
+ * fill inset, so the outline follows the union with no internal seams. */
 #define PTR_OUT 3
 
-static int ptr_grip;          /* A held: closed hand */
-static int ptr_open;          /* hovering a non-interactive thing: open palm */
 static int ptr_mx, ptr_my, ptr_fx, ptr_fy;
 
 static void ptr_rect(int dx, int dy, int w, int h, int r, u32 c) {
@@ -156,12 +158,13 @@ static void ptr_out(int dx, int dy, int w, int h, int r) {
            w + 2 * PTR_OUT, h + 2 * PTR_OUT, r + PTR_OUT, 0x000000FF);
 }
 
-static void draw_pointer_gx(int x, int y) {
+void ui_draw_pointer(int x, int y, int open_hover) {
   const u32 SKIN   = 0xFFFFFFFF;
   const u32 SHADE  = 0xCDE8FBFF;
   const u32 BADGE  = 0x2F9BF2FF;
   const u32 SHADOW = 0x00000055;
-  int pose = ptr_grip ? 1 : (ptr_open ? 2 : 0);
+  int grip = (WPAD_ButtonsHeld(0) & WPAD_BUTTON_A) != 0;
+  int pose = grip ? 1 : (open_hover ? 2 : 0);
 
   ptr_mx = x;
   ptr_my = y;
@@ -169,7 +172,6 @@ static void draw_pointer_gx(int x, int y) {
   ptr_fy = y > 480 - 48;
 
   if (pose == 0) {
-    /* Pointing: index up, three folded fingers, thumb on the left. */
     ptr_rect(-6, 20, 34, 24, 9, SHADOW);
     ptr_out(-4, 0, 9, 20, 4);
     ptr_out(4, 11, 8, 12, 4);
@@ -187,7 +189,6 @@ static void draw_pointer_gx(int x, int y) {
     ptr_rect(5, 22, 4, 12, 1, BADGE);
     ptr_rect(2, 22, 3, 4, 1, BADGE);
   } else if (pose == 1) {
-    /* Closed grip: four knuckles across the top, thumb wrapped left. */
     ptr_rect(-9, 12, 34, 26, 9, SHADOW);
     ptr_out(-10, 3, 9, 12, 4);
     ptr_out(-2, 1, 9, 14, 4);
@@ -205,7 +206,6 @@ static void draw_pointer_gx(int x, int y) {
     ptr_rect(3, 16, 4, 12, 1, BADGE);
     ptr_rect(0, 16, 3, 4, 1, BADGE);
   } else {
-    /* Open palm: four fingers up, thumb out to the left. */
     ptr_rect(-7, 20, 32, 24, 9, SHADOW);
     ptr_out(-8, 2, 8, 18, 4);
     ptr_out(0, 0, 8, 20, 4);
@@ -225,8 +225,10 @@ static void draw_pointer_gx(int x, int y) {
   }
 }
 
-static int in_rect(int px, int py, int x, int y, int w, int h) {
-  return px >= x && px < x + w && py >= y && py < y + h;
+u32 ui_accent_rgba(void) { return gx_accent(); }
+
+static void draw_pointer_gx(int x, int y, int open_hover) {
+  ui_draw_pointer(x, y, open_hover);
 }
 
 static int in_menu_button(int px, int py) {
@@ -579,7 +581,7 @@ static int page_rows(int p) {
   case PAGE_PLAYBACK:   return 10;
   case PAGE_PAIRING:    return 3;
   case PAGE_AUDIO:      return 6;
-  case PAGE_APPEARANCE: return 6;
+  case PAGE_APPEARANCE: return 7;
   default:              return 6;
   }
 }
@@ -609,7 +611,7 @@ static int row_is_action(int p, int i) {
   if (p == PAGE_PLAYBACK) return i <= 3 || i >= 6;
   if (p == PAGE_PAIRING) return i == 1;
   if (p == PAGE_AUDIO) return i == 1;
-  if (p == PAGE_APPEARANCE) return i == 2 || i == 3 || i == 5;
+  if (p == PAGE_APPEARANCE) return i == 2 || i == 3 || i == 5 || i == 6;
   if (p == PAGE_DIAG) return i == 5;
   return 0;
 }
@@ -744,7 +746,11 @@ static void page_text(int p, int i, const ui_view_t *v, char *out, size_t cap) {
       else snprintf(out, cap, "Screen sleep %d minute%s", v->screen_sleep_min,
                     v->screen_sleep_min == 1 ? "" : "s");
       break;
-    default: snprintf(out, cap, "LED self-test (4 x 1 s on/off)"); break;
+    case 5: snprintf(out, cap, "LED self-test (4 x 1 s on/off)"); break;
+    default:
+      snprintf(out, cap, "Screen calibration  w%+d x%+d y%+d",
+               v->disp_width, v->disp_shift_x, v->disp_shift_y);
+      break;
     }
     return;
   }
@@ -1043,7 +1049,6 @@ static void draw_player_gx(const ui_view_t *v) {
   char line[192], t0[16], t1[16];
   int px = v->pointer_x, py = v->pointer_y;
   int show_ring = nav_mode == NAV_DPAD;
-  ptr_open = 0;
 
   ui_gx_begin(theme);
   gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
@@ -1120,7 +1125,6 @@ static void draw_player_gx(const ui_view_t *v) {
     player_ctrl_rect(i, &x, &y, &w, &h);
     int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
     int hover = v->pointer_valid && in_rect(px, py, x, y, w, h);
-    if (hover && !enabled) ptr_open = 1;
     gx_button(x, y, w, h, i == 1 ? 22 : 18, hover,
               show_ring && dash_focus == i, i == 1, enabled, accent);
     draw_transport_icon(controls[i], x + w / 2, y + h / 2,
@@ -1186,7 +1190,6 @@ static void draw_menu_gx(const ui_view_t *v) {
   u32 accent = gx_accent();
   int px = v->pointer_x, py = v->pointer_y;
   int show_sel = nav_mode == NAV_DPAD;
-  ptr_open = 0;
 
   if (sel >= n) sel = n - 1;
   if (sel < 0) sel = 0;
@@ -1208,7 +1211,6 @@ static void draw_menu_gx(const ui_view_t *v) {
     page_text(page, i, v, text, sizeof text);
     int hovered = v->pointer_valid && menu_row_at(px, py, n) == i;
     int selected = show_sel && i == sel;
-    if (hovered && !value && !row_is_action(page, i)) ptr_open = 1;
 
     if (hovered || selected) {
       gx_round_rect(18, y - 4, 604, 29, 10,
@@ -1267,6 +1269,9 @@ static void draw_editor_gx(const char *title, const char *value,
   size_t start = cursor, end;
   char visible[256], prefix[256];
   int cursor_x;
+  int field_hover = pointer_valid && pointer_y >= 60 && pointer_y < 100 &&
+                    pointer_x >= 24 && pointer_x < 614;
+  int show_keys = nav_mode == NAV_DPAD;
 
   while (start > 0) {
     size_t n = cursor - start + 1;
@@ -1295,6 +1300,8 @@ static void draw_editor_gx(const char *title, const char *value,
   ui_gx_begin(theme);
   gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
   ui_gx_text(24, 28, 24, accent, title);
+  if (field_hover)
+    gx_round_rect(22, 66, 594, 30, 8, 0xDCEBFA28);
   ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
   ui_gx_fill(cursor_x, 70, 2, 22, accent);
   ui_gx_text(24, 108, 16, 0xA9B6C2FF,
@@ -1307,37 +1314,38 @@ static void draw_editor_gx(const char *title, const char *value,
     for (int x = 0; x < 8; x++) {
       int cell_x = 38 + x * 71;
       int cell_y = 152 + y * 36;
-      int hovered = pointer_valid && pointer_x >= cell_x &&
-                    pointer_x < cell_x + 65 && pointer_y >= cell_y &&
-                    pointer_y < cell_y + 29;
+      int hovered = pointer_valid &&
+                    in_rect(pointer_x, pointer_y, cell_x, cell_y, 65, 29);
+      int selected = show_keys && x == key_x && y == key_y;
       char label[16];
       snprintf(label, sizeof label, "%s", text_keys[y][x]);
       if (uppercase && strlen(label) == 1 && label[0] >= 'a' && label[0] <= 'z')
         label[0] = (char)(label[0] - 'a' + 'A');
-      int active = (x == key_x && y == key_y) || hovered;
-      gx_round_rect(cell_x, cell_y, 65, 29, 8,
-                    hovered ? 0xDCEBFA58 : 0xDCEBFA36);
-      gx_round_rect(cell_x + 1, cell_y + 1, 63, 27, 7,
-                    active ? 0x315A47C8 : 0x202B36C8);
+      gx_button(cell_x, cell_y, 65, 29, 8, hovered, selected, 0, 1, accent);
       gx_text_limited(cell_x + 6, cell_y + 6, 15,
-                      active ? 0xFFFFFFFF : 0xC6D0DAFF, label, 54);
+                      (hovered || selected) ? 0xFFFFFFFF : 0xC6D0DAFF,
+                      label, 54);
     }
   }
 
   if (confirm_exit) {
-    ui_gx_fill(132, 180, 376, 132, 0x000000F0);
-    ui_gx_text(164, 202, 20, 0xFFFFFFFF, "SAVE CHANGES?");
-    int save_hover = pointer_valid && pointer_x >= 160 &&
-                     pointer_x < 300 && pointer_y >= 254 && pointer_y < 296;
-    int discard_hover = pointer_valid && pointer_x >= 340 &&
-                        pointer_x < 480 && pointer_y >= 254 && pointer_y < 296;
-    ui_gx_fill(160, 254, 140, 42, save_hover ? 0x46845FFF : 0x315A47FF);
-    ui_gx_fill(340, 254, 140, 42, discard_hover ? 0xB34A4AFF : 0x8B3030FF);
-    ui_gx_text(194, 266, 16, 0xFFFFFFFF, "SAVE");
-    ui_gx_text(369, 266, 16, 0xFFFFFFFF, "DISCARD");
-    ui_gx_text(164, 306, 13, 0xD1D8DFFF, "A SAVE   B DISCARD   HOME RETURN");
+    ui_gx_fill(0, 0, 640, 480, 0x00000060);
+    gx_glass_panel(132, 180, 376, 140, 20);
+    gx_text_centred(320, 202, 20, 0xFFFFFFFF, "SAVE CHANGES?");
+    int save_hover = pointer_valid &&
+                     in_rect(pointer_x, pointer_y, 160, 254, 140, 42);
+    int discard_hover = pointer_valid &&
+                        in_rect(pointer_x, pointer_y, 340, 254, 140, 42);
+    gx_button(160, 254, 140, 42, 12, save_hover, 0, 1, 1, accent);
+    gx_button(340, 254, 140, 42, 12, discard_hover, 0, 0, 1, accent);
+    if (discard_hover)
+      gx_round_rect(342, 256, 136, 38, 10, 0xFF4A4A40);
+    gx_text_centred(230, 266, 16, 0xFFFFFFFF, "SAVE");
+    gx_text_centred(410, 266, 16, 0xFFFFFFFF, "DISCARD");
+    gx_text_centred(320, 304, 13, 0xA9B6C2FF,
+                    "A SAVE   B DISCARD   HOME RETURN");
   }
-  if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y);
+  if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y, field_hover);
   ui_gx_end();
 }
 
@@ -1350,27 +1358,34 @@ static void draw_editor_exit_retro(void) {
 }
 
 static void draw_home_menu_gx(const ui_view_t *v) {
+  u32 accent = gx_accent();
   ui_gx_begin(theme);
-  ui_gx_fill(110, 178, 420, 150, 0x000000E0);
-  ui_gx_text(152, 202, 25, 0xFFFFFFFF, "EXIT TO WII MENU?");
-  int resume_hover = v->pointer_valid && v->pointer_x >= 175 &&
-                     v->pointer_x < 315 && v->pointer_y >= 270 && v->pointer_y < 330;
-  int exit_hover = v->pointer_valid && v->pointer_x >= 325 &&
-                   v->pointer_x < 465 && v->pointer_y >= 270 && v->pointer_y < 330;
-  ui_gx_fill(175, 270, 140, 50, resume_hover ? 0x315A47FF : 0x202020FF);
-  ui_gx_fill(325, 270, 140, 50, exit_hover ? 0x8B3030FF : 0x402020FF);
-  ui_gx_text(200, 286, 18, 0xFFFFFFFF, "RESUME");
-  ui_gx_text(350, 286, 18, 0xFFFFFFFF, "EXIT");
-  if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
+  ui_gx_fill(0, 0, 640, 480, 0x00000060);
+  gx_glass_panel(110, 178, 420, 170, 22);
+  gx_text_centred(320, 200, 24, 0xFFFFFFFF, "EXIT TO HOMEBREW?");
+
+  int resume_hover = v->pointer_valid &&
+                     in_rect(v->pointer_x, v->pointer_y, 175, 270, 140, 50);
+  int exit_hover = v->pointer_valid &&
+                   in_rect(v->pointer_x, v->pointer_y, 325, 270, 140, 50);
+  gx_button(175, 270, 140, 50, 14, resume_hover, 0, 1, 1, accent);
+  gx_button(325, 270, 140, 50, 14, exit_hover, 0, 0, 1, accent);
+  if (exit_hover)
+    gx_round_rect(327, 272, 136, 46, 12, 0xFF4A4A40);
+  gx_text_centred(245, 286, 18, 0xFFFFFFFF, "RESUME");
+  gx_text_centred(395, 286, 18, 0xFFFFFFFF, "EXIT");
+  gx_text_centred(320, 330, 13, 0xA9B6C2FF, "A EXIT    B RESUME");
+
+  if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y, 0);
   ui_gx_end();
 }
 
 static void draw_home_menu_retro(void) {
   ui_clear();
   box_rule(8);
-  box_row(10, ACC, "  EXIT TO WII MENU?");
+  box_row(10, ACC, "  EXIT TO HOMEBREW?");
   box_rule(12);
-  box_row(15, TXT, "  A = exit to Wii Menu");
+  box_row(15, TXT, "  A = exit to the Homebrew Channel");
   box_row(17, TXT, "  B = resume playback");
   box_rule(19);
 }
@@ -1485,6 +1500,7 @@ static u32 row_action(int p, int i, const sendspin_t *ss) {
     if (i == 2) return UI_VIZ_TOGGLE;
     if (i == 3) return UI_LED_TOGGLE;
     if (i == 5) return UI_LED_TEST;
+    if (i == 6) return UI_CALIBRATE;
     return UI_NONE;
   }
   if (p == PAGE_DIAG) return i == 5 ? UI_STATS : UI_NONE;
@@ -1547,8 +1563,6 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
              int pointer_valid, int pointer_x, int pointer_y) {
   u32 a = UI_NONE;
   nav_update(pointer_valid, pointer_x, pointer_y, down);
-  ptr_grip = (held & WPAD_BUTTON_A) != 0;
-  ptr_grip = (WPAD_ButtonsHeld(0) & WPAD_BUTTON_A) != 0;
   if (!down && !menu_open && !home_menu && !seek_drag_active) return a;
 
   if (home_menu) {
@@ -1805,6 +1819,7 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
     last_pointer_valid = pointer_valid;
     last_pointer_x = pointer_x;
     last_pointer_y = pointer_y;
+    nav_update(pointer_valid, pointer_x, pointer_y, down);
 
     if (pointer_valid && !confirm_exit) {
       int px = pointer_x - 38;
