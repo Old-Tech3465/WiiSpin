@@ -509,10 +509,10 @@ static int contains_str(const cJSON *arr, const char *v) {
   return 0;
 }
 
-static void goodbye(sendspin_t *ss, const char *reason) {
+static int goodbye(sendspin_t *ss, const char *reason) {
   cJSON *g = cJSON_CreateObject();
   cJSON_AddStringToObject(g, "reason", reason);
-  send_json(ss, "client/goodbye", g);
+  return send_json(ss, "client/goodbye", g);
 }
 
 static void handle_activate(sendspin_t *ss, const cJSON *p) {
@@ -1270,8 +1270,6 @@ void *sendspin_thread(void *arg) {
   ss->artwork_role = 0;
   ss->artwork_epoch++;
   ss->artwork_cancel_seq++;
-  ss->artwork_clear_seq++;
-  ss->artwork_clear_at_us = now_us();
   ss->artwork_inflight = 0;
   ss->artwork_drop = 0;
   ss->artwork_slot = -1;
@@ -1306,6 +1304,9 @@ void *sendspin_thread(void *arg) {
     log_flush();
     return NULL;
   }
+  /* The stop flag only cancels connection setup; shutdown still needs to send
+   * its protocol goodbye before the socket is closed. */
+  ss->ws.cancel = NULL;
   log_printf("websocket upgrade OK");
 
   cJSON *p = cJSON_CreateObject();
@@ -1387,7 +1388,11 @@ void *sendspin_thread(void *arg) {
              (unsigned long)ss->drop_late, (unsigned long)ss->drop_ahead,
              (unsigned long)ss->drop_order, (unsigned long)ss->drop_cap);
   /* Tell the server why we're leaving before closing (spec: SHOULD on shutdown). */
-  if (ss->transport_up && ss->stop_req && !ss->fatal) goodbye(ss, "shutdown");
+  if (ss->transport_up && ss->stop_req && !ss->fatal) {
+    int goodbye_rc = goodbye(ss, "shutdown");
+    log_printf("protocol: shutdown goodbye %s",
+               goodbye_rc == 0 ? "sent" : "failed");
+  }
   ws_close(&ss->ws);
   if (ss->id_dirty) {
     ss->id_dirty = 0;

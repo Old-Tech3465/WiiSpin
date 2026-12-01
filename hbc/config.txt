@@ -1,20 +1,21 @@
 # WiiSpin Player - configuration
-# server_url=auto -> mDNS, else TCP scan of port 8927, else fallback_url.
-#                    During the scan: A = skip to fallback, HOME = exit.
+# Enter the Sendspin WebSocket URL in Setup (for example ws://host:8927/sendspin).
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# ui_theme        -> green | amber | blue | mono   (black background, accent colour)
+# ui_theme        -> green | amber | blue | mono   (accent; black fallback if no art)
+# ui_mode         -> modern | retro
+# screen_sleep_min -> 0 = never, otherwise 1-60 minutes
 # viz_color       -> 1 colour spectrum bars, 0 plain ASCII
 # disc_light      -> 1 fade the disc-slot LED in time with the beat.
 #                    Direct GPIO, no third-party library.
-# latency_us, ui_theme, viz_color and disc_light are also in the B menu.
-# The URLs, player_name, allow_unpaired and auto_reconnect are file-only.
-server_url=auto
-fallback_url=
+# Settings are also available in the on-screen Setup menu.
+server_url=
 player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1
 latency_us=4000
 buffer_ms=3000
+ui_mode=modern
 ui_theme=green
 viz_color=1
 disc_light=1
+screen_sleep_min=5

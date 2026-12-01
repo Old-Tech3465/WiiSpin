@@ -6,8 +6,8 @@
 #include "audio.h"
 #include "viz.h"
 
-/* Themes share their accent across both renderers; Retro keeps a black
- * console background while Modern uses a theme-tinted background. */
+/* Themes share their accent across both renderers. Modern uses blurred
+ * artwork when available and black otherwise; Retro uses a black background. */
 enum {
     UI_THEME_GREEN = 0,
     UI_THEME_AMBER,
@@ -48,13 +48,14 @@ enum {
 #define UI_SLEEP_DOWN  (1u << 20)
 #define UI_SLEEP_UP    (1u << 21)
 #define UI_EDIT_URL    (1u << 22)
-#define UI_EDIT_FALLBACK (1u << 23)
 #define UI_EDIT_NAME   (1u << 24)
 #define UI_TOGGLE_UNPAIRED (1u << 25)
 #define UI_TOGGLE_RECONNECT (1u << 26)
 #define UI_CONTROLLER   (1u << 27)
 #define UI_MODE_PREV    (1u << 28)
 #define UI_MODE_NEXT    (1u << 29)
+#define UI_HOME_OPEN    (1u << 30)
+#define UI_HOME_CANCEL  (1u << 31)
 
 /* Everything the screens read. Filled by main.c once per redraw so ui.c
  * never reaches into globals or calls into the protocol. */
@@ -63,7 +64,7 @@ typedef struct {
     const identity_t *id;
     const viz_view_t *vv;
     const audio_stats_t *as;
-    const char *url, *fallback, *player_name, *discovery, *ip, *msg;
+    const char *url, *player_name, *ip, *msg;
     u32 heap_free, heap_low, stack_free;
     int latency_us, viz_color, disc_light, screen_sleep_min;
     int allow_unpaired, auto_reconnect;
@@ -86,10 +87,11 @@ int  ui_theme_parse(const char *name);
 void ui_set_viz_color(int on);
 
 /* code_packed is ss.pair.code_packed: while a code is live the only keys
- * that do anything are volume, mute, B (cancel pairing) and HOME. */
+ * that do anything are volume, mute, A/B (cancel pairing) and HOME. */
 u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
               int pointer_valid, int pointer_x, int pointer_y);
 void ui_close_menu(void);
+void ui_open_server_setup(void);
 void ui_clear(void);
 void ui_draw(const ui_view_t *v);
 int  ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes);
@@ -99,7 +101,6 @@ int  ui_controller_take(int *command, int *argument);
  * view from ui_draw(); the menu and pairing-code views own the display. */
 void ui_draw_live(const viz_view_t *v, u32 code_packed);
 
-/* Boot / discovery lines, before the main loop starts. */
+/* Boot lines, before the main loop starts. */
 void ui_boot(int row, const char *fmt, ...);
-void ui_search(s64 elapsed_us);
 #endif

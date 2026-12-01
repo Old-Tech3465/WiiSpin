@@ -13,9 +13,6 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 > then reviewed, built and run on two real Wiis by me (Theo). It is not certified,
 > audited, or official anything — use it at your own risk.
 >
-> The Unreleased Modern UI and artwork changes have not yet been built in CI or
-> tested on real hardware.
->
 > **Not tested on Wii U (vWii).** It might work, it might not.
 >
 > **Dolphin should run it**, but there's no slot LED in an emulator — and if you're
@@ -30,7 +27,7 @@ original text-console interface. This is a Retro-mode character mock-up, not a
 screenshot:
 
 ```text
-  WiiSpin 1.7.0                                           [B] Menu
+  WiiSpin 1.8.0                                           [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -52,7 +49,7 @@ screenshot:
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
-  +/- volume   1 mute   B menu   HOME exit
+  +/- volume   1 mute   B menu   HOME menu
 ```
 
 ## What it does
@@ -65,8 +62,7 @@ screenshot:
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
-- Auto discovery (mDNS, then a WebSocket-validated probe of the local subnet)
-  and auto reconnect.
+- A setup prompt for the Sendspin WebSocket URL and automatic reconnect.
 - Rotating SD log with a 1 Hz heartbeat for debugging.
 
 ## What you need
@@ -85,7 +81,7 @@ sd:/apps/WiiSpin/meta.xml      <- optional
 
 Launch from the Homebrew Channel. `config.txt`, `identity.json` and `log.txt` are
 created automatically. First boot: SD → config → entropy → identity → audio DMA →
-DHCP → find server → connect.
+DHCP → enter the server URL in Setup → connect.
 
 ## config.txt
 
@@ -94,8 +90,7 @@ optional. Changes made in the UI are saved to this file automatically.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server_url` | `auto` | `auto` = discover, else `ws://host:port/path` |
-| `fallback_url` | *(empty)* | Tried if discovery fails, or when you press **A** to skip. Set it to your server, e.g. `ws://192.168.1.50:8927/sendspin` |
+| `server_url` | *(empty)* | Sendspin WebSocket URL, e.g. `ws://192.168.1.50:8927/sendspin`; enter it in Setup |
 | `player_name` | `Wii Player` | Name shown in Music Assistant |
 | `allow_unpaired` | `1` | `0` = require pairing before playback |
 | `auto_reconnect` | `1` | Reconnect after a drop |
@@ -113,15 +108,19 @@ optional. Changes made in the UI are saved to this file automatically.
 |---|---|---|
 | **+ / −** | Volume ±5 % | same |
 | **1** | Mute | same |
-| **A / B** | Open menu | A = select, B = back |
-| **D-pad ↑ ↓** | — | Move cursor |
-| **D-pad ← →** | — | Adjust value (`< >` rows) |
-| **HOME** | Quit | Quit |
+| **A / B** | Modern: A clicks a control/menu or activates focus; B opens Setup. Retro: B opens Setup; A has no player-screen action | A = action/toggle, B = back |
+| **D-pad ↑ / ↓** | Modern: move focus to Menu / controls; Retro: no player-screen action | Move cursor |
+| **D-pad ← / →** | Modern: move focus between controls; Retro: no player-screen action | Adjust values (`< >` rows) |
+| **HOME** | Open muted exit menu | Open muted exit menu |
 
+In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
+The client sends `client/goodbye` with reason `shutdown` before closing an
+active session. In the text editor, **HOME** opens Save/Discard; **A** saves,
+**B** discards, and **HOME** again returns to editing.
 While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do anything.
 
-Menu pages: **Server & connection** (server/fallback URL and player name editors,
-unpaired/reconnect toggles, discovery, credential, roles, IP, reconnect) ·
+Menu pages: **Server & connection** (server URL and player name editors,
+unpaired/reconnect toggles, credential, roles, IP, reconnect) ·
 **Playback controls** (play/pause, stop, previous/next, relative seek, group
 volume/mute, repeat, shuffle, switch group when supported by the server) ·
 **Pairing** · **Audio & sync** (volume, mute, output delay, Wii latency, clock) ·
@@ -130,12 +129,18 @@ LED self-test) · **Diagnostics** (+ write stats to log).
 
 Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display. Text settings use the on-screen keyboard:
-select a key with the D-pad and press **A**, **B** deletes, **+** saves, and
-**HOME** cancels.
+select a key with the pointer in Modern mode, or use the arrow keys in either
+mode, then press **A**. **+ / −** move the caret, **B** deletes before it, and
+**HOME** opens Save/Discard. The Modern keyboard puts a 3×3 number pad on the
+right; the Retro keyboard uses the same layout with arrow-key selection. A
+blank server URL starts as `ws://****:8927/sendspin`; delete the four `*`
+characters and enter the Music Assistant server IP. On the Modern player,
+arrow keys move focus between the transport buttons and Menu; **A** activates
+the focused item.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
-background. Missing or unsupported artwork falls back to the themed background.
+background. Missing or unsupported artwork falls back to black.
 
 ## Pairing
 
@@ -164,7 +169,7 @@ Wii behind the others → raise output delay. Wii ahead → lower it, or delay t
 | Log line | Fix |
 |---|---|
 | `Network init failed` | Wii Wi-Fi settings; **A** retries |
-| `tcp discovery: nothing listening on port 8927` | Enable the Sendspin provider, or set `server_url` manually |
+| `Set server URL in Setup` | Open **Server & connection → Server URL** and enter the server's `ws://` URL |
 | `Connection failed` | Check the URL is `ws://` and the path is `/sendspin` |
 | `Noise handshake failed` | Stale pairing — re-pair |
 | `Server picked an unsupported format` | Force PCM 48 kHz 16-bit for this player in MA |
@@ -193,7 +198,8 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 - Client-initiated only — the Wii doesn't advertise itself or listen for servers.
 - PCM 48 kHz / 16-bit only. No Opus, FLAC or resampling.
-- No artwork, source or colour roles.
+- No source or colour roles. Album artwork is supported for the blurred Modern
+  background; source-image selection and colour roles are not implemented.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
 - Untested on Wii U. No slot LED in Dolphin.
 - Keys are seeded from VSync jitter — fine for a LAN music player, **not** a certified CSPRNG.
@@ -201,7 +207,7 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 ---
 
-Current version: **1.7.0** — the number on the player screen, and what the Wii reports
+Current version: **1.8.0** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence

@@ -53,16 +53,31 @@ static int theme = UI_THEME_GREEN;
 static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 static int menu_open, page, sel;
+static int home_menu;
+static int dash_focus = 1;
 static int pending_controller_command, pending_controller_arg;
 static const char *text_keys[7][8] = {
-    {"a", "b", "c", "d", "e", "f", "g", "h"},
-    {"i", "j", "k", "l", "m", "n", "o", "p"},
-    {"q", "r", "s", "t", "u", "v", "w", "x"},
-    {"y", "z", "0", "1", "2", "3", "4", "5"},
-    {"6", "7", "8", "9", ":", "/", ".", "_"},
-    {"-", "@", "?", "!", "+", "=", "&", "space"},
-    {"SHIFT", "DEL", "CLEAR", "SAVE", "[", "]", "#", "%"}
+    {"q", "w", "e", "r", "t", "7", "8", "9"},
+    {"y", "u", "i", "o", "p", "4", "5", "6"},
+    {"a", "s", "d", "f", "g", "1", "2", "3"},
+    {"h", "j", "k", "l", "z", "@", ".", "0"},
+    {"x", "c", "v", "b", "n", "/", ":", "_"},
+    {"m", "-", "?", "!", "=", "&", "+", "space"},
+    {"SHIFT", "CLEAR", "DEL", "SAVE", "[", "]", "#", "%"}
 };
+
+static void draw_pointer_gx(int x, int y) {
+    static const u8 left[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 8};
+    static const u8 width[16] = {1, 2, 4, 6, 8, 10, 12, 14, 14, 11, 9, 7, 6, 5, 4, 3};
+    for (int row = 0; row < 16; row++) {
+        int px = x + left[row], py = y + row;
+        int w = width[row];
+        ui_gx_fill(px + 2, py + 2, w, 1, 0x000000A0);
+        ui_gx_fill(px, py, w, 1, 0x000000FF);
+        if (w > 2)
+            ui_gx_fill(px + 1, py, w - 2, 1, 0xFFFFFFFF);
+    }
+}
 
 /* Measured console grid, and the geometry derived from it. */
 static int con_cols = 80, con_rows = 25;
@@ -138,26 +153,6 @@ void ui_boot(int r, const char *fmt, ...) {
         return;
     }
     row(r, "  %s", buf);
-}
-
-void ui_search(s64 elapsed_us) {
-    if (ui_mode == UI_MODE_MODERN && ui_gx_ready()) {
-        char line[96];
-        ui_gx_begin(theme);
-        ui_gx_fill(28, 140, 584, 188, 0x00000060);
-        ui_gx_text(56, 168, 24, 0xFFFFFFFF, "SEARCHING FOR SENDSPIN");
-        snprintf(line, sizeof line, "DISCOVERY %c  %lld S",
-                 "|/-\\"[(elapsed_us / 250000) & 3],
-                 (long long)(elapsed_us / 1000000));
-        ui_gx_text(56, 228, 20, 0xB8C6D0FF, line);
-        ui_gx_text(56, 286, 16, 0xB8C6D0FF, "A SKIPS SEARCH   HOME EXITS");
-        ui_gx_end();
-        return;
-    }
-    rowc(4, ACC, "  Searching for a Sendspin server %c  (%lld s)",
-         "|/-\\"[(elapsed_us / 250000) & 3],
-         (long long)(elapsed_us / 1000000));
-    row(5, "  A = skip searching    HOME = exit");
 }
 
 /* Frame rows start at column 0 and span box_w columns, so the right-hand
@@ -244,7 +239,7 @@ int ui_set_mode(int mode) {
     if (mode == UI_MODE_MODERN && !ui_gx_ready()) return -1;
     if (ui_mode == UI_MODE_MODERN && mode == UI_MODE_RETRO && ui_gx_ready()) {
         ui_gx_begin(theme);
-        ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+        ui_gx_fill(-2, -2, 644, 484, 0x000000FF);
         ui_gx_end();
         printf("\x1b[2J\x1b[H");
     }
@@ -257,9 +252,22 @@ void ui_init(int t, int vc) {
     ui_set_theme(t);
     viz_color = vc ? 1 : 0;
     menu_open = page = sel = 0;
+    home_menu = 0;
+    dash_focus = 1;
 }
 
-void ui_close_menu(void) { menu_open = 0; page = PAGE_ROOT; sel = 0; }
+void ui_close_menu(void) {
+    menu_open = 0;
+    page = PAGE_ROOT;
+    sel = 0;
+    dash_focus = 1;
+}
+void ui_open_server_setup(void) {
+    menu_open = 1;
+    page = PAGE_SERVER;
+    sel = 0;
+    dash_focus = 3;
+}
 
 /* ---- shared helpers ---- */
 static const char *dash(const char *s) { return (s && s[0]) ? s : "-"; }
@@ -367,14 +375,14 @@ static void draw_player(const ui_view_t *v) {
         for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
         blank(23);
     }
-    rowc(24, MUT, "  +/- volume   1 mute   B menu   HOME exit");
+    rowc(24, MUT, "  B setup   HOME exit menu   Use Setup > Playback Controls");
 }
 
 /* ---- menu ---- */
 static int page_rows(int p) {
     switch (p) {
     case PAGE_ROOT:       return 6;
-    case PAGE_SERVER:     return 10;
+    case PAGE_SERVER:     return 8;
     case PAGE_PLAYBACK:   return 10;
     case PAGE_PAIRING:    return 3;   /* state, gesture, client ID */
     case PAGE_AUDIO:      return 6;
@@ -398,19 +406,18 @@ static const char *page_title(int p) {
 /* Value rows accept Left/Right; action rows fire on A. */
 static int row_is_value(int p, int i) {
     if (p == PAGE_AUDIO) return i == 0 || i == 2 || i == 3 || i == 4;
-    if (p == PAGE_SERVER) return i == 3 || i == 4;
-    if (p == PAGE_PLAYBACK) return i >= 4 && i <= 8;
-    if (p == PAGE_APPEARANCE) return i >= 0 && i <= 4;
+    if (p == PAGE_PLAYBACK) return i == 4 || i == 5;
+    if (p == PAGE_APPEARANCE) return i == 0 || i == 1 || i == 4;
     return 0;
 }
 
 static int row_is_action(int p, int i) {
     if (p == PAGE_ROOT) return 1;
-    if (p == PAGE_SERVER) return i == 0 || i == 1 || i == 2 || i == 9;
-    if (p == PAGE_PLAYBACK) return i <= 3 || i == 9;
+    if (p == PAGE_SERVER) return i <= 3 || i == 7;
+    if (p == PAGE_PLAYBACK) return i <= 3 || i >= 6;
     if (p == PAGE_PAIRING) return i == 1;
     if (p == PAGE_AUDIO) return i == 1;
-    if (p == PAGE_APPEARANCE) return i == 5;
+    if (p == PAGE_APPEARANCE) return i == 2 || i == 3 || i == 5;
     if (p == PAGE_DIAG) return i == 5;
     return 0;
 }
@@ -432,17 +439,15 @@ static void page_text(int p, int i, const ui_view_t *v, char *out, size_t cap) {
     if (p == PAGE_SERVER) {
         switch (i) {
         case 0: snprintf(out, cap, "Server URL   %.58s", dash(v->url)); break;
-        case 1: snprintf(out, cap, "Fallback URL %.58s", dash(v->fallback)); break;
-        case 2: snprintf(out, cap, "Player name  %.58s", dash(v->player_name)); break;
-        case 3: snprintf(out, cap, "Allow unpaired %s",
+        case 1: snprintf(out, cap, "Player name  %.58s", dash(v->player_name)); break;
+        case 2: snprintf(out, cap, "Allow unpaired %s",
                          v->allow_unpaired ? "on" : "off"); break;
-        case 4: snprintf(out, cap, "Auto reconnect %s",
+        case 3: snprintf(out, cap, "Auto reconnect %s",
                          v->auto_reconnect ? "on" : "off"); break;
-        case 5: snprintf(out, cap, "Discovery    %.58s", dash(v->discovery)); break;
-        case 6: snprintf(out, cap, "Credential   %-8s  Paired %d",
+        case 4: snprintf(out, cap, "Credential   %-8s  Paired %d",
                          ss->category, v->id->npairings); break;
-        case 7: snprintf(out, cap, "Roles        %.58s", ss->roles); break;
-        case 8: snprintf(out, cap, "IP address   %s", dash(v->ip)); break;
+        case 5: snprintf(out, cap, "Roles        %.58s", ss->roles); break;
+        case 6: snprintf(out, cap, "IP address   %s", dash(v->ip)); break;
         default: snprintf(out, cap, "Reconnect now"); break;
         }
         return;
@@ -632,9 +637,9 @@ static void draw_menu(const ui_view_t *v) {
         }
     } else if (page == PAGE_SERVER) {
         if (r_info1 > last && r_info1 <= content_last)
-            box_row(r_info1, MUT, "  A edits text; Left/Right changes on/off values.");
+            box_row(r_info1, MUT, "  Default URL: ws://****:8927/sendspin");
         if (r_info2 > last && r_info2 <= content_last)
-            box_row(r_info2, MUT, "  Connection fields apply after reconnecting.");
+            box_row(r_info2, MUT, "  Replace **** with the Music Assistant server IP.");
     } else if (page == PAGE_PLAYBACK) {
         if (r_info1 > last && r_info1 <= content_last)
             box_row(r_info1, MUT, "  Uses controller@v1 when active and supported.");
@@ -659,7 +664,7 @@ static void draw_menu(const ui_view_t *v) {
 
     box_rule(bot - 2);
     if (page == PAGE_ROOT)
-        box_row(bot - 1, MUT, "  Up/Down move   A select   B player   HOME exit");
+        box_row(bot - 1, MUT, "  Up/Down move   A select   B player   HOME menu");
     else
         box_row(bot - 1, MUT, "  Up/Down move   Left/Right adjust   A select   B back");
     box_rule(bot);
@@ -713,7 +718,7 @@ static void draw_code(const ui_view_t *v, const char *code) {
     if (v->msg[0] && bot - 6 > 10) box_row(bot - 6, ACC, "  %.72s", v->msg);
 
     box_rule(bot - 2);
-    box_row(bot - 1, MUT, "  B cancels pairing   +/- volume   HOME exit");
+    box_row(bot - 1, MUT, "  B cancels pairing   +/- volume   HOME menu");
     box_rule(bot);
 }
 
@@ -737,6 +742,33 @@ static void gx_text_limited(int x, int y, int size, u32 color,
         line[--n] = 0;
     }
     ui_gx_text(x, y, size, color, line);
+}
+
+static void draw_transport_icon(int command, int cx, int cy, u32 color) {
+    if (command == SS_CTL_PAUSE) {
+        ui_gx_fill(cx - 7, cy - 8, 4, 16, color);
+        ui_gx_fill(cx + 3, cy - 8, 4, 16, color);
+        return;
+    }
+    if (command == SS_CTL_PLAY) {
+        for (int dy = -7; dy <= 7; dy++) {
+            int abs_dy = dy < 0 ? -dy : dy;
+            int width = 15 - 2 * abs_dy;
+            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
+        }
+        return;
+    }
+
+    int previous = command == SS_CTL_PREVIOUS;
+    for (int dy = -7; dy <= 7; dy++) {
+        int abs_dy = dy < 0 ? -dy : dy;
+        int width = 15 - 2 * abs_dy;
+        if (previous)
+            ui_gx_fill(cx + 6 - width + 1, cy + dy, width, 1, color);
+        else
+            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
+    }
+    ui_gx_fill(previous ? cx + 9 : cx - 10, cy - 8, 2, 16, color);
 }
 
 static void draw_player_gx(const ui_view_t *v) {
@@ -790,26 +822,25 @@ static void draw_player_gx(const ui_view_t *v) {
     int play_command = !strcmp(ss->playback_state, "playing")
         ? SS_CTL_PAUSE : SS_CTL_PLAY;
     int controls[3] = {SS_CTL_PREVIOUS, play_command, SS_CTL_NEXT};
-    const char *labels[3] = {"PREV", play_command == SS_CTL_PAUSE ? "PAUSE" : "PLAY",
-                             "NEXT"};
     for (int i = 0; i < 3; i++) {
-        int x = 180 + i * 100;
-        int hovered = v->pointer_valid && v->pointer_x >= x &&
-                      v->pointer_x < x + 80 &&
-                      v->pointer_y >= DASH_CONTROLS_Y &&
-                      v->pointer_y < DASH_CONTROLS_Y + 36;
+        int cx = 220 + i * 100;
+        int cy = DASH_CONTROLS_Y + 18;
+        int dx = v->pointer_x - cx, dy = v->pointer_y - cy;
+        int hovered = v->pointer_valid && dx * dx + dy * dy <= 24 * 24;
+        int focused = dash_focus == i;
         int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
-        u32 fill = hovered ? (enabled ? 0x315A47C0 : 0x30303070)
-                           : (enabled ? 0x00000080 : 0x00000040);
-        ui_gx_fill(x, DASH_CONTROLS_Y, 80, 36, fill);
-        ui_gx_text(x + 8, DASH_CONTROLS_Y + 11, 14,
-                   enabled ? 0xFFFFFFFF : 0xA0A0A0FF, labels[i]);
+        u32 fill = hovered ? (enabled ? 0x315A47E0 : 0x303030B0)
+                           : (enabled ? 0x000000C0 : 0x00000080);
+        u32 icon = enabled ? 0xFFFFFFFF : 0x909090FF;
+        if (focused) ui_gx_circle(cx, cy, 27, accent);
+        ui_gx_circle(cx, cy, 23, fill);
+        draw_transport_icon(controls[i], cx, cy, icon);
     }
     int menu_hovered = v->pointer_valid &&
         v->pointer_x >= DASH_MENU_X && v->pointer_x < DASH_MENU_X + 68 &&
         v->pointer_y >= DASH_MENU_Y && v->pointer_y < DASH_MENU_Y + 30;
     ui_gx_fill(DASH_MENU_X, DASH_MENU_Y, 68, 30,
-               menu_hovered ? 0x315A47C0 : 0x00000080);
+               (menu_hovered || dash_focus == 3) ? 0x315A47E0 : 0x00000080);
     ui_gx_text(DASH_MENU_X + 9, DASH_MENU_Y + 8, 14, 0xFFFFFFFF, "MENU");
 
     snprintf(line, sizeof line, "GROUP  %.32s", dash(ss->group_name));
@@ -838,11 +869,8 @@ static void draw_player_gx(const ui_view_t *v) {
         gx_text_limited(34, 440, 13, accent, v->msg, 570);
     else
         ui_gx_text(34, 440, 13, 0xD1D8DFFF,
-                   "POINT + A: CONTROL / MENU    B MENU    HOME EXIT");
-    if (v->pointer_valid) {
-        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
-    }
+                   "ARROWS MOVE  A SELECT  UP MENU  B SETUP");
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
 
@@ -855,7 +883,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     if (sel < 0) sel = 0;
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x00000080);
+    ui_gx_fill(0, 0, 640, 480, 0x00000040);
     ui_gx_text(24, 28, 20, accent, "WIISPIN  //  SETUP");
     gx_text_limited(24, 56, 24, 0xFFFFFFFF, page_title(page), 590);
     int back_hovered = v->pointer_valid &&
@@ -884,15 +912,15 @@ static void draw_menu_gx(const ui_view_t *v) {
 
     if (v->msg && v->msg[0])
         gx_text_limited(24, 414, 16, accent, v->msg, 590);
+    else if (page == PAGE_SERVER)
+        ui_gx_text(24, 414, 14, 0xA9B6C2FF,
+                   "DEFAULT URL: ws://****:8927/sendspin  (replace **** with server IP)");
     else if (page == PAGE_PLAYBACK)
         ui_gx_text(24, 414, 15, 0xA9B6C2FF, "LEFT/RIGHT ADJUSTS THE SELECTED CONTROL");
     else
         ui_gx_text(24, 414, 15, 0xA9B6C2FF, "POINT + A SELECT    LEFT/RIGHT ADJUST");
-    ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME EXIT");
-    if (v->pointer_valid) {
-        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
-    }
+    ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME MENU");
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
 
@@ -908,19 +936,52 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
     ui_gx_text(56, 308, 17, 0xA9B6C2FF, "OUTPUT IS PAUSED WHILE THE WINDOW IS OPEN");
     if (v->msg && v->msg[0])
         gx_text_limited(56, 354, 18, accent, v->msg, 520);
-    ui_gx_text(56, 384, 16, 0xD1D8DFFF, "B CANCELS PAIRING    +/- VOLUME    HOME EXIT");
+    ui_gx_text(56, 384, 16, 0xD1D8DFFF, "B CANCELS PAIRING    +/- VOLUME    HOME MENU");
     ui_gx_end();
 }
 
 static void draw_editor_gx(const char *title, const char *value,
-                           int key_x, int key_y, int uppercase,
-                           int pointer_valid, int pointer_x, int pointer_y) {
+                           size_t cursor, int key_x, int key_y, int uppercase,
+                           int pointer_valid, int pointer_x, int pointer_y,
+                           int confirm_exit) {
     u32 accent = gx_accent();
+    size_t start = cursor, end;
+    char visible[256], prefix[256];
+    int cursor_x;
+    while (start > 0) {
+        size_t n = cursor - start + 1;
+        memcpy(prefix, value + start - 1, n);
+        prefix[n] = 0;
+        if (ui_gx_text_width(19, prefix) > 570) break;
+        start--;
+    }
+    end = start;
+    while (value[end]) {
+        size_t n = end - start + 1;
+        memcpy(visible, value + start, n);
+        visible[n] = 0;
+        if (ui_gx_text_width(19, visible) > 570) break;
+        end++;
+    }
+    size_t shown = end - start;
+    memcpy(visible, value + start, shown);
+    visible[shown] = 0;
+    size_t before_cursor = cursor - start;
+    if (before_cursor > shown) before_cursor = shown;
+    memcpy(prefix, visible, before_cursor);
+    prefix[before_cursor] = 0;
+    cursor_x = 24 + ui_gx_text_width(19, prefix);
+
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x00000080);
+    ui_gx_fill(0, 0, 640, 480, 0x00000040);
     ui_gx_text(24, 28, 24, accent, title);
-    gx_text_limited(24, 70, 19, 0xFFFFFFFF, value, 590);
-    ui_gx_text(24, 108, 16, 0xA9B6C2FF, "POINT + A TYPE/SELECT   B DELETE   + SAVE");
+    ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
+    ui_gx_fill(cursor_x, 70, 2, 22, accent);
+    ui_gx_text(24, 108, 16, 0xA9B6C2FF,
+               "POINT + A TYPE   ARROWS MOVE   +/- CURSOR   HOME SAVE/DISCARD");
+    ui_gx_text(38, 134, 12, 0xA9B6C2FF, "LETTERS / SYMBOLS");
+    ui_gx_text(394, 134, 12, 0xA9B6C2FF, "NUMPAD");
+    ui_gx_fill(388, 150, 2, 255, 0x536170FF);
     for (int y = 0; y < 7; y++) {
         for (int x = 0; x < 8; x++) {
             int cell_x = 38 + x * 71;
@@ -944,16 +1005,67 @@ static void draw_editor_gx(const char *title, const char *value,
                             label, 54);
         }
     }
-    if (pointer_valid) {
-        ui_gx_fill(pointer_x - 1, pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(pointer_x - 7, pointer_y - 1, 14, 2, 0xFFFFFFFF);
+    if (confirm_exit) {
+        ui_gx_fill(132, 180, 376, 132, 0x000000F0);
+        ui_gx_text(164, 202, 20, 0xFFFFFFFF, "SAVE CHANGES?");
+        int save_hover = pointer_valid && pointer_x >= 160 &&
+            pointer_x < 300 && pointer_y >= 254 && pointer_y < 296;
+        int discard_hover = pointer_valid && pointer_x >= 340 &&
+            pointer_x < 480 && pointer_y >= 254 && pointer_y < 296;
+        ui_gx_fill(160, 254, 140, 42,
+                   save_hover ? 0x46845FFF : 0x315A47FF);
+        ui_gx_fill(340, 254, 140, 42,
+                   discard_hover ? 0xB34A4AFF : 0x8B3030FF);
+        ui_gx_text(194, 266, 16, 0xFFFFFFFF, "SAVE");
+        ui_gx_text(369, 266, 16, 0xFFFFFFFF, "DISCARD");
+        ui_gx_text(164, 306, 13, 0xD1D8DFFF, "A SAVE   B DISCARD   HOME RETURN");
     }
+    if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y);
     ui_gx_end();
+}
+
+static void draw_editor_exit_retro(void) {
+    box_rule(15);
+    box_row(16, ACC, "  SAVE CHANGES?");
+    box_row(18, TXT, "  A = save and exit   B = discard and exit");
+    box_row(19, MUT, "  HOME = return to editing");
+    box_rule(20);
+}
+
+static void draw_home_menu_gx(const ui_view_t *v) {
+    ui_gx_begin(theme);
+    ui_gx_fill(110, 178, 420, 150, 0x000000E0);
+    ui_gx_text(152, 202, 25, 0xFFFFFFFF, "EXIT TO WII MENU?");
+    int resume_hover = v->pointer_valid && v->pointer_x >= 175 &&
+        v->pointer_x < 315 && v->pointer_y >= 270 && v->pointer_y < 330;
+    int exit_hover = v->pointer_valid && v->pointer_x >= 325 &&
+        v->pointer_x < 465 && v->pointer_y >= 270 && v->pointer_y < 330;
+    ui_gx_fill(175, 270, 140, 50, resume_hover ? 0x315A47FF : 0x202020FF);
+    ui_gx_fill(325, 270, 140, 50, exit_hover ? 0x8B3030FF : 0x402020FF);
+    ui_gx_text(200, 286, 18, 0xFFFFFFFF, "RESUME");
+    ui_gx_text(350, 286, 18, 0xFFFFFFFF, "EXIT");
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
+    ui_gx_end();
+}
+
+static void draw_home_menu_retro(void) {
+    ui_clear();
+    box_rule(8);
+    box_row(10, ACC, "  EXIT TO WII MENU?");
+    box_rule(12);
+    box_row(15, TXT, "  A = exit to Wii Menu");
+    box_row(17, TXT, "  B = resume playback");
+    box_rule(19);
 }
 
 void ui_draw(const ui_view_t *v) {
     char code[8];
     pairing_format_code(v->ss->pair.code_packed, code);
+    if (home_menu) {
+        if (ui_mode_is_modern()) draw_home_menu_gx(v);
+        else draw_home_menu_retro();
+        return;
+    }
     if (ui_mode_is_modern()) {
         if (code[0]) draw_code_gx(v, code);
         else if (menu_open) draw_menu_gx(v);
@@ -967,18 +1079,61 @@ void ui_draw(const ui_view_t *v) {
 
 void ui_draw_live(const viz_view_t *v, u32 code_packed) {
     if (ui_mode_is_modern()) return;
-    if (menu_open || (code_packed & (1u << 24))) return;
+    if (menu_open || home_menu || (code_packed & (1u << 24))) return;
     if (!v->active) return;
     draw_spectrum(v);
     draw_level(v);
 }
 
 /* ---- input ---- */
+static u32 activate_dash_control(int control, const sendspin_t *ss) {
+    int command;
+    if (control == 0) command = SS_CTL_PREVIOUS;
+    else if (control == 1)
+        command = !strcmp(ss->playback_state, "playing")
+            ? SS_CTL_PAUSE : SS_CTL_PLAY;
+    else command = SS_CTL_NEXT;
+
+    if (ss->controller_supported & SS_CTL_MASK(command)) {
+        pending_controller_command = command;
+        pending_controller_arg = 0;
+        return UI_CONTROLLER | UI_DIRTY;
+    }
+    return UI_DIRTY;
+}
+
 u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
              int pointer_valid, int pointer_x, int pointer_y) {
     u32 a = UI_NONE;
-    if (!down && !menu_open) return a;
-    if (down & WPAD_BUTTON_HOME) return UI_EXIT;
+    if (!down && !menu_open && !home_menu) return a;
+    if (home_menu) {
+        if (ui_mode_is_modern() && pointer_valid && (down & WPAD_BUTTON_A)) {
+            if (pointer_y >= 270 && pointer_y < 330 &&
+                pointer_x >= 175 && pointer_x < 315) {
+                home_menu = 0;
+                return UI_HOME_CANCEL | UI_DIRTY;
+            }
+            if (pointer_y >= 270 && pointer_y < 330 &&
+                pointer_x >= 325 && pointer_x < 465) {
+                home_menu = 0;
+                return UI_EXIT | UI_DIRTY;
+            }
+            return UI_NONE;
+        }
+        if (down & WPAD_BUTTON_A) {
+            home_menu = 0;
+            return UI_EXIT | UI_DIRTY;
+        }
+        if (down & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) {
+            home_menu = 0;
+            return UI_HOME_CANCEL | UI_DIRTY;
+        }
+        return UI_NONE;
+    }
+    if (down & WPAD_BUTTON_HOME) {
+        home_menu = 1;
+        return UI_HOME_OPEN | UI_DIRTY;
+    }
     if (down & WPAD_BUTTON_PLUS)  a |= UI_VOL_UP;
     if (down & WPAD_BUTTON_MINUS) a |= UI_VOL_DOWN;
     if (down & WPAD_BUTTON_1)     a |= UI_MUTE;
@@ -996,29 +1151,58 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
             menu_open = 1;
             page = PAGE_ROOT;
             sel = 0;
+            dash_focus = 3;
             return UI_DIRTY;
         }
-        if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
-            pointer_y >= DASH_CONTROLS_Y &&
-            pointer_y < DASH_CONTROLS_Y + 36) {
-            int command = 0;
-            if (pointer_x >= 180 && pointer_x < 260)
-                command = SS_CTL_PREVIOUS;
-            else if (pointer_x >= 280 && pointer_x < 360)
-                command = !strcmp(ss->playback_state, "playing")
-                    ? SS_CTL_PAUSE : SS_CTL_PLAY;
-            else if (pointer_x >= 380 && pointer_x < 460)
-                command = SS_CTL_NEXT;
-            if (command &&
-                (ss->controller_supported & SS_CTL_MASK(command))) {
-                pending_controller_command = command;
-                pending_controller_arg = 0;
-                a |= UI_CONTROLLER;
+        int dy = pointer_y - (DASH_CONTROLS_Y + 18);
+        int control = -1;
+        if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid) {
+            for (int i = 0; i < 3; i++) {
+                int dx = pointer_x - (220 + i * 100);
+                if (dx * dx + dy * dy <= 24 * 24) {
+                    control = i;
+                    break;
+                }
             }
-            return a | UI_DIRTY;
+        }
+        if (control >= 0) {
+            dash_focus = control;
+            return activate_dash_control(control, ss);
+        }
+        if (ui_mode_is_modern()) {
+            if (down & WPAD_BUTTON_UP) {
+                dash_focus = 3;
+                return a | UI_DIRTY;
+            }
+            if (down & WPAD_BUTTON_DOWN) {
+                if (dash_focus == 3) dash_focus = 1;
+                return a | UI_DIRTY;
+            }
+            if (down & WPAD_BUTTON_LEFT) {
+                if (dash_focus < 3 && dash_focus > 0) {
+                    dash_focus--;
+                    return a | UI_DIRTY;
+                }
+            }
+            if (down & WPAD_BUTTON_RIGHT) {
+                if (dash_focus < 2) {
+                    dash_focus++;
+                    return a | UI_DIRTY;
+                }
+            }
+            if (down & WPAD_BUTTON_A) {
+                if (dash_focus == 3) {
+                    menu_open = 1;
+                    page = PAGE_ROOT;
+                    sel = 0;
+                    return a | UI_DIRTY;
+                }
+                return a | activate_dash_control(dash_focus, ss);
+            }
         }
         if (down & WPAD_BUTTON_B) {
             menu_open = 1; page = PAGE_ROOT; sel = 0;
+            dash_focus = 3;
             a |= UI_DIRTY;
         }
         return a;
@@ -1030,7 +1214,10 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
         if ((down & WPAD_BUTTON_A) && pointer_x >= DASH_MENU_X &&
             pointer_x < DASH_MENU_X + 68 && pointer_y >= DASH_MENU_Y &&
             pointer_y < DASH_MENU_Y + 30) {
-            if (page == PAGE_ROOT) menu_open = 0;
+            if (page == PAGE_ROOT) {
+                menu_open = 0;
+                dash_focus = 3;
+            }
             else { page = PAGE_ROOT; sel = 0; }
             return a | UI_DIRTY;
         }
@@ -1046,8 +1233,10 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
                     sel = 0;
                     return a | UI_DIRTY;
                 }
-                down = row_is_value(page, sel)
-                    ? WPAD_BUTTON_RIGHT : WPAD_BUTTON_A;
+                if (row_is_action(page, sel))
+                    down = WPAD_BUTTON_A;
+                else
+                    down &= ~WPAD_BUTTON_A;
             }
         }
     }
@@ -1069,9 +1258,6 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
                 else if (sel == 2) a |= right ? UI_DELAY_UP : UI_DELAY_DOWN;
                 else if (sel == 3) a |= right ? UI_LAT_UP : UI_LAT_DOWN;
                 else a |= right ? UI_BUF_UP : UI_BUF_DOWN;
-            } else if (page == PAGE_SERVER) {
-                if (sel == 3) a |= UI_TOGGLE_UNPAIRED;
-                else a |= UI_TOGGLE_RECONNECT;
             } else if (page == PAGE_PLAYBACK) {
                 int command = 0, argument = 0;
                 int dir = right ? 1 : -1;
@@ -1087,23 +1273,6 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
                     if (argument < 0) argument = 0;
                     if (argument > 100) argument = 100;
                     if (argument == ss->controller_volume) command = 0;
-                } else if (sel == 6 &&
-                           (ss->controller_supported & SS_CTL_MASK(SS_CTL_MUTE))) {
-                    command = SS_CTL_MUTE;
-                    argument = !ss->controller_muted;
-                } else if (sel == 7) {
-                    int states[3] = {SS_CTL_REPEAT_OFF, SS_CTL_REPEAT_ONE,
-                                     SS_CTL_REPEAT_ALL};
-                    for (int step = 1; step <= 3 && !command; step++) {
-                        int state = (ss->controller_repeat + dir * step + 6) % 3;
-                        if (ss->controller_supported & SS_CTL_MASK(states[state]))
-                            command = states[state];
-                    }
-                } else if (sel == 8) {
-                    command = ss->controller_shuffle
-                        ? SS_CTL_UNSHUFFLE : SS_CTL_SHUFFLE;
-                    if (!(ss->controller_supported & SS_CTL_MASK(command)))
-                        command = 0;
                 }
                 if (command) {
                     pending_controller_command = command;
@@ -1113,8 +1282,6 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
             } else if (page == PAGE_APPEARANCE) {
                 if (sel == 0) a |= right ? UI_MODE_NEXT : UI_MODE_PREV;
                 else if (sel == 1) a |= right ? UI_THEME_NEXT : UI_THEME_PREV;
-                else if (sel == 2) a |= UI_VIZ_TOGGLE;
-                else if (sel == 3) a |= UI_LED_TOGGLE;
                 else a |= right ? UI_SLEEP_UP : UI_SLEEP_DOWN;
             }
             a |= UI_DIRTY;
@@ -1132,9 +1299,10 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
         }
         if (!row_is_action(page, sel)) return a;
         if (page == PAGE_SERVER && sel == 0) a |= UI_EDIT_URL;
-        else if (page == PAGE_SERVER && sel == 1) a |= UI_EDIT_FALLBACK;
-        else if (page == PAGE_SERVER && sel == 2) a |= UI_EDIT_NAME;
-        else if (page == PAGE_SERVER && sel == 9) a |= UI_RECONNECT;
+        else if (page == PAGE_SERVER && sel == 1) a |= UI_EDIT_NAME;
+        else if (page == PAGE_SERVER && sel == 2) a |= UI_TOGGLE_UNPAIRED;
+        else if (page == PAGE_SERVER && sel == 3) a |= UI_TOGGLE_RECONNECT;
+        else if (page == PAGE_SERVER && sel == 7) a |= UI_RECONNECT;
         else if (page == PAGE_PLAYBACK) {
             int command = 0;
             if (sel == 0)
@@ -1144,15 +1312,33 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
             else if (sel == 2) command = SS_CTL_PREVIOUS;
             else if (sel == 3) command = SS_CTL_NEXT;
             else if (sel == 9) command = SS_CTL_SWITCH;
+            else if (sel == 6 &&
+                     (ss->controller_supported & SS_CTL_MASK(SS_CTL_MUTE))) {
+                command = SS_CTL_MUTE;
+                pending_controller_arg = !ss->controller_muted;
+            } else if (sel == 7) {
+                int states[3] = {SS_CTL_REPEAT_OFF, SS_CTL_REPEAT_ONE,
+                                 SS_CTL_REPEAT_ALL};
+                for (int step = 1; step <= 3 && !command; step++) {
+                    int state = (ss->controller_repeat + step) % 3;
+                    if (ss->controller_supported & SS_CTL_MASK(states[state]))
+                        command = states[state];
+                }
+            } else if (sel == 8) {
+                command = ss->controller_shuffle ? SS_CTL_UNSHUFFLE
+                                                  : SS_CTL_SHUFFLE;
+            }
             if (command &&
                 (ss->controller_supported & SS_CTL_MASK(command))) {
                 pending_controller_command = command;
-                pending_controller_arg = 0;
+                if (sel < 6 || sel > 8) pending_controller_arg = 0;
                 a |= UI_CONTROLLER;
             }
         }
         else if (page == PAGE_PAIRING) a |= UI_PAIR_TOGGLE;
         else if (page == PAGE_AUDIO)   a |= UI_MUTE;
+        else if (page == PAGE_APPEARANCE && sel == 2) a |= UI_VIZ_TOGGLE;
+        else if (page == PAGE_APPEARANCE && sel == 3) a |= UI_LED_TOGGLE;
         else if (page == PAGE_APPEARANCE && sel == 5) a |= UI_LED_TEST;
         else if (page == PAGE_DIAG)    a |= UI_STATS;
     }
@@ -1171,27 +1357,43 @@ int ui_controller_take(int *command, int *argument) {
 int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) {
     char edit[256];
     int key_x = 0, key_y = 0;
+    size_t cursor;
     int pointer_valid = 0, pointer_x = 0, pointer_y = 0;
     int uppercase = 0;
-    int redraw = 1;
+    int redraw = 1, confirm_exit = 0;
     int sleeping = 0;
+    int last_pointer_valid = 0, last_pointer_x = 0, last_pointer_y = 0;
     s64 last_activity_us = now_us();
     if (!value || cap < 2 || cap > sizeof edit) return -1;
     snprintf(edit, sizeof edit, "%s", value);
+    if (!edit[0] && title && !strcasecmp(title, "SERVER URL")) {
+        snprintf(edit, sizeof edit, "ws://****:8927/sendspin");
+        cursor = strlen("ws://****");
+    } else {
+        cursor = strlen(edit);
+    }
 
     for (;;) {
         if (redraw) {
             if (ui_mode_is_modern()) {
                 draw_editor_gx(title ? title : "EDIT TEXT", edit,
-                               key_x, key_y, uppercase,
-                               pointer_valid, pointer_x, pointer_y);
+                               cursor, key_x, key_y, uppercase,
+                               pointer_valid, pointer_x, pointer_y,
+                               confirm_exit);
             } else {
                 ui_clear();
                 box_rule(1);
                 box_row(2, ACC, "  EDIT %s", title ? title : "TEXT");
                 box_rule(3);
-                box_row(5, TXT, "  Current value: %.100s", edit);
-                box_row(6, MUT, "  A adds/selects   B deletes   + saves   HOME cancels");
+                char before[112];
+                size_t start = cursor > 50 ? cursor - 50 : 0;
+                size_t prefix = cursor - start;
+                if (prefix >= sizeof before) prefix = sizeof before - 1;
+                memcpy(before, edit + start, prefix);
+                before[prefix] = 0;
+                box_row(5, TXT, "  Value: %s|%.58s", before,
+                        edit + cursor);
+                box_row(6, MUT, "  Arrows move   +/- cursor   A types   B deletes   HOME save/discard");
                 for (int y = 0; y < 7; y++) {
                     char line[160];
                     size_t used = 0;
@@ -1202,7 +1404,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                         if (uppercase && strlen(label) == 1 &&
                             label[0] >= 'a' && label[0] <= 'z')
                             label[0] = (char)(label[0] - 'a' + 'A');
-                        snprintf(cell, sizeof cell, "%s[%s]", x ? " " : "  ", label);
+                        snprintf(cell, sizeof cell, "%s[%-5.5s]",
+                                 x ? " " : "  ", label);
                         size_t n = strlen(cell);
                         if (used + n >= sizeof line) break;
                         memcpy(line + used, cell, n + 1);
@@ -1216,13 +1419,15 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                             label[0] >= 'a' && label[0] <= 'z')
                             label[0] = (char)(label[0] - 'a' + 'A');
                         snprintf(selected, sizeof selected, "[%s]", label);
-                        put(8 + y, 4 + key_x * 7, ACC, selected);
+                        put(8 + y, 4 + key_x * 8, ACC, selected);
                     }
                 }
                 box_rule(box_bot - 2);
-                box_row(box_bot - 1, MUT, "  Use the D-pad to select a key.");
+                box_row(box_bot - 1, MUT, "  Arrows move around keys; +/- moves the text cursor.");
                 box_rule(box_bot);
             }
+            if (confirm_exit && !ui_mode_is_modern())
+                draw_editor_exit_retro();
             redraw = 0;
         }
 
@@ -1235,19 +1440,51 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
         pointer_valid = ui_mode_is_modern() && wpad && wpad->ir.valid &&
                         pointer_x >= 0 && pointer_x < 640 &&
                         pointer_y >= 0 && pointer_y < 480;
-        if (pointer_valid) {
+        if (pointer_valid != last_pointer_valid ||
+            (pointer_valid && (pointer_x != last_pointer_x ||
+                               pointer_y != last_pointer_y)))
+            redraw = 1;
+        last_pointer_valid = pointer_valid;
+        last_pointer_x = pointer_x;
+        last_pointer_y = pointer_y;
+        if (pointer_valid && !confirm_exit) {
             int px = pointer_x - 38;
             int py = pointer_y - 152;
             int cell_x = px / 71, cell_y = py / 36;
             int in_cell = px >= 0 && py >= 0 && cell_x < 8 && cell_y < 7 &&
                           px % 71 < 65 && py % 36 < 29;
-            if (in_cell && (key_x != cell_x || key_y != cell_y)) {
+            if ((down & WPAD_BUTTON_A) && in_cell) {
                 key_x = cell_x;
                 key_y = cell_y;
+            } else if ((down & WPAD_BUTTON_A) && pointer_y >= 60 &&
+                pointer_y < 100 && pointer_x >= 24 && pointer_x < 614) {
+                size_t start = cursor;
+                while (start > 0) {
+                    char prefix[256];
+                    size_t n = cursor - start + 1;
+                    memcpy(prefix, edit + start - 1, n);
+                    prefix[n] = 0;
+                    if (ui_gx_text_width(19, prefix) > 570) break;
+                    start--;
+                }
+                int target_x = pointer_x - 24;
+                cursor = start;
+                for (size_t i = start; i <= strlen(edit); i++) {
+                    char prefix[256];
+                    size_t n = i - start;
+                    memcpy(prefix, edit + start, n);
+                    prefix[n] = 0;
+                    if (ui_gx_text_width(19, prefix) >= target_x) {
+                        cursor = i;
+                        break;
+                    }
+                    cursor = i;
+                }
                 redraw = 1;
-            }
-            if ((down & WPAD_BUTTON_A) && !in_cell)
                 down &= ~WPAD_BUTTON_A;
+            } else if ((down & WPAD_BUTTON_A) && !in_cell) {
+                down &= ~WPAD_BUTTON_A;
+            }
         }
         if (down) {
             last_activity_us = now_us();
@@ -1269,14 +1506,39 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
             continue;
         }
         redraw = 1;
-        if (down & WPAD_BUTTON_HOME) return 0;
-        if (down & WPAD_BUTTON_PLUS) {
-            snprintf(value, cap, "%s", edit);
-            return 1;
+        if (confirm_exit) {
+            if (down & WPAD_BUTTON_HOME) {
+                confirm_exit = 0;
+            } else if (down & WPAD_BUTTON_A) {
+                if (!pointer_valid) {
+                    snprintf(value, cap, "%s", edit);
+                    return 1;
+                }
+                if (pointer_y >= 254 && pointer_y < 296 &&
+                    pointer_x >= 160 && pointer_x < 300) {
+                    snprintf(value, cap, "%s", edit);
+                    return 1;
+                }
+                if (pointer_y >= 254 && pointer_y < 296 &&
+                    pointer_x >= 340 && pointer_x < 480)
+                    return 0;
+            } else if (down & WPAD_BUTTON_B) {
+                return 0;
+            }
+            continue;
         }
+        if (down & WPAD_BUTTON_HOME) {
+            confirm_exit = 1;
+            continue;
+        }
+        if ((down & WPAD_BUTTON_MINUS) && cursor) cursor--;
+        if ((down & WPAD_BUTTON_PLUS) && cursor < strlen(edit)) cursor++;
         if (down & WPAD_BUTTON_B) {
-            size_t n = strlen(edit);
-            if (n) edit[n - 1] = 0;
+            if (cursor) {
+                size_t n = strlen(edit);
+                memmove(edit + cursor - 1, edit + cursor, n - cursor + 1);
+                cursor--;
+            }
         }
         if (down & WPAD_BUTTON_LEFT) key_x = (key_x + 7) % 8;
         if (down & WPAD_BUTTON_RIGHT) key_x = (key_x + 1) % 8;
@@ -1292,23 +1554,31 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
             if (!strcmp(key, "SHIFT")) {
                 uppercase = !uppercase;
             } else if (!strcmp(key, "DEL")) {
-                if (n) edit[n - 1] = 0;
+                if (cursor) {
+                    memmove(edit + cursor - 1, edit + cursor, n - cursor + 1);
+                    cursor--;
+                }
             } else if (!strcmp(key, "CLEAR")) {
                 edit[0] = 0;
+                cursor = 0;
             } else if (!strcmp(key, "space")) {
                 if (n + 1 < cap && n + 1 < sizeof edit) {
-                    edit[n] = ' ';
-                    edit[n + 1] = 0;
+                    memmove(edit + cursor + 1, edit + cursor, n - cursor + 1);
+                    edit[cursor++] = ' ';
                 }
             } else {
                 add = strlen(key);
                 if (n + add < cap && n + add < sizeof edit) {
                     if (uppercase && add == 1 &&
                         key[0] >= 'a' && key[0] <= 'z') {
-                        edit[n] = (char)(key[0] - 'a' + 'A');
-                        edit[n + 1] = 0;
+                        memmove(edit + cursor + 1, edit + cursor,
+                                n - cursor + 1);
+                        edit[cursor++] = (char)(key[0] - 'a' + 'A');
                     } else {
-                        memcpy(edit + n, key, add + 1);
+                        memmove(edit + cursor + add, edit + cursor,
+                                n - cursor + 1);
+                        memcpy(edit + cursor, key, add);
+                        cursor += add;
                     }
                 }
             }

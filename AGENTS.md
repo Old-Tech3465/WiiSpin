@@ -88,8 +88,7 @@ buffer instead (see postmortems).
 - Audio is **48 kHz / 16-bit** via raw AI DMA (`AUDIO_Init`,
   `AUDIO_SetDSPSampleRate`, `AUDIO_RegisterDMACallback`, `AUDIO_InitDMA`,
   `AUDIO_StartDMA`). **`AESND_*` does not link** in this toolchain.
-- UDP `sendto` fails with `errno=22` on this libogc build, so mDNS falls back to a
-  TCP probe of port 8927.
+- Server selection is manual: enter the Sendspin WebSocket URL in Setup.
 
 ## Postmortems — failures that already happened
 

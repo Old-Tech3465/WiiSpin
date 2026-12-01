@@ -186,6 +186,15 @@ void ui_gx_fill(int x, int y, int width, int height, u32 rgba) {
   GX_End();
 }
 
+void ui_gx_circle(int x, int y, int radius, u32 rgba) {
+  if (!gx_ready || radius <= 0) return;
+  for (int dy = -radius; dy <= radius; dy++) {
+    int dx = 0;
+    while ((dx + 1) * (dx + 1) + dy * dy <= radius * radius) dx++;
+    ui_gx_fill(x - dx, y + dy, dx * 2 + 1, 1, rgba);
+  }
+}
+
 void ui_gx_set_art(const u32 *pixels, int width, int height) {
   static u32 source[ART_SIZE * ART_SIZE] ATTRIBUTE_ALIGN(32);
   if (!gx_ready || !pixels || width <= 0 || height <= 0) {
@@ -240,10 +249,10 @@ void ui_gx_begin(int theme) {
   if (!gx_ready) return;
 
   switch (theme) {
-  case UI_THEME_AMBER: color = 0x30200FFF; break;
-  case UI_THEME_BLUE:  color = 0x081C30FF; break;
-  case UI_THEME_MONO:  color = 0x181818FF; break;
-  default:             color = 0x071C12FF; break;
+  case UI_THEME_AMBER:
+  case UI_THEME_BLUE:
+  case UI_THEME_MONO:
+  default:             color = 0x000000FF; break;
   }
   if (gx_art_ready)
     gx_textured_quad(&gx_art_tex, 0, 0, gx_width, gx_height, ART_SIZE, ART_SIZE);

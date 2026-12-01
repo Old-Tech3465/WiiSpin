@@ -1,16 +1,29 @@
 # Changelog
 
-## Unreleased
+## v1.8.0 — 2026-12-01
 
-- Run DHCP initialization on a monitored worker so the UI and HOME button stay
+- Moved DHCP initialization to a monitored worker so the UI and HOME button stay
   responsive; a stalled worker times out visibly and HOME safely returns to the
   Wii menu instead of abandoning a live thread.
-- Run mDNS/TCP discovery on a worker while the main thread handles Wiimote,
-  display, and logs; HOME can now cancel discovery without blocking input.
-- Throttle the discovery spinner to 250 ms per frame and make the mDNS receive
-  socket nonblocking so a delayed packet cannot trap the discovery worker.
-- Corrected Modern album-art orientation, changed text panels to translucent
-  black, and clear the framebuffer when switching back to Retro mode.
+- Removed automatic server discovery; a missing server URL opens Setup, where
+  the user can enter the Sendspin WebSocket URL directly.
+- Added pointer-placeable insertion cursor and in-place editing to the text
+  keyboard, plus a shared muted HOME confirmation menu in both UI modes.
+- Added black Setup/no-art backgrounds, round playback controls with transport
+  icons, and explicit A-button behavior for action versus numeric rows.
+- Refined the keyboard with a QWERTY layout, free-moving pointer selection,
+  a right-side numeric keypad, arrow-key navigation, +/- caret movement,
+  HOME Save/Discard confirmation, and a prefilled
+  `ws://****:8927/sendspin` URL template.
+- Corrected centered playback glyphs, retained blurred artwork behind Modern
+  Setup, and suppressed Retro spectrum updates while the HOME menu is open.
+- Redrew the pointer as an outlined arrow and refreshed it during free movement;
+  D-pad arrows now move dashboard focus and A activates the focused control.
+- Cleared the full GX viewport to opaque black when switching to Retro and sent
+  the Sendspin `client/goodbye` shutdown message before closing the session.
+- HOME in the text editor now prompts to save, discard, or return to editing.
+- Corrected Modern album-art orientation and changed text panels to translucent
+  black.
 - Simplified the Modern player into one translucent background overlay and added
   IR-pointer hover/click controls for previous, play/pause, and next.
 - Enabled Wii Remote IR reporting at the dashboard's 640x480 coordinate size.
@@ -20,8 +33,6 @@
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
   scaled the 640×480 UI to the active framebuffer dimensions.
-- Reworked TCP discovery to honor the Wii's netmask, prioritize its local /24,
-  validate WebSocket upgrades, and ignore incomplete/non-ready TCP connections.
 - Added a GX-rendered Modern interface while retaining the original Retro
   console UI. Added selectable mode and colour themes, a blurred Sendspin
   album-art background, and an Appearance setting to switch modes.
@@ -30,12 +41,15 @@
 - Added an adjustable screen-sleep timeout in the Appearance menu. The display
   goes black after inactivity and wakes on Wiimote input without interrupting
   playback; the timeout is saved in `config.txt`.
-- Added an on-screen keyboard for the server URL, fallback URL, and player
+- Added an on-screen keyboard for the server URL and player
   name, plus menu toggles for unpaired playback and automatic reconnection.
   Edited connection settings reconnect so they take effect.
 - Negotiated `controller@v1` and added playback, seek, group volume/mute,
   repeat, shuffle, and group-switch commands, gated by the server's advertised
   supported-command list.
+- Corrected the play and next icons to point right, with a leading bar on the
+  next icon. Preserved decoded album artwork across temporary role loss and
+  reconnects so UI changes do not leave the background blank.
 
 ## v1.7.0 — 2026-12-01
 
