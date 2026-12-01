@@ -8,6 +8,7 @@
 #include "log.h"
 #include "ui.h"
 #include "ui_gx.h"
+#include "display.h"
 #include "artwork_decode.h"
 #include "version.h"
 #include <console.h>
@@ -326,17 +327,6 @@ static void load_config(void) {
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
-  {
-    display_cfg_t d;
-    d.width = cfg.disp_width;
-    d.shift_x = cfg.disp_shift_x;
-    d.shift_y = cfg.disp_shift_y;
-    display_set(&d);
-    display_apply();
-    char geo[96];
-    display_geometry(geo, sizeof geo);
-    log_printf("display: %s", geo);
-  }
 }  
 
 static u32 stack_free_bytes(void) {
@@ -645,6 +635,17 @@ int main(void) {
 
   log_open();
   load_config();
+  {
+    display_cfg_t d;
+    d.width = cfg.disp_width;
+    d.shift_x = cfg.disp_shift_x;
+    d.shift_y = cfg.disp_shift_y;
+    display_set(&d);
+    display_apply();
+    char geo[96];
+    display_geometry(geo, sizeof geo);
+    log_printf("display: %s", geo);
+  }
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
   if (ui_gx_init(rmode, xfb) < 0) {
