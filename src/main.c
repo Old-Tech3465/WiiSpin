@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
+#include <ogc/conf.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
@@ -595,6 +596,12 @@ int main(void) {
   WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
   WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
   rmode = VIDEO_GetPreferredMode(NULL);
+  CONF_Init();
+  log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
+             rmode->fbWidth, rmode->efbHeight,
+             rmode->viWidth, rmode->viHeight,
+             rmode->viXOrigin, rmode->viYOrigin,
+             CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
   CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
            rmode->fbWidth * VI_DISPLAY_PIX_SZ);

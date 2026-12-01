@@ -132,21 +132,97 @@ static const char *text_keys[7][8] = {
 static void gx_text_limited(int x, int y, int size, u32 color,
                             const char *text, int max_width);
 
-/* ---- pointer geometry, shared by every screen ---- */
+/* ---- Wii Remote pointer -------------------------------------------------
+ * Three poses: pointing (idle), closed grip (A held / seeking), open palm
+ * (nothing clickable underneath). Each pose is a union of rounded shapes
+ * drawn in two passes - a black pass PTR_OUT larger, then the white pass
+ * inset - so the outline follows the silhouette and no internal seams show.
+ * The hotspot stays at (x, y); the pose mirrors near the screen edges so it
+ * is never clipped away. */
+#define PTR_OUT 3
+
+static int ptr_grip;          /* A held: closed hand */
+static int ptr_open;          /* hovering a non-interactive thing: open palm */
+static int ptr_mx, ptr_my, ptr_fx, ptr_fy;
+
+static void ptr_rect(int dx, int dy, int w, int h, int r, u32 c) {
+  int x = ptr_fx ? ptr_mx - dx - w : ptr_mx + dx;
+  int y = ptr_fy ? ptr_my - dy - h : ptr_my + dy;
+  ui_gx_round_rect(x, y, w, h, r, c);
+}
+
+static void ptr_out(int dx, int dy, int w, int h, int r) {
+  ptr_rect(dx - PTR_OUT, dy - PTR_OUT,
+           w + 2 * PTR_OUT, h + 2 * PTR_OUT, r + PTR_OUT, 0x000000FF);
+}
+
 static void draw_pointer_gx(int x, int y) {
-  int fx = x > 640 - 30;
-  int fy = y > 480 - 36;
-  /* Mirror near the edges so the cursor never gets clipped away. */
-#define PTR(dx, dy, w, h, r, c) \
-  ui_gx_round_rect(fx ? x - (dx) - (w) : x + (dx), \
-                   fy ? y - (dy) - (h) : y + (dy), (w), (h), (r), (c))
-  PTR(2, 13, 23, 19, 8, 0x000000B0);
-  PTR(4, 15, 19, 15, 6, 0xF5FAFFFF);
-  PTR(8, 0, 11, 24, 5, 0x000000FF);
-  PTR(10, 2, 7, 21, 3, 0xFFFFFFFF);
-  PTR(0, 19, 12, 9, 4, 0x000000FF);
-  PTR(2, 21, 8, 5, 2, 0xE5F4FFFF);
-#undef PTR
+  const u32 SKIN   = 0xFFFFFFFF;
+  const u32 SHADE  = 0xCDE8FBFF;
+  const u32 BADGE  = 0x2F9BF2FF;
+  const u32 SHADOW = 0x00000055;
+  int pose = ptr_grip ? 1 : (ptr_open ? 2 : 0);
+
+  ptr_mx = x;
+  ptr_my = y;
+  ptr_fx = x > 640 - 44;
+  ptr_fy = y > 480 - 48;
+
+  if (pose == 0) {
+    /* Pointing: index up, three folded fingers, thumb on the left. */
+    ptr_rect(-6, 20, 34, 24, 9, SHADOW);
+    ptr_out(-4, 0, 9, 20, 4);
+    ptr_out(4, 11, 8, 12, 4);
+    ptr_out(11, 13, 8, 12, 4);
+    ptr_out(17, 16, 7, 12, 3);
+    ptr_out(-11, 22, 8, 12, 4);
+    ptr_out(-9, 16, 34, 24, 9);
+    ptr_rect(-4, 0, 9, 20, 4, SKIN);
+    ptr_rect(4, 11, 8, 12, 4, SKIN);
+    ptr_rect(11, 13, 8, 12, 4, SKIN);
+    ptr_rect(17, 16, 7, 12, 3, SKIN);
+    ptr_rect(-11, 22, 8, 12, 4, SKIN);
+    ptr_rect(-9, 16, 34, 24, 9, SKIN);
+    ptr_rect(-7, 30, 30, 8, 4, SHADE);
+    ptr_rect(5, 22, 4, 12, 1, BADGE);
+    ptr_rect(2, 22, 3, 4, 1, BADGE);
+  } else if (pose == 1) {
+    /* Closed grip: four knuckles across the top, thumb wrapped left. */
+    ptr_rect(-9, 12, 34, 26, 9, SHADOW);
+    ptr_out(-10, 3, 9, 12, 4);
+    ptr_out(-2, 1, 9, 14, 4);
+    ptr_out(6, 2, 9, 13, 4);
+    ptr_out(14, 5, 8, 12, 4);
+    ptr_out(-14, 14, 9, 13, 4);
+    ptr_out(-12, 8, 34, 26, 9);
+    ptr_rect(-10, 3, 9, 12, 4, SKIN);
+    ptr_rect(-2, 1, 9, 14, 4, SKIN);
+    ptr_rect(6, 2, 9, 13, 4, SKIN);
+    ptr_rect(14, 5, 8, 12, 4, SKIN);
+    ptr_rect(-14, 14, 9, 13, 4, SKIN);
+    ptr_rect(-12, 8, 34, 26, 9, SKIN);
+    ptr_rect(-10, 24, 30, 8, 4, SHADE);
+    ptr_rect(3, 16, 4, 12, 1, BADGE);
+    ptr_rect(0, 16, 3, 4, 1, BADGE);
+  } else {
+    /* Open palm: four fingers up, thumb out to the left. */
+    ptr_rect(-7, 20, 32, 24, 9, SHADOW);
+    ptr_out(-8, 2, 8, 18, 4);
+    ptr_out(0, 0, 8, 20, 4);
+    ptr_out(8, 1, 8, 19, 4);
+    ptr_out(16, 4, 7, 16, 3);
+    ptr_out(-18, 18, 10, 10, 5);
+    ptr_out(-10, 16, 32, 24, 9);
+    ptr_rect(-8, 2, 8, 18, 4, SKIN);
+    ptr_rect(0, 0, 8, 20, 4, SKIN);
+    ptr_rect(8, 1, 8, 19, 4, SKIN);
+    ptr_rect(16, 4, 7, 16, 3, SKIN);
+    ptr_rect(-18, 18, 10, 10, 5, SKIN);
+    ptr_rect(-10, 16, 32, 24, 9, SKIN);
+    ptr_rect(-8, 30, 28, 8, 4, SHADE);
+    ptr_rect(4, 24, 4, 12, 1, BADGE);
+    ptr_rect(1, 24, 3, 4, 1, BADGE);
+  }
 }
 
 static int in_rect(int px, int py, int x, int y, int w, int h) {
@@ -967,6 +1043,7 @@ static void draw_player_gx(const ui_view_t *v) {
   char line[192], t0[16], t1[16];
   int px = v->pointer_x, py = v->pointer_y;
   int show_ring = nav_mode == NAV_DPAD;
+  ptr_open = 0;
 
   ui_gx_begin(theme);
   gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
@@ -1043,6 +1120,7 @@ static void draw_player_gx(const ui_view_t *v) {
     player_ctrl_rect(i, &x, &y, &w, &h);
     int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
     int hover = v->pointer_valid && in_rect(px, py, x, y, w, h);
+    if (hover && !enabled) ptr_open = 1;
     gx_button(x, y, w, h, i == 1 ? 22 : 18, hover,
               show_ring && dash_focus == i, i == 1, enabled, accent);
     draw_transport_icon(controls[i], x + w / 2, y + h / 2,
@@ -1108,6 +1186,7 @@ static void draw_menu_gx(const ui_view_t *v) {
   u32 accent = gx_accent();
   int px = v->pointer_x, py = v->pointer_y;
   int show_sel = nav_mode == NAV_DPAD;
+  ptr_open = 0;
 
   if (sel >= n) sel = n - 1;
   if (sel < 0) sel = 0;
@@ -1129,6 +1208,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     page_text(page, i, v, text, sizeof text);
     int hovered = v->pointer_valid && menu_row_at(px, py, n) == i;
     int selected = show_sel && i == sel;
+    if (hovered && !value && !row_is_action(page, i)) ptr_open = 1;
 
     if (hovered || selected) {
       gx_round_rect(18, y - 4, 604, 29, 10,
@@ -1467,6 +1547,8 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
              int pointer_valid, int pointer_x, int pointer_y) {
   u32 a = UI_NONE;
   nav_update(pointer_valid, pointer_x, pointer_y, down);
+  ptr_grip = (held & WPAD_BUTTON_A) != 0;
+  ptr_grip = (WPAD_ButtonsHeld(0) & WPAD_BUTTON_A) != 0;
   if (!down && !menu_open && !home_menu && !seek_drag_active) return a;
 
   if (home_menu) {
