@@ -28,11 +28,11 @@ static void gx_vertex(s16 x, s16 y, u32 rgba, s16 s, s16 t) {
 
 static void gx_flat_pipeline(void) {
   GX_SetNumTexGens(0);
-  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD_NULL, GX_TEXMAP_NULL, GX_COLOR0A0);
+  GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORDNULL, GX_TEXMAP_NULL, GX_COLOR0A0);
   GX_SetTevOp(GX_TEVSTAGE0, GX_PASSCLR);
 }
 
-static void gx_textured_quad(const GXTexObj *texture, int x, int y, int width,
+static void gx_textured_quad(GXTexObj *texture, int x, int y, int width,
                              int height, int tex_width, int tex_height) {
   GX_SetNumTexGens(1);
   GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
@@ -96,7 +96,7 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
   GX_SetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_S16, 0);
   GX_SetTexCoordScaleManually(GX_TEXCOORD0, GX_TRUE, 1, 1);
   GX_SetNumChans(1);
-  GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, GX_LIGHT_NULL,
+  GX_SetChanCtrl(GX_COLOR0A0, GX_DISABLE, GX_SRC_VTX, GX_SRC_VTX, GX_LIGHTNULL,
                  GX_DF_NONE, GX_AF_NONE);
   GX_SetNumTevStages(1);
 

@@ -760,9 +760,8 @@ static void draw_player_gx(const ui_view_t *v) {
     if (position >= 0) {
         fmt_time(position, pos, sizeof pos);
         if (duration > 0) {
-            fmt_time(duration, line, sizeof line);
             char duration_text[16];
-            snprintf(duration_text, sizeof duration_text, "%s", line);
+            fmt_time(duration, duration_text, sizeof duration_text);
             snprintf(line, sizeof line, "%s   /   %s", pos, duration_text);
             ui_gx_text(40, 247, 16, 0xB8C6D0FF, line);
         } else {
