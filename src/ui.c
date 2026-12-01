@@ -231,6 +231,12 @@ static void draw_pointer_gx(int x, int y, int open_hover) {
   ui_draw_pointer(x, y, open_hover);
 }
 
+/* Shared hit-test. Every Modern screen uses this; keep it above the first
+ * caller so the implicit-declaration error (GCC 14+) cannot come back. */
+static int in_rect(int px, int py, int x, int y, int w, int h) {
+  return px >= x && px < x + w && py >= y && py < y + h;
+}
+
 static int in_menu_button(int px, int py) {
   return in_rect(px, py, PL_MENU_X, PL_MENU_Y, PL_MENU_W, PL_MENU_H);
 }
@@ -1170,7 +1176,8 @@ static void draw_player_gx(const ui_view_t *v) {
     ui_gx_text(PL_PAD, PL_FOOT_Y, 12, 0xD1D8DFFF,
                "POINT + A   HOLD A ON THE BAR TO SEEK   B SETUP   HOME MENU");
 
-  if (v->pointer_valid) draw_pointer_gx(px, py);
+  if (v->pointer_valid)
+    draw_pointer_gx(px, py, seek_hover || seek_drag_active);
   ui_gx_end();
 }
 
@@ -1242,8 +1249,7 @@ static void draw_menu_gx(const ui_view_t *v) {
   else
     ui_gx_text(24, 414, 15, 0xA9B6C2FF, "POINT + A SELECT    - / + ADJUST");
   ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME MENU");
-
-  if (v->pointer_valid) draw_pointer_gx(px, py);
+  if (v->pointer_valid) draw_pointer_gx(px, py, 0);
   ui_gx_end();
 }
 
