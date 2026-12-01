@@ -34,7 +34,7 @@ unless there is a strong reason.
 
 | Context | Stack | What runs there | Rules |
 |---|---|---|---|
-| Main thread | libogc default | console UI, Wiimote, `disc_led_tick()`, `log_pump()` | 60 Hz, paced by `VIDEO_WaitVSync()` |
+| Main thread | libogc default | console + GX UI, Wiimote, `disc_led_tick()`, `log_pump()` | 60 Hz, paced by `VIDEO_WaitVSync()` |
 | Net thread (LWP, prio 65) | 128 KB static, canary `0x5A` | WebSocket, Noise, protocol state machine | Only caller of `send_json()` / `noise_seal()` |
 | Audio AI DMA IRQ | n/a | `fill_block()` every 2 ms | **No stdio, no malloc, no SD, no blocking.** `log_event()` only |
 | LED PWM thread (LWP, prio 60) | 8 KB static, canary `0x5A` | GPIO bit store + `usleep` | Stoppable, joined on shutdown |
@@ -72,6 +72,16 @@ buffer instead (see postmortems).
     protocol completeness, but the UI (`ui.c`) deliberately only exposes the
     six-digit dynamic code. Do not re-add the "Show the long pairing token" row
     to the setup menu.
+11. **Modern UI geometry has one source of truth.** Every widget rect is a
+    `PL_*` / `MENU_*` constant in `ui.c`, and the hit test reads the same
+    constant via `player_ctrl_rect()` / `in_menu_button()` / `menu_row_at()`.
+    Never hand-write a coordinate in both a draw call and a hit test — that is
+    exactly how the seek band ended up swallowing transport clicks.
+12. **Focus follows the last input device.** `nav_mode` is `NAV_POINTER` while
+    the pointer moves, `NAV_DPAD` after a d-pad press, `NAV_NONE` when the
+    pointer leaves without a d-pad press. The accent ring is drawn **only** in
+    `NAV_DPAD`. A press on empty space must not fall through to a transport
+    command.
 
 ## Hardware facts confirmed on real consoles
 
@@ -83,8 +93,7 @@ buffer instead (see postmortems).
   touching only bit 5. Verified working.
 - It is a **binary output**. Brightness requires software PWM; there is no
   brightness register.
-- No slot LED on Wii Mini, vWii, or Dolphin. Dolphin is detected by opening
-  `/dev/dolphin`.
+- No slot LED on Wii Mini, vWii, or Dolphin.
 - Audio is **48 kHz / 16-bit** via raw AI DMA (`AUDIO_Init`,
   `AUDIO_SetDSPSampleRate`, `AUDIO_RegisterDMACallback`, `AUDIO_InitDMA`,
   `AUDIO_StartDMA`). **`AESND_*` does not link** in this toolchain.
@@ -109,6 +118,13 @@ Do not reintroduce any of these.
 | `-Wformat-truncation` in `position_line` | unbounded `%s` fields into an 80-byte buffer | clamped minutes + `%.7s`/`%.16s` precisions |
 | `noise_seal` could overflow its static plaintext | unbounded `len` | `if (len > sizeof pt - 1) return 0;` |
 | Visualizer frames silently discarded | `late` counter existed but was never displayed | surfaced on the Setup page, stats dump and heartbeat |
+| Transport buttons drawn on top of the seek bar; server name under MENU | Modern player coordinates were hand-written per call with no shared grid | `PL_*` layout constants; draw and hit test read the same values |
+| Clicking a transport button started a seek drag | seek hit band overlapped the button circles and was tested first | seek band ends above the transport row; rects match what is drawn |
+| A on empty screen space toggled play/pause | `ui_input` fell through to `activate_dash_control(dash_focus)` when nothing was hit | pointer press on empty space returns without a command |
+| Focus ring stuck on a button while pointing | `focused = dash_focus == i` drawn unconditionally | `nav_mode` gates the ring; pointer movement hides it |
+| Skip icons had the bar on the wrong side | `previous ? cx + 9 : cx - 10` | previous `|<`, next `>|` |
+| Pointer-only users could not change any value | value rows responded to Left/Right only | clickable `-` / `+` steppers on every value row |
+| GX panel cost ~900 `GX_Begin`/`End` per frame | rounded rects emitted one primitive per scanline | one batched primitive per rect/circle/gradient; glyph metrics cached at init |
 
 ## Style and delivery conventions
 
@@ -146,3 +162,6 @@ Be explicit about these rather than asserting they work:
 - Tempo prediction across abrupt tempo changes: the EMA needs a beat or two to
   catch up, and the ±35 % gate plus one-beat-only rule limits the damage to a
   single slightly-early pulse.
+- The rebuilt Modern player grid and the batched GX primitives have **not** been
+  run on hardware yet. Check the frame pacing and the `heap`/`stk` heartbeat
+  values after the first test.
