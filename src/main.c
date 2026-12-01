@@ -173,6 +173,8 @@ static int discovery_poll(void) {
   if (b & WPAD_BUTTON_HOME) return 1;
   if (b & WPAD_BUTTON_A) return 2;
   ui_search(now_us() - disc_start_us);
+  log_pump();
+  VIDEO_WaitVSync();
   return 0;
 }
 
@@ -194,6 +196,8 @@ static int resolve_server(void) {
   disc_start_us = now_us();
   ui_boot(4, "Searching for a Sendspin server...");
   ui_boot(5, "A = skip searching    HOME = exit");
+  log_printf("discovery: searching for a Sendspin server");
+  log_flush();
   mdns_result_t m;
   int rc = mdns_find_sendspin(&m, 12000, hint, ip_str, discovery_poll);
   if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }

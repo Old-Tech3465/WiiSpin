@@ -18,6 +18,8 @@
   backup recovery and out-of-range stored numeric values.
 - Corrected the documented buffer default/capacity and removed the example LAN
   address from the shipped fallback configuration.
+- Discovery now advances the display and flushes logs while waiting for
+  mDNS/TCP probes, instead of appearing frozen with an empty log.
 
 ## v1.6.1 — 2026-11-25
 
