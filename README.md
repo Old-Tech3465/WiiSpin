@@ -52,7 +52,7 @@ screenshot:
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
-  +/- volume   1 mute   B menu   HOME exit
+  +/- volume   1 mute   B menu   HOME menu
 ```
 
 ## What it does
@@ -65,8 +65,7 @@ screenshot:
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
-- Auto discovery (mDNS, then a WebSocket-validated probe of the local subnet)
-  and auto reconnect.
+- A setup prompt for the Sendspin WebSocket URL and automatic reconnect.
 - Rotating SD log with a 1 Hz heartbeat for debugging.
 
 ## What you need
@@ -85,7 +84,7 @@ sd:/apps/WiiSpin/meta.xml      <- optional
 
 Launch from the Homebrew Channel. `config.txt`, `identity.json` and `log.txt` are
 created automatically. First boot: SD → config → entropy → identity → audio DMA →
-DHCP → find server → connect.
+DHCP → enter the server URL in Setup → connect.
 
 ## config.txt
 
@@ -94,8 +93,7 @@ optional. Changes made in the UI are saved to this file automatically.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `server_url` | `auto` | `auto` = discover, else `ws://host:port/path` |
-| `fallback_url` | *(empty)* | Tried if discovery fails, or when you press **A** to skip. Set it to your server, e.g. `ws://192.168.1.50:8927/sendspin` |
+| `server_url` | *(empty)* | Sendspin WebSocket URL, e.g. `ws://192.168.1.50:8927/sendspin`; enter it in Setup |
 | `player_name` | `Wii Player` | Name shown in Music Assistant |
 | `allow_unpaired` | `1` | `0` = require pairing before playback |
 | `auto_reconnect` | `1` | Reconnect after a drop |
@@ -113,15 +111,16 @@ optional. Changes made in the UI are saved to this file automatically.
 |---|---|---|
 | **+ / −** | Volume ±5 % | same |
 | **1** | Mute | same |
-| **A / B** | Open menu | A = select, B = back |
+| **A / B** | Modern: click controls/menu; B opens menu. Retro: B opens menu | A = action/toggle, B = back |
 | **D-pad ↑ ↓** | — | Move cursor |
-| **D-pad ← →** | — | Adjust value (`< >` rows) |
-| **HOME** | Quit | Quit |
+| **D-pad ← →** | — | Adjust values (`< >` rows) |
+| **HOME** | Open muted exit menu | Open muted exit menu |
 
+In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
 While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do anything.
 
-Menu pages: **Server & connection** (server/fallback URL and player name editors,
-unpaired/reconnect toggles, discovery, credential, roles, IP, reconnect) ·
+Menu pages: **Server & connection** (server URL and player name editors,
+unpaired/reconnect toggles, credential, roles, IP, reconnect) ·
 **Playback controls** (play/pause, stop, previous/next, relative seek, group
 volume/mute, repeat, shuffle, switch group when supported by the server) ·
 **Pairing** · **Audio & sync** (volume, mute, output delay, Wii latency, clock) ·
@@ -130,8 +129,10 @@ LED self-test) · **Diagnostics** (+ write stats to log).
 
 Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display. Text settings use the on-screen keyboard:
-select a key with the D-pad and press **A**, **B** deletes, **+** saves, and
-**HOME** cancels.
+move the caret with **Left/Right** or point at the text field; select a key
+with the pointer in Modern mode, or **Up/Down** and **1/2** in Retro mode, then
+press **A**. **B** deletes before the caret, **+** saves, and **HOME** opens
+the exit menu.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
@@ -164,7 +165,7 @@ Wii behind the others → raise output delay. Wii ahead → lower it, or delay t
 | Log line | Fix |
 |---|---|
 | `Network init failed` | Wii Wi-Fi settings; **A** retries |
-| `tcp discovery: nothing listening on port 8927` | Enable the Sendspin provider, or set `server_url` manually |
+| `Set server URL in Setup` | Open **Server & connection → Server URL** and enter the server's `ws://` URL |
 | `Connection failed` | Check the URL is `ws://` and the path is `/sendspin` |
 | `Noise handshake failed` | Stale pairing — re-pair |
 | `Server picked an unsupported format` | Force PCM 48 kHz 16-bit for this player in MA |

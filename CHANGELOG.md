@@ -5,10 +5,12 @@
 - Run DHCP initialization on a monitored worker so the UI and HOME button stay
   responsive; a stalled worker times out visibly and HOME safely returns to the
   Wii menu instead of abandoning a live thread.
-- Run mDNS/TCP discovery on a worker while the main thread handles Wiimote,
-  display, and logs; HOME can now cancel discovery without blocking input.
-- Throttle the discovery spinner to 250 ms per frame and make the mDNS receive
-  socket nonblocking so a delayed packet cannot trap the discovery worker.
+- Removed automatic server discovery; a missing server URL opens Setup, where
+  the user can enter the Sendspin WebSocket URL directly.
+- Added pointer-placeable insertion cursor and in-place editing to the text
+  keyboard, plus a shared muted HOME confirmation menu in both UI modes.
+- Added black Setup/no-art backgrounds, round playback controls with transport
+  icons, and explicit A-button behavior for action versus numeric rows.
 - Corrected Modern album-art orientation, changed text panels to translucent
   black, and clear the framebuffer when switching back to Retro mode.
 - Simplified the Modern player into one translucent background overlay and added
@@ -20,8 +22,6 @@
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
   scaled the 640×480 UI to the active framebuffer dimensions.
-- Reworked TCP discovery to honor the Wii's netmask, prioritize its local /24,
-  validate WebSocket upgrades, and ignore incomplete/non-ready TCP connections.
 - Added a GX-rendered Modern interface while retaining the original Retro
   console UI. Added selectable mode and colour themes, a blurred Sendspin
   album-art background, and an Appearance setting to switch modes.
@@ -30,7 +30,7 @@
 - Added an adjustable screen-sleep timeout in the Appearance menu. The display
   goes black after inactivity and wakes on Wiimote input without interrupting
   playback; the timeout is saved in `config.txt`.
-- Added an on-screen keyboard for the server URL, fallback URL, and player
+- Added an on-screen keyboard for the server URL and player
   name, plus menu toggles for unpaired playback and automatic reconnection.
   Edited connection settings reconnect so they take effect.
 - Negotiated `controller@v1` and added playback, seek, group volume/mute,

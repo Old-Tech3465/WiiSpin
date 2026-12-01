@@ -2,7 +2,6 @@
 #include "sendspin.h"
 #include "audio.h"
 #include "viz.h"
-#include "mdns.h"
 #include "disc_led.h"
 #include "crypto.h"
 #include "identity.h"
@@ -17,16 +16,12 @@
 #include <ogc/system.h>
 #include <wiiuse/wpad.h>
 #include <unistd.h>
-#include <strings.h>
 #include <errno.h>
 #include <limits.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
-#define DISC_STACK_SZ (32 * 1024)
 #define DHCP_TIMEOUT_US 20000000LL
-#define DISC_STALL_US 18000000LL
-#define DISC_CANCEL_GRACE_US 1000000LL
 #define STACK_FILL   0x5A
 #define SAVE_DEBOUNCE_US 2000000
 
@@ -42,16 +37,8 @@ static u8 dhcp_stack[DHCP_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static volatile int dhcp_done;
 static int dhcp_started, dhcp_result;
 static char dhcp_ip[16], dhcp_mask[16], dhcp_gateway[16];
-static lwp_t disc_tid;
-static u8 disc_stack[DISC_STACK_SZ] ATTRIBUTE_ALIGN(32);
-static volatile int disc_done, disc_control;
-static int disc_result;
-static mdns_result_t disc_server;
-static char disc_hint[64];
 static char ip_str[16] = "0.0.0.0";
 static char netmask_str[16] = "255.255.255.0";
-static char resolved_url[256] = "";
-static char discovery_info[96] = "manual";
 static u32 ui_art_current[ARTWORK_PREVIEW_PIXELS];
 static u32 ui_art_pending[ARTWORK_PREVIEW_PIXELS];
 static int ui_art_current_valid, ui_art_pending_valid, ui_art_clear_pending;
@@ -62,6 +49,7 @@ static u32 ui_art_cancel_seq, ui_art_clear_seq;
 /* Main-thread identity saves are deferred until the network thread is down.
  * The network thread owns identity mutations while connected. config is main-only. */
 static s64 id_save_due, cfg_save_due;
+static int quick_menu_muted;
 static void save_config(void);
 static void id_save_defer(void)  { id_save_due  = now_us() + SAVE_DEBOUNCE_US; }
 static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
@@ -211,7 +199,7 @@ static u32 beat_seen;
 static int pair_hold;
 
 typedef struct {
-    char url[256]; char fallback[256]; char name[64];
+    char url[256]; char name[64];
     int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
     int buffer_ms;
     int ui_theme;
@@ -219,10 +207,8 @@ typedef struct {
     int screen_sleep_min;
 } config_t;
 
-/* fallback_url ships empty: discovery first, then the user's own server.
- * A saved config.txt on the SD card always overrides this default. */
 static config_t cfg = {
-    "auto", "", "Wii Player", 1, 1,
+    "", "Wii Player", 1, 1,
       AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS,
       UI_THEME_GREEN, UI_MODE_MODERN, 5
 };
@@ -233,7 +219,7 @@ static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
   int ok = fprintf(f, "# WiiSpin configuration\n"
-    "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
+    "# Set server_url to your Sendspin WebSocket URL (ws://host:8927/sendspin).\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
     "# ui_theme        -> green | amber | blue | mono\n"
     "# ui_mode         -> modern | retro\n"
@@ -241,10 +227,10 @@ static void save_config(void) {
     "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
     "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
     "#                    Theme, spectrum colour and LED are in the B menu.\n"
-    "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
+    "server_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nbuffer_ms=%d\n"
     "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n",
-    cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
+    cfg.url, cfg.name, cfg.allow_unpaired,
     cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
     ui_theme_name(cfg.ui_theme), ui_mode_name(cfg.ui_mode),
     cfg.viz_color, cfg.disc_light,
@@ -303,8 +289,14 @@ static void load_config(void) {
     *eq = 0;
     char *k = line, *v = eq + 1;
     v[strcspn(v, "\r\n")] = 0;
-    if (!strcmp(k, "server_url")) config_string(cfg.url, sizeof cfg.url, v, k);
-    else if (!strcmp(k, "fallback_url")) config_string(cfg.fallback, sizeof cfg.fallback, v, k);
+    if (!strcmp(k, "server_url")) {
+      if (!strcmp(v, "auto")) {
+        cfg.url[0] = 0;
+        log_printf("config: automatic discovery removed; enter server_url in Setup");
+      } else {
+        config_string(cfg.url, sizeof cfg.url, v, k);
+      }
+    }
     else if (!strcmp(k, "player_name")) config_string(cfg.name, sizeof cfg.name, v, k);
     else if (!strcmp(k, "allow_unpaired")) config_bool(v, &cfg.allow_unpaired, k);
     else if (!strcmp(k, "auto_reconnect")) config_bool(v, &cfg.auto_reconnect, k);
@@ -337,119 +329,7 @@ static u32 stack_free_bytes(void) {
   return i;
 }
 
-/* The network worker only reads this control word; input and UI stay on main. */
-static s64 disc_start_us;
-static int discovery_poll(void) {
-  return disc_control;
-}
-
-static void *discovery_thread(void *arg) {
-  (void)arg;
-  disc_result = mdns_find_sendspin(&disc_server, 15000, disc_hint, ip_str,
-                                   netmask_str, discovery_poll);
-  disc_done = 1;
-  return NULL;
-}
-
-/* Returns 0 = resolved, 1 = user pressed HOME, 2 = not found without fallback. */
-static int resolve_server(void) {
-  if (strcasecmp(cfg.url, "auto") != 0) {
-    snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
-    snprintf(discovery_info, sizeof discovery_info, "manual URL");
-    return 0;
-  }
-  char hint[64] = "";
-  const char *h = strstr(cfg.fallback, "://");
-  h = h ? h + 3 : cfg.fallback;
-  const char *e = h;
-  while (*e && *e != ':' && *e != '/') e++;
-  int n = (int)(e - h);
-  if (n > 0 && n < (int)sizeof hint) { memcpy(hint, h, n); hint[n] = 0; }
-
-  disc_start_us = now_us();
-  ui_boot(4, "Searching for a Sendspin server...");
-  ui_boot(5, "A = skip searching    HOME = exit");
-  log_printf("discovery: searching for a Sendspin server");
-  log_flush();
-  snprintf(disc_hint, sizeof disc_hint, "%s", hint);
-  disc_control = 0;
-  disc_done = 0;
-  memset(disc_stack, STACK_FILL, sizeof disc_stack);
-  if (LWP_CreateThread(&disc_tid, discovery_thread, NULL, disc_stack,
-                       sizeof disc_stack, 80) != 0) {
-    log_printf("discovery: could not start worker");
-    return -1;
-  }
-
-  s64 stall_deadline = now_us() + DISC_STALL_US;
-  s64 cancel_deadline = 0;
-  int disc_stalled = 0;
-  while (!disc_done) {
-    VIDEO_WaitVSync();
-    WPAD_ScanPads();
-    u32 buttons = WPAD_ButtonsDown(0);
-    if (buttons & WPAD_BUTTON_HOME) {
-      disc_control = 1;
-      cancel_deadline = now_us() + DISC_CANCEL_GRACE_US;
-      ui_boot(4, "Stopping discovery...");
-      log_printf("discovery: HOME pressed; waiting for worker to stop");
-      log_flush();
-    } else if ((buttons & WPAD_BUTTON_A) && !disc_control) {
-      disc_control = 2;
-      log_printf("discovery: skip requested");
-    }
-    if (cancel_deadline && now_us() >= cancel_deadline && !disc_done)
-      return_to_menu();
-    if (!cancel_deadline && !disc_stalled && now_us() >= stall_deadline) {
-      ui_boot(4, "Discovery stuck.   HOME returns to menu.");
-      log_printf("discovery: worker exceeded %lu second deadline",
-                 (unsigned long)(DISC_STALL_US / 1000000));
-      log_flush();
-      disc_stalled = 1;
-    }
-    if (!disc_stalled && !cancel_deadline)
-      ui_search(now_us() - disc_start_us);
-    disc_led_tick();
-    log_pump();
-  }
-  if (LWP_JoinThread(disc_tid, NULL) != 0) {
-    log_printf("discovery: could not join worker");
-    return_to_menu();
-  }
-  u32 disc_stack_free = 0;
-  while (disc_stack_free < sizeof disc_stack &&
-         disc_stack[disc_stack_free] == STACK_FILL)
-    disc_stack_free++;
-  log_printf("discovery: worker stack free %lu B",
-             (unsigned long)disc_stack_free);
-  int rc = disc_result;
-  mdns_result_t m = disc_server;
-  if (disc_control == 1 || rc == MDNS_CANCEL) {
-    log_printf("discovery: cancelled (HOME)");
-    return 1;
-  }
-  if (rc == MDNS_OK) {
-    snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
-    snprintf(discovery_info, sizeof discovery_info, "%s: %s",
-             m.via_mdns ? "mDNS" : "TCP scan", m.name);
-    } else if (cfg.fallback[0]) {
-        snprintf(resolved_url, sizeof resolved_url, "%s", cfg.fallback);
-        snprintf(discovery_info, sizeof discovery_info, "%s",
-                 rc == MDNS_SKIP ? "skipped -> fallback" : "discovery failed -> fallback");
-        log_printf("discovery: %s",
-                   rc == MDNS_SKIP ? "skipped to fallback" : "no server found, using fallback");
-    } else {
-        /* Do not start a network session with an empty URL. */
-        resolved_url[0] = 0;
-        snprintf(discovery_info, sizeof discovery_info, "no server, no fallback");
-        log_printf("discovery: %s and no fallback_url set - set server_url in config.txt",
-                   rc == MDNS_SKIP ? "search skipped," : "no server found,");
-        return 2;
-    }
-  return 0;
-}
-
-/* Returns 0 = started, 1 = HOME, 2 = no server without fallback, -1 = startup error. */
+/* Returns 0 = started, 2 = URL not configured, -1 = startup error. */
 static int start_session(void) {
   if (net_thread_started) {
     if (!ss.thread_done) {
@@ -462,22 +342,14 @@ static int start_session(void) {
     }
     net_thread_started = 0;
   }
-  int resolve_rc = resolve_server();
-  if (resolve_rc == 1) return 1;
-  if (resolve_rc < 0) {
+  if (!cfg.url[0]) {
     ss.state = SS_FAILED;
     ss.thread_done = 1;
-    snprintf(ss.status, sizeof ss.status, "Discovery failed");
-    return -1;
-  }
-  if (resolve_rc == 2) {
-    ss.state = SS_FAILED;
-    ss.thread_done = 1;
-    snprintf(ss.status, sizeof ss.status, "Didn't find server");
+    snprintf(ss.status, sizeof ss.status, "Set server URL in Setup");
     return 2;
   }
   flush_deferred_saves();
-  snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
+  snprintf(ss.url, sizeof ss.url, "%s", cfg.url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
   ss.allow_unpaired = cfg.allow_unpaired;
   ss.id = &id;
@@ -603,6 +475,7 @@ static int edit_config_string(const char *title, char *value, size_t cap,
   if (cap > sizeof old) return 0;
   snprintf(old, sizeof old, "%s", value);
   int rc = ui_edit_text(title, value, cap, cfg.screen_sleep_min);
+  if (rc == -2) return -2;
   if (rc <= 0) return 0;
   if (required && !value[0]) {
     snprintf(value, cap, "%s", old);
@@ -698,7 +571,7 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
     (unsigned long)vv->rx, (unsigned long)vv->dropped, (unsigned long)vv->late);
   log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
     disc_led_available(), disc_led_ready(), disc_led_enabled(),
-    resolved_url, ss.output_delay_ms, audio_get_latency_us());
+    cfg.url, ss.output_delay_ms, audio_get_latency_us());
   log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s mode=%s art=%d",
     ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged,
     ui_theme_name(ui_theme_get()), ui_mode_name(ui_mode_get()), ss.artwork_role);
@@ -834,11 +707,7 @@ int main(void) {
 
   ui_clear();
   int initial_start = start_session();
-  if (initial_start == 1) {
-    log_printf("HOME during discovery - exiting");
-    disc_led_shutdown(); audio_shutdown(); log_close();
-    return 0;
-  }
+  if (initial_start == 2) ui_open_server_setup();
 
   int attempts = initial_start < 0 ? 1 : 0;
   int manual = 0, was_ready = 0, user_exit = 0;
@@ -877,7 +746,22 @@ int main(void) {
     u32 act = ui_input(down, ss.pair.code_packed, &ss,
                        pointer_valid, pointer_x, pointer_y);
     if (act & UI_DIRTY) dirty = 1;
-    if (act & UI_EXIT) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
+    if (act & UI_HOME_OPEN) {
+      quick_menu_muted = 1;
+      audio_set_gain(0, 1);
+      dirty = 1;
+      log_printf("quick menu opened");
+    }
+    if (act & UI_HOME_CANCEL) {
+      quick_menu_muted = 0;
+      audio_set_gain(pair_hold ? 0 : ss.volume, pair_hold || ss.muted);
+      dirty = 1;
+    }
+    if (act & UI_EXIT) {
+      user_exit = 1;
+      ss.stop_req = 1;
+      log_printf("exit to Wii menu confirmed");
+    }
     if (act & UI_VOL_UP)   { do_volume(5, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_VOL_DOWN) { do_volume(-5, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_MUTE)     { do_mute(msg, sizeof msg, &msg_until); dirty = 1; }
@@ -911,20 +795,12 @@ int main(void) {
       int changed = edit_config_string("SERVER URL", cfg.url, sizeof cfg.url, 1,
                                        msg, sizeof msg, &msg_until);
       last_activity_us = now_us();
-      if (changed) {
+      if (changed == -2) {
+        quick_menu_muted = 1;
+        audio_set_gain(0, 1);
+        dirty = 1;
+      } else if (changed) {
         snprintf(msg, sizeof msg, "Server URL saved; reconnecting");
-        msg_until = now_us() + 3000000;
-        request_reconnect(&manual, &next_try);
-      }
-    }
-    if (act & UI_EDIT_FALLBACK) {
-      dirty = 1;
-      int changed = edit_config_string("FALLBACK URL", cfg.fallback,
-                                       sizeof cfg.fallback, 0,
-                                       msg, sizeof msg, &msg_until);
-      last_activity_us = now_us();
-      if (changed) {
-        snprintf(msg, sizeof msg, "Fallback URL saved; reconnecting");
         msg_until = now_us() + 3000000;
         request_reconnect(&manual, &next_try);
       }
@@ -934,7 +810,11 @@ int main(void) {
       int changed = edit_config_string("PLAYER NAME", cfg.name, sizeof cfg.name, 1,
                                        msg, sizeof msg, &msg_until);
       last_activity_us = now_us();
-      if (changed) {
+      if (changed == -2) {
+        quick_menu_muted = 1;
+        audio_set_gain(0, 1);
+        dirty = 1;
+      } else if (changed) {
         snprintf(msg, sizeof msg, "Player name saved; reconnecting");
         msg_until = now_us() + 3000000;
         request_reconnect(&manual, &next_try);
@@ -976,6 +856,7 @@ int main(void) {
     if (hold != pair_hold) {
       pair_hold = hold;
       if (hold) audio_set_gain(0, 1);
+      else if (quick_menu_muted) audio_set_gain(0, 1);
       else audio_set_gain(ss.volume, ss.muted);
       log_printf("pairing output hold %s", hold ? "on" : "off");
       dirty = 1;
@@ -996,7 +877,6 @@ int main(void) {
         reconnecting = 0;
         log_printf("reconnect attempt %d", attempts);
         int rc = start_session();
-        if (rc == 1) { user_exit = 1; ss.stop_req = 1; }
         waiting_for_server = rc == 2;
         dirty = 1;
       }
@@ -1066,8 +946,8 @@ int main(void) {
       ui_view_t view;
       memset(&view, 0, sizeof view);
       view.ss = &ss; view.id = &id; view.vv = &vv; view.as = &as;
-      view.url = cfg.url; view.fallback = cfg.fallback;
-      view.player_name = cfg.name; view.discovery = discovery_info;
+      view.url = cfg.url;
+      view.player_name = cfg.name;
       view.ip = ip_str; view.msg = line;
       view.heap_free = heap_free; view.heap_low = heap_low; view.stack_free = stk;
       view.latency_us = cfg.latency_us;
@@ -1117,5 +997,6 @@ int main(void) {
   disc_led_shutdown();
   audio_shutdown();
   log_close();
+  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
   return 0;
 }
