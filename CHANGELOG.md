@@ -20,6 +20,10 @@
   address from the shipped fallback configuration.
 - Discovery now advances the display and flushes logs while waiting for
   mDNS/TCP probes, instead of appearing frozen with an empty log.
+- If automatic discovery finds no server and `fallback_url` is empty, the
+  player now reports "Didn't find server" and waits for a manual reconnect
+  rather than starting a connection with an empty URL or retrying discovery
+  continuously.
 
 ## v1.6.1 — 2026-11-25
 

@@ -178,7 +178,7 @@ static int discovery_poll(void) {
   return 0;
 }
 
-/* Returns 0 = resolved (found or fallback), 1 = user pressed HOME. */
+/* Returns 0 = resolved, 1 = user pressed HOME, 2 = not found without fallback. */
 static int resolve_server(void) {
   if (strcasecmp(cfg.url, "auto") != 0) {
     snprintf(resolved_url, sizeof resolved_url, "%s", cfg.url);
@@ -212,18 +212,17 @@ static int resolve_server(void) {
         log_printf("discovery: %s",
                    rc == MDNS_SKIP ? "skipped to fallback" : "no server found, using fallback");
     } else {
-        /* Nothing found and no fallback: start the session anyway with an
-         * empty URL. ws_connect() fails fast, and the reconnect loop keeps
-         * re-running discovery on backoff until a server appears. */
+        /* Do not start a network session with an empty URL. */
         resolved_url[0] = 0;
         snprintf(discovery_info, sizeof discovery_info, "no server, no fallback");
         log_printf("discovery: %s and no fallback_url set - set server_url in config.txt",
                    rc == MDNS_SKIP ? "search skipped," : "no server found,");
+        return 2;
     }
-    return 0;
+  return 0;
 }
 
-/* Returns 0 = started, 1 = HOME during discovery, -1 = startup error. */
+/* Returns 0 = started, 1 = HOME, 2 = no server without fallback, -1 = startup error. */
 static int start_session(void) {
   if (net_thread_started) {
     if (!ss.thread_done) {
@@ -236,7 +235,14 @@ static int start_session(void) {
     }
     net_thread_started = 0;
   }
-  if (resolve_server()) return 1;
+  int resolve_rc = resolve_server();
+  if (resolve_rc == 1) return 1;
+  if (resolve_rc == 2) {
+    ss.state = SS_FAILED;
+    ss.thread_done = 1;
+    snprintf(ss.status, sizeof ss.status, "Didn't find server");
+    return 2;
+  }
   flush_deferred_saves();
   snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
   snprintf(ss.name, sizeof ss.name, "%s", cfg.name);
@@ -496,6 +502,7 @@ int main(void) {
 
   int attempts = initial_start < 0 ? 1 : 0;
   int manual = 0, was_ready = 0, user_exit = 0;
+  int waiting_for_server = initial_start == 2;
   s64 next_try = initial_start < 0 ? now_us() + backoff_us(attempts) : 0;
   u32 frame = 0, last_dma = 0, stack_low = NET_STACK_SZ, heap_low = 0xFFFFFFFFu;
   u32 heap_free = 0, stk = NET_STACK_SZ;
@@ -558,7 +565,8 @@ int main(void) {
     if (user_exit && ss.thread_done) break;
 
     int reconnecting = 0;
-    if (ss.thread_done && !user_exit && (cfg.auto_reconnect || manual)) {
+    if (ss.thread_done && !user_exit &&
+        (manual || (cfg.auto_reconnect && !waiting_for_server))) {
       reconnecting = 1;
       if (now_us() >= next_try) {
         attempts++;
@@ -568,6 +576,7 @@ int main(void) {
         log_printf("reconnect attempt %d", attempts);
         int rc = start_session();
         if (rc == 1) { user_exit = 1; ss.stop_req = 1; }
+        waiting_for_server = rc == 2;
         dirty = 1;
       }
     }
