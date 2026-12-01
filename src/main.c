@@ -477,9 +477,15 @@ static int edit_config_string(const char *title, char *value, size_t cap,
   int rc = ui_edit_text(title, value, cap, cfg.screen_sleep_min);
   if (rc == -2) return -2;
   if (rc <= 0) return 0;
-  if (required && !value[0]) {
+  int url_prefix_only = title && !strcmp(title, "SERVER URL") &&
+                        !strcmp(value, "ws://");
+  if (required && (!value[0] || url_prefix_only)) {
+    int empty = !value[0];
     snprintf(value, cap, "%s", old);
-    snprintf(msg, msg_cap, "%s cannot be empty", title);
+    if (empty)
+      snprintf(msg, msg_cap, "%s cannot be empty", title);
+    else
+      snprintf(msg, msg_cap, "Enter a host after ws://");
     *until = now_us() + 3000000;
     return 0;
   }

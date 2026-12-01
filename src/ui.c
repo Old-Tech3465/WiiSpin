@@ -56,13 +56,13 @@ static int menu_open, page, sel;
 static int home_menu;
 static int pending_controller_command, pending_controller_arg;
 static const char *text_keys[7][8] = {
-    {"a", "b", "c", "d", "e", "f", "g", "h"},
-    {"i", "j", "k", "l", "m", "n", "o", "p"},
-    {"q", "r", "s", "t", "u", "v", "w", "x"},
-    {"y", "z", "0", "1", "2", "3", "4", "5"},
-    {"6", "7", "8", "9", ":", "/", ".", "_"},
-    {"-", "@", "?", "!", "+", "=", "&", "space"},
-    {"SHIFT", "DEL", "CLEAR", "SAVE", "[", "]", "#", "%"}
+    {"q", "w", "e", "r", "t", "y", "u", "i"},
+    {"o", "p", "a", "s", "d", "f", "g", "h"},
+    {"j", "k", "l", "z", "x", "c", "v", "b"},
+    {"n", "m", "0", "1", "2", "3", "4", "5"},
+    {"6", "7", "8", "9", ".", "/", ":", "_"},
+    {"-", "@", "?", "!", "=", "&", "space", "SHIFT"},
+    {"DEL", "CLEAR", "SAVE", "[", "]", "#", "%", "+"}
 };
 
 /* Measured console grid, and the geometry derived from it. */
@@ -225,7 +225,7 @@ int ui_set_mode(int mode) {
     if (mode == UI_MODE_MODERN && !ui_gx_ready()) return -1;
     if (ui_mode == UI_MODE_MODERN && mode == UI_MODE_RETRO && ui_gx_ready()) {
         ui_gx_begin(theme);
-        ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+        ui_gx_fill(0, 0, 640, 480, 0x00000030);
         ui_gx_end();
         printf("\x1b[2J\x1b[H");
     }
@@ -725,19 +725,27 @@ static void gx_text_limited(int x, int y, int size, u32 color,
 
 static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     if (command == SS_CTL_PAUSE) {
-        ui_gx_fill(cx - 7, cy - 8, 5, 16, color);
-        ui_gx_fill(cx + 2, cy - 8, 5, 16, color);
+        ui_gx_fill(cx - 7, cy - 8, 4, 16, color);
+        ui_gx_fill(cx + 3, cy - 8, 4, 16, color);
         return;
     }
-    if (command == SS_CTL_PREVIOUS)
-        ui_gx_fill(cx - 10, cy - 8, 3, 16, color);
-    for (int dy = -7; dy <= 7; dy++) {
-        int width = 7 - (dy < 0 ? -dy : dy);
-        if (command == SS_CTL_PREVIOUS)
-            ui_gx_fill(cx - 6 - width, cy + dy, width, 1, color);
-        else
-            ui_gx_fill(cx + 1, cy + dy, width, 1, color);
+    if (command == SS_CTL_PLAY) {
+        for (int dy = -7; dy <= 7; dy++) {
+            int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
+            ui_gx_fill(cx - 5, cy + dy, width, 1, color);
+        }
+        return;
     }
+
+    int previous = command == SS_CTL_PREVIOUS;
+    for (int dy = -6; dy <= 6; dy++) {
+        int width = 1 + 2 * (6 - (dy < 0 ? -dy : dy));
+        if (previous)
+            ui_gx_fill(cx + 7 - width, cy + dy, width, 1, color);
+        else
+            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
+    }
+    ui_gx_fill(previous ? cx - 7 : cx + 6, cy - 8, 2, 16, color);
 }
 
 static void draw_player_gx(const ui_view_t *v) {
@@ -853,7 +861,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     if (sel < 0) sel = 0;
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+    ui_gx_fill(0, 0, 640, 480, 0x00000040);
     ui_gx_text(24, 28, 20, accent, "WIISPIN  //  SETUP");
     gx_text_limited(24, 56, 24, 0xFFFFFFFF, page_title(page), 590);
     int back_hovered = v->pointer_valid &&
@@ -942,12 +950,12 @@ static void draw_editor_gx(const char *title, const char *value,
     cursor_x = 24 + ui_gx_text_width(19, prefix);
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+    ui_gx_fill(0, 0, 640, 480, 0x00000040);
     ui_gx_text(24, 28, 24, accent, title);
     ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
     ui_gx_fill(cursor_x, 70, 2, 22, accent);
     ui_gx_text(24, 108, 16, 0xA9B6C2FF,
-               "POINT + A TYPE   LEFT/RIGHT CURSOR   B DELETE   + SAVE");
+               "POINT + A TYPE   ARROWS MOVE   +/- CURSOR   HOME SAVE");
     for (int y = 0; y < 7; y++) {
         for (int x = 0; x < 8; x++) {
             int cell_x = 38 + x * 71;
@@ -1028,7 +1036,7 @@ void ui_draw(const ui_view_t *v) {
 
 void ui_draw_live(const viz_view_t *v, u32 code_packed) {
     if (ui_mode_is_modern()) return;
-    if (menu_open || (code_packed & (1u << 24))) return;
+    if (menu_open || home_menu || (code_packed & (1u << 24))) return;
     if (!v->active) return;
     draw_spectrum(v);
     draw_level(v);
@@ -1272,6 +1280,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
     s64 last_activity_us = now_us();
     if (!value || cap < 2 || cap > sizeof edit) return -1;
     snprintf(edit, sizeof edit, "%s", value);
+    if (!edit[0] && title && !strcasecmp(title, "SERVER URL"))
+        snprintf(edit, sizeof edit, "ws://");
     cursor = strlen(edit);
 
     for (;;) {
@@ -1293,7 +1303,7 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                 before[prefix] = 0;
                 box_row(5, TXT, "  Value: %s|%.58s", before,
                         edit + cursor);
-                box_row(6, MUT, "  Left/Right cursor   1/2 key column   A types   B deletes   + saves");
+                box_row(6, MUT, "  Arrows move   +/- cursor   A types   B deletes   HOME saves");
                 for (int y = 0; y < 7; y++) {
                     char line[160];
                     size_t used = 0;
@@ -1304,7 +1314,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                         if (uppercase && strlen(label) == 1 &&
                             label[0] >= 'a' && label[0] <= 'z')
                             label[0] = (char)(label[0] - 'a' + 'A');
-                        snprintf(cell, sizeof cell, "%s[%s]", x ? " " : "  ", label);
+                        snprintf(cell, sizeof cell, "%s[%-5.5s]",
+                                 x ? " " : "  ", label);
                         size_t n = strlen(cell);
                         if (used + n >= sizeof line) break;
                         memcpy(line + used, cell, n + 1);
@@ -1318,11 +1329,11 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                             label[0] >= 'a' && label[0] <= 'z')
                             label[0] = (char)(label[0] - 'a' + 'A');
                         snprintf(selected, sizeof selected, "[%s]", label);
-                        put(8 + y, 4 + key_x * 7, ACC, selected);
+                        put(8 + y, 4 + key_x * 8, ACC, selected);
                     }
                 }
                 box_rule(box_bot - 2);
-                box_row(box_bot - 1, MUT, "  Up/Down + 1/2 select key; Left/Right move cursor.");
+                box_row(box_bot - 1, MUT, "  Arrows move around keys; +/- moves the text cursor.");
                 box_rule(box_bot);
             }
             redraw = 0;
@@ -1343,12 +1354,10 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
             int cell_x = px / 71, cell_y = py / 36;
             int in_cell = px >= 0 && py >= 0 && cell_x < 8 && cell_y < 7 &&
                           px % 71 < 65 && py % 36 < 29;
-            if (in_cell && (key_x != cell_x || key_y != cell_y)) {
+            if ((down & WPAD_BUTTON_A) && in_cell) {
                 key_x = cell_x;
                 key_y = cell_y;
-                redraw = 1;
-            }
-            if ((down & WPAD_BUTTON_A) && pointer_y >= 60 &&
+            } else if ((down & WPAD_BUTTON_A) && pointer_y >= 60 &&
                 pointer_y < 100 && pointer_x >= 24 && pointer_x < 614) {
                 size_t start = cursor;
                 while (start > 0) {
@@ -1399,13 +1408,11 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
         }
         redraw = 1;
         if (down & WPAD_BUTTON_HOME) {
-            home_menu = 1;
-            return -2;
-        }
-        if (down & WPAD_BUTTON_PLUS) {
             snprintf(value, cap, "%s", edit);
             return 1;
         }
+        if ((down & WPAD_BUTTON_MINUS) && cursor) cursor--;
+        if ((down & WPAD_BUTTON_PLUS) && cursor < strlen(edit)) cursor++;
         if (down & WPAD_BUTTON_B) {
             if (cursor) {
                 size_t n = strlen(edit);
@@ -1413,10 +1420,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                 cursor--;
             }
         }
-        if ((down & WPAD_BUTTON_LEFT) && cursor) cursor--;
-        if ((down & WPAD_BUTTON_RIGHT) && cursor < strlen(edit)) cursor++;
-        if (down & WPAD_BUTTON_1) key_x = (key_x + 7) % 8;
-        if (down & WPAD_BUTTON_2) key_x = (key_x + 1) % 8;
+        if (down & WPAD_BUTTON_LEFT) key_x = (key_x + 7) % 8;
+        if (down & WPAD_BUTTON_RIGHT) key_x = (key_x + 1) % 8;
         if (down & WPAD_BUTTON_UP) key_y = (key_y + 6) % 7;
         if (down & WPAD_BUTTON_DOWN) key_y = (key_y + 1) % 7;
         if (down & WPAD_BUTTON_A) {

@@ -11,6 +11,10 @@
   keyboard, plus a shared muted HOME confirmation menu in both UI modes.
 - Added black Setup/no-art backgrounds, round playback controls with transport
   icons, and explicit A-button behavior for action versus numeric rows.
+- Refined the keyboard with a QWERTY layout, free-moving pointer selection,
+  arrow-key navigation, +/- caret movement, HOME save, and a prefilled `ws://`.
+- Corrected centered playback glyphs, retained blurred artwork behind Modern
+  Setup, and suppress Retro spectrum updates while the HOME menu is open.
 - Corrected Modern album-art orientation, changed text panels to translucent
   black, and clear the framebuffer when switching back to Retro mode.
 - Simplified the Modern player into one translucent background overlay and added

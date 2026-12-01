@@ -129,10 +129,9 @@ LED self-test) · **Diagnostics** (+ write stats to log).
 
 Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display. Text settings use the on-screen keyboard:
-move the caret with **Left/Right** or point at the text field; select a key
-with the pointer in Modern mode, or **Up/Down** and **1/2** in Retro mode, then
-press **A**. **B** deletes before the caret, **+** saves, and **HOME** opens
-the exit menu.
+select a key with the pointer in Modern mode, or use the arrow keys in either
+mode, then press **A**. **+ / −** move the caret, **B** deletes before it, and
+**HOME** saves. A blank server URL starts with `ws://`.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
