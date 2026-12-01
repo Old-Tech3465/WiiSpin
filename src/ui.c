@@ -18,6 +18,7 @@
 #include "ui.h"
 #include "disc_led.h"
 #include "log.h"
+#include "version.h"
 #include <console.h>
 #include <wiiuse/wpad.h>
 #include <stdarg.h>
@@ -259,7 +260,8 @@ static void draw_player(const ui_view_t *v) {
     char pos[80];
     int hm = ss->meta_cur.valid;
     position_line(ss, pos, sizeof pos);
-    rowc(1, ACC, "  WiiSpin 1.6.1                                          [B] Menu");
+    rowc(1, ACC, "  WiiSpin %s                                          [B] Menu",
+         WIISPIN_VERSION);
     rowc(2, DIM, "  ------------------------------------------------------------------------");
     rowc(3, ACC, "  NOW PLAYING");
     row(4, "    Title     %s", hm ? dash(ss->meta_cur.title) : "(nothing playing)");

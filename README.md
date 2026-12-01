@@ -23,7 +23,7 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`, `vis
 The UI is plain text on the libogc console — this is a character mock-up, not a screenshot:
 
 ```text
-  WiiSpin 1.6.1                                          [B] Menu
+  WiiSpin 1.7                                             [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -89,7 +89,7 @@ Edit it with the app **closed** — the menu rewrites this file.
 | `allow_unpaired` | `1` | `0` = require pairing before playback |
 | `auto_reconnect` | `1` | Reconnect after a drop |
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
-| `buffer_ms` | `buffer_ms` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
+| `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
 | `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |
@@ -143,7 +143,7 @@ Wii behind the others → raise output delay. Wii ahead → lower it, or delay t
 | `Noise handshake failed` | Stale pairing — re-pair |
 | `Server picked an unsupported format` | Force PCM 48 kHz 16-bit for this player in MA |
 | `audio drop LATE` / `starvation` | Wi-Fi latency or clock drift; check the `clock:` line |
-| `audio drop CAPACITY` | Lower MA's send-ahead for this player (buffer is 256 KiB ≈ 1.36 s) |
+| `audio drop CAPACITY` | Lower MA's send-ahead or raise `buffer_ms`; the default 3000 ms buffer holds about 563 KiB of stereo PCM |
 | `identity.json write FAILED` | SD full or write-protected — pairing won't survive reboot |
 | `disc led: Dolphin detected` | Expected in an emulator |
 
@@ -153,11 +153,15 @@ Install devkitPro, then:
 
 ```sh
 pacman -S wii-dev      # devkitPPC + libogc + libfat + wiiuse
-make                   # copy the .dol to sd:/apps/WiiSpin/boot.dol
+sh scripts/fetch-deps.sh
+make                   # creates wiispin.dol; copy it to sd:/apps/WiiSpin/boot.dol
 ```
 
-Vendored into `src/`: Monocypher, cJSON, SHA-1/SHA-256 (B-Con crypto-algorithms).
-SHA-512 is in-tree (`hash512.c`) and builds for host tests too.
+The clean checkout does not contain `third_party/`; `fetch-deps.sh` downloads
+the required source files before building. GitHub Actions uses the same script
+and the pinned devkitPPC container described in `.github/workflows/build.yml`.
+`sh scripts/run-tests.sh` runs the host-side pairing tests (it also fetches the
+dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 ## Limits
 
@@ -171,7 +175,7 @@ SHA-512 is in-tree (`hash512.c`) and builds for host tests too.
 
 ---
 
-Current version: **1.6.1** — the number on the player screen, and what the Wii reports
+Current version: **1.7** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence
@@ -182,11 +186,15 @@ WiiSpin is MIT licensed — see [LICENSE](LICENSE).
 
 | Component | Licence |
 |---|---|
-| [Monocypher](https://monocypher.org/) — X25519, ChaCha20-Poly1305 | CC0-1.0 OR BSD-2-Clause |
-| [cJSON](https://github.com/DaveGamble/cJSON) — JSON | MIT |
-| [crypto-algorithms](https://github.com/B-Con/crypto-algorithms) — SHA-1, SHA-256 | Public domain |
+| [Monocypher](https://github.com/LoupVaillant/Monocypher/tree/0d85f98c9d9b0227e42cf795cb527dff372b40a4) — X25519, ChaCha20-Poly1305 | CC0-1.0 OR BSD-2-Clause |
+| [cJSON](https://github.com/DaveGamble/cJSON/tree/acc76239bee01d8e9c858ae2cab296704e52d916) — JSON | MIT |
+| [crypto-algorithms](https://github.com/B-Con/crypto-algorithms/tree/cfbde48414baacf51fc7c74f275190881f037d32) — SHA-1, SHA-256 | Public domain |
 | `hash512.c` — SHA-512 / HMAC-SHA-512, written in-tree | MIT (this repo) |
 | [devkitPPC / libogc / libfat / wiiuse](https://devkitpro.org/) | See each project's licence |
+
+The full cJSON MIT notice and third-party revision details are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The release package includes
+that notice file.
 
 ### Sendspin
 

@@ -4,7 +4,15 @@
 #include "common.h"
 #include "noise.h"
 #define ID_MAX_PAIRINGS 5
+#ifndef ID_PATH
 #define ID_PATH "sd:/apps/WiiSpin/identity.json"
+#endif
+#ifndef ID_TMP_PATH
+#define ID_TMP_PATH ID_PATH ".tmp"
+#endif
+#ifndef ID_BAK_PATH
+#define ID_BAK_PATH ID_PATH ".bak"
+#endif
 
 typedef struct {
   u8 priv[32], pub[32];

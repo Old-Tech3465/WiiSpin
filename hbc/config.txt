@@ -9,7 +9,7 @@
 # latency_us, ui_theme, viz_color and disc_light are also in the B menu.
 # The URLs, player_name, allow_unpaired and auto_reconnect are file-only.
 server_url=auto
-fallback_url=ws://10.0.0.100:8927/sendspin
+fallback_url=
 player_name=Wii Player
 allow_unpaired=1
 auto_reconnect=1

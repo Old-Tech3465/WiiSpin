@@ -41,7 +41,7 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib) \
 .PHONY: $(BUILD) clean
 $(BUILD):
 	@[ -d $@ ] || mkdir -p $@
-	@echo ">>> WiiSpin 1.6.1 - Sendspin multiroom player for the Wii"
+	@echo ">>> WiiSpin - Sendspin multiroom player for the Wii"
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
 clean:

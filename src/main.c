@@ -8,12 +8,15 @@
 #include "identity.h"
 #include "log.h"
 #include "ui.h"
+#include "version.h"
 #include <console.h>
 #include <fat.h>
 #include <ogc/if_config.h>
 #include <wiiuse/wpad.h>
 #include <unistd.h>
 #include <strings.h>
+#include <errno.h>
+#include <limits.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define STACK_FILL   0x5A
@@ -24,19 +27,23 @@ static GXRModeObj *rmode;
 static sendspin_t ss;
 static identity_t id;
 static lwp_t net_tid;
+static int net_thread_started;
 static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16] = "0.0.0.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
 
-/* Deferred SD writes (main thread). id is only edited here while the net
- * thread is down; config.txt is main-only, so it is safe any time. */
+/* Main-thread identity saves are deferred until the network thread is down.
+ * The network thread owns identity mutations while connected. config is main-only. */
 static s64 id_save_due, cfg_save_due;
 static void save_config(void);
 static void id_save_defer(void)  { id_save_due  = now_us() + SAVE_DEBOUNCE_US; }
 static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
 static void flush_deferred_saves(void) {
-  if (id_save_due)  { id_save_due = 0;  identity_save(&id); }
+  if (id_save_due)  {
+    id_save_due = 0;
+    if (identity_save(&id) < 0) log_printf("identity: deferred save failed");
+  }
   if (cfg_save_due) { cfg_save_due = 0; save_config(); }
 }
 
@@ -58,7 +65,7 @@ typedef struct {
  * A saved config.txt on the SD card always overrides this default. */
 static config_t cfg = {
     "auto", "", "Wii Player", 1, 1,
-    AUDIO_LATENCY_DEFAULT_US, AUDIO_BUF_DEFAULT_MS, 1, 1, UI_THEME_GREEN
+      AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS, UI_THEME_GREEN
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -66,7 +73,7 @@ static config_t cfg = {
 static void save_config(void) {
   FILE *f = fopen(CFG_PATH, "w");
   if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
-  fprintf(f, "# WiiSpin configuration\n"
+  int ok = fprintf(f, "# WiiSpin configuration\n"
     "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
     "# ui_theme        -> green | amber | blue | mono\n"
@@ -78,8 +85,49 @@ static void save_config(void) {
     "ui_theme=%s\nviz_color=%d\ndisc_light=%d\n",
     cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
     cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
-    ui_theme_name(cfg.ui_theme), cfg.viz_color, cfg.disc_light);
-  fclose(f);
+    ui_theme_name(cfg.ui_theme), cfg.viz_color, cfg.disc_light) >= 0;
+  if (fclose(f) != 0) ok = 0;
+  if (!ok) log_printf("config: failed while writing %s", CFG_PATH);
+}
+
+static int parse_config_int(const char *v, int *out) {
+  char *end;
+  errno = 0;
+  long n = strtol(v, &end, 10);
+  int parsed = end != v;
+  while (*end == ' ' || *end == '\t') end++;
+  if (!parsed || *end || errno == ERANGE || n < INT_MIN || n > INT_MAX)
+    return 0;
+  *out = (int)n;
+  return 1;
+}
+
+static void config_string(char *dst, size_t cap, const char *v, const char *key) {
+  size_t n = strlen(v);
+  if (n >= cap) {
+    log_printf("config: %s is too long; keeping the previous value", key);
+    return;
+  }
+  memcpy(dst, v, n + 1);
+}
+
+static int config_int(const char *v, int *dst, const char *key) {
+  int parsed;
+  if (!parse_config_int(v, &parsed)) {
+    log_printf("config: invalid integer for %s; keeping the previous value", key);
+    return 0;
+  }
+  *dst = parsed;
+  return 1;
+}
+
+static void config_bool(const char *v, int *dst, const char *key) {
+  int parsed;
+  if (!parse_config_int(v, &parsed) || (parsed != 0 && parsed != 1)) {
+    log_printf("config: expected 0 or 1 for %s; keeping the previous value", key);
+    return;
+  }
+  *dst = parsed;
 }
 
 static void load_config(void) {
@@ -92,16 +140,16 @@ static void load_config(void) {
     *eq = 0;
     char *k = line, *v = eq + 1;
     v[strcspn(v, "\r\n")] = 0;
-    if (!strcmp(k, "server_url")) snprintf(cfg.url, sizeof cfg.url, "%s", v);
-    else if (!strcmp(k, "fallback_url")) snprintf(cfg.fallback, sizeof cfg.fallback, "%s", v);
-    else if (!strcmp(k, "player_name")) snprintf(cfg.name, sizeof cfg.name, "%s", v);
-    else if (!strcmp(k, "allow_unpaired")) cfg.allow_unpaired = atoi(v);
-    else if (!strcmp(k, "auto_reconnect")) cfg.auto_reconnect = atoi(v);
-    else if (!strcmp(k, "latency_us")) cfg.latency_us = atoi(v);
-    else if (!strcmp(k, "buffer_ms")) cfg.buffer_ms = atoi(v);
+    if (!strcmp(k, "server_url")) config_string(cfg.url, sizeof cfg.url, v, k);
+    else if (!strcmp(k, "fallback_url")) config_string(cfg.fallback, sizeof cfg.fallback, v, k);
+    else if (!strcmp(k, "player_name")) config_string(cfg.name, sizeof cfg.name, v, k);
+    else if (!strcmp(k, "allow_unpaired")) config_bool(v, &cfg.allow_unpaired, k);
+    else if (!strcmp(k, "auto_reconnect")) config_bool(v, &cfg.auto_reconnect, k);
+    else if (!strcmp(k, "latency_us")) config_int(v, &cfg.latency_us, k);
+    else if (!strcmp(k, "buffer_ms")) config_int(v, &cfg.buffer_ms, k);
     else if (!strcmp(k, "ui_theme")) cfg.ui_theme = ui_theme_parse(v);
-    else if (!strcmp(k, "viz_color")) cfg.viz_color = atoi(v);
-    else if (!strcmp(k, "disc_light")) cfg.disc_light = atoi(v);
+    else if (!strcmp(k, "viz_color")) config_bool(v, &cfg.viz_color, k);
+    else if (!strcmp(k, "disc_light")) config_bool(v, &cfg.disc_light, k);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
@@ -171,8 +219,19 @@ static int resolve_server(void) {
     return 0;
 }
 
-/* Returns 0 = thread started, 1 = user pressed HOME during discovery. */
+/* Returns 0 = started, 1 = HOME during discovery, -1 = startup error. */
 static int start_session(void) {
+  if (net_thread_started) {
+    if (!ss.thread_done) {
+      log_printf("reconnect: previous network thread is still running");
+      return -1;
+    }
+    if (LWP_JoinThread(net_tid, NULL) != 0) {
+      log_printf("reconnect: could not join previous network thread");
+      return -1;
+    }
+    net_thread_started = 0;
+  }
   if (resolve_server()) return 1;
   flush_deferred_saves();
   snprintf(ss.url, sizeof ss.url, "%s", resolved_url);
@@ -192,7 +251,15 @@ static int start_session(void) {
   audio_set_gain(ss.volume, ss.muted);
   memset(net_stack, STACK_FILL, NET_STACK_SZ);
   log_printf("net thread start, stack %d KB, url %s", NET_STACK_SZ / 1024, ss.url);
-  LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack, NET_STACK_SZ, 65);
+  if (LWP_CreateThread(&net_tid, sendspin_thread, &ss, net_stack,
+                       NET_STACK_SZ, 65) != 0) {
+    ss.state = SS_FAILED;
+    ss.thread_done = 1;
+    snprintf(ss.status, sizeof ss.status, "Could not start network thread");
+    log_printf("FATAL: could not create network thread");
+    return -1;
+  }
+  net_thread_started = 1;
   return 0;
 }
 
@@ -355,7 +422,7 @@ int main(void) {
   if (rmode->viTVMode & VI_NON_INTERLACE) VIDEO_WaitVSync();
   ui_init(UI_THEME_GREEN, 1);
   ui_clear();
-  ui_boot(1, "WiiSpin 1.6.1");
+  ui_boot(1, "WiiSpin %s", WIISPIN_VERSION);
   ui_boot(4, "Starting up...");
 
   if (!fatInitDefault()) {
@@ -364,11 +431,11 @@ int main(void) {
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0; }
   }
 
-  load_config();
   log_open();
+  load_config();
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
-  log_printf("build 1.6.1: six-digit pairing, menu UI, colour themes");
+  log_printf("build %s: six-digit pairing, menu UI, colour themes", WIISPIN_VERSION);
   log_printf("config: url=%s latency_us=%d ui_theme=%s viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
              cfg.viz_color, cfg.disc_light);
@@ -416,14 +483,16 @@ int main(void) {
   }
 
   ui_clear();
-  if (start_session()) {
+  int initial_start = start_session();
+  if (initial_start == 1) {
     log_printf("HOME during discovery - exiting");
     disc_led_shutdown(); audio_shutdown(); log_close();
     return 0;
   }
 
-  int attempts = 0, manual = 0, was_ready = 0, user_exit = 0;
-  s64 next_try = 0;
+  int attempts = initial_start < 0 ? 1 : 0;
+  int manual = 0, was_ready = 0, user_exit = 0;
+  s64 next_try = initial_start < 0 ? now_us() + backoff_us(attempts) : 0;
   u32 frame = 0, last_dma = 0, stack_low = NET_STACK_SZ, heap_low = 0xFFFFFFFFu;
   u32 heap_free = 0, stk = NET_STACK_SZ;
   char msg[120] = "";
@@ -464,7 +533,7 @@ int main(void) {
       log_printf("manual reconnect requested");
       manual = 1;
       ui_close_menu();
-      if (!ss.thread_done) { ss.stop_req = 1; next_try = now_us() + 700000; }
+      if (!ss.thread_done) { ss.stop_req = 1; next_try = 0; }
       else next_try = now_us();
       dirty = 1;
     }
@@ -493,12 +562,16 @@ int main(void) {
         manual = 0;
         reconnecting = 0;
         log_printf("reconnect attempt %d", attempts);
-        if (start_session()) { user_exit = 1; ss.stop_req = 1; }
+        int rc = start_session();
+        if (rc == 1) { user_exit = 1; ss.stop_req = 1; }
         dirty = 1;
       }
     }
 
-    if (id_save_due && now_us() >= id_save_due) { id_save_due = 0; identity_save(&id); }
+    if (id_save_due && now_us() >= id_save_due) {
+      id_save_due = 0;
+      if (identity_save(&id) < 0) log_printf("identity: deferred save failed");
+    }
     if (cfg_save_due && now_us() >= cfg_save_due) { cfg_save_due = 0; save_config(); }
 
     log_pump();
@@ -578,6 +651,12 @@ int main(void) {
     VIDEO_WaitVSync();
   }
 
+  if (net_thread_started) {
+    if (ss.thread_done && LWP_JoinThread(net_tid, NULL) == 0)
+      net_thread_started = 0;
+    else
+      log_printf("shutdown: network thread did not join cleanly");
+  }
   flush_deferred_saves();
   disc_led_shutdown();
   audio_shutdown();

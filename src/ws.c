@@ -17,14 +17,33 @@
 
 #define GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 #define WS_CONNECT_TIMEOUT_MS 5000
+#define WS_IO_TIMEOUT_MS      5000
 
 static u8 tx[WS_MAX_MSG + 14];   /* net thread only */
 
 static int send_all(ws_client *w, const u8 *p, u32 n) {
+  s64 deadline = now_us() + (s64)WS_IO_TIMEOUT_MS * 1000;
   while (n) {
+    if (w->cancel && *w->cancel) { w->closed = 1; return -1; }
     int s = send(w->fd, p, n, 0);
-    if (s <= 0) { w->closed = 1; return -1; }
-    p += s; n -= s;
+    if (s > 0) {
+      p += s; n -= (u32)s;
+      continue;
+    }
+    if (s < 0 && errno == EINTR) continue;
+    if (s < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (now_us() >= deadline) { w->closed = 1; return -1; }
+      struct pollfd pf; pf.fd = w->fd; pf.events = POLLOUT; pf.revents = 0;
+      int rc = poll(&pf, 1, 100);
+      if (rc < 0 && errno == EINTR) continue;
+      if (rc < 0 || (rc > 0 && (pf.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+        w->closed = 1;
+        return -1;
+      }
+      continue;
+    }
+    w->closed = 1;
+    return -1;
   }
   return 0;
 }
@@ -168,10 +187,13 @@ int ws_poll(ws_client *w, int timeout_ms) {
     struct pollfd pf; pf.fd = w->fd; pf.events = POLLIN; pf.revents = 0;
     int rc = poll(&pf, 1, first ? timeout_ms : 0);
     first = 0;
+    if (rc < 0 && errno == EINTR) continue;
     if (rc < 0) return fail(w);
     if (rc == 0) break;
     if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) return fail(w);
     int n = recv(w->fd, w->rx, sizeof w->rx, 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
     if (n <= 0) return fail(w);
     if (ws_feed(w, w->rx, (u32)n) < 0) return -1;
   }
@@ -193,9 +215,25 @@ int ws_connect(ws_client *w, const char *url) {
   if (colon) hlen = (int)(colon - h);
   if (hlen <= 0 || hlen >= (int)sizeof w->host) return -1;
   memcpy(w->host, h, hlen); w->host[hlen] = 0;
-  w->port = colon ? atoi(colon + 1) : 80;
-  if (w->port <= 0 || w->port > 65535) return -1;
-  snprintf(w->path, sizeof w->path, "%s", slash ? slash : "/");
+  w->port = 80;
+  if (colon) {
+    const char *p = colon + 1;
+    const char *end = slash ? slash : h + strlen(h);
+    if (p == end) return -1;
+    int port = 0;
+    for (; p < end; p++) {
+      if (*p < '0' || *p > '9') return -1;
+      int digit = *p - '0';
+      if (port > (65535 - digit) / 10) return -1;
+      port = port * 10 + digit;
+    }
+    if (port == 0) return -1;
+    w->port = port;
+  }
+  const char *path = slash ? slash : "/";
+  size_t path_len = strlen(path);
+  if (path_len >= sizeof w->path) return -1;
+  memcpy(w->path, path, path_len + 1);
 
   u32 addr = inet_addr(w->host);
   if (addr == INADDR_NONE) {
@@ -224,6 +262,7 @@ int ws_connect(ws_client *w, const char *url) {
       if (w->cancel && *w->cancel) { ws_close(w); return -1; }
       struct pollfd pf; pf.fd = w->fd; pf.events = POLLOUT; pf.revents = 0;
       int pr = poll(&pf, 1, 100);
+      if (pr < 0 && errno == EINTR) continue;
       if (pr < 0) { ws_close(w); return -1; }
       if (pr == 0) continue;
       int err = -1; socklen_t el = sizeof err;
@@ -234,7 +273,6 @@ int ws_connect(ws_client *w, const char *url) {
     }
     if (!done) { ws_close(w); return -1; }
   }
-  fcntl(w->fd, F_SETFL, fl);   /* back to blocking for send_all()/recv() */
   w->closed = 0;
 
   u8 keyraw[16]; char key[25];
@@ -251,24 +289,34 @@ int ws_connect(ws_client *w, const char *url) {
   while (now_us() < deadline && got < sizeof w->rx - 1) {
     if (w->cancel && *w->cancel) { ws_close(w); return -1; }
     struct pollfd pf; pf.fd = w->fd; pf.events = POLLIN; pf.revents = 0;
-    if (poll(&pf, 1, 100) < 0) break;
+    int pr = poll(&pf, 1, 100);
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr < 0) break;
+    if (pr == 0) continue;
     if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
     if (!(pf.revents & POLLIN)) continue;
     int r = recv(w->fd, w->rx + got, sizeof w->rx - 1 - got, 0);
+    if (r < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+      continue;
     if (r <= 0) break;
     got += r; w->rx[got] = 0;
     char *e = strstr((char*)w->rx, "\r\n\r\n");
     if (e) { hdr_end = (int)(e - (char*)w->rx) + 4; break; }
   }
-  if (hdr_end < 0 || !strstr((char*)w->rx, " 101 ")) { ws_close(w); return -1; }
+  if (hdr_end < 0) { ws_close(w); return -1; }
+  char *status_end = strstr((char*)w->rx, "\r\n");
+  if (!status_end ||
+      strncmp((char*)w->rx, "HTTP/1.1 101 ", 13) != 0) {
+    ws_close(w); return -1;
+  }
 
   /* verify Sec-WebSocket-Accept */
   int pos = ci_find((char*)w->rx, "sec-websocket-accept:");
-  if (pos < 0 || pos > hdr_end) { ws_close(w); return -1; }
+  if (pos < 0 || pos + 21 > hdr_end) { ws_close(w); return -1; }
   char *v = (char*)w->rx + pos + 21;
   while (*v == ' ') v++;
   char *ve = strstr(v, "\r\n");
-  if (!ve) { ws_close(w); return -1; }
+  if (!ve || ve > (char*)w->rx + hdr_end) { ws_close(w); return -1; }
   *ve = 0;
   SHA1_CTX sc; u8 digest[20]; char expect[32];
   sha1_init(&sc);

@@ -5,7 +5,10 @@
 #include "b64.h"
 #include "log.h"
 #include "cJSON.h"
+#include "version.h"
 #include <stdarg.h>
+#include <math.h>
+#include <limits.h>
 
 /* Ciphertext buffer: static, NOT stack (a 64 KB stack frame here caused the
    DSI crash). Only the net thread calls send_json(). */
@@ -40,7 +43,48 @@ static void fatal(sendspin_t *ss, const char *fmt, ...) {
 
 static s64 jnum(const cJSON *o, const char *k, s64 def) {
   const cJSON *i = cJSON_GetObjectItem(o, k);
-  return cJSON_IsNumber(i) ? (s64)i->valuedouble : def;
+  if (!i) return def;
+  if (!cJSON_IsNumber(i) || !isfinite(i->valuedouble) ||
+      i->valuedouble < -9223372036854775808.0 ||
+      i->valuedouble >= 9223372036854775808.0) {
+    log_printf("protocol: invalid numeric field %s", k);
+    return def;
+  }
+  return (s64)i->valuedouble;
+}
+
+static int jnum_read(const cJSON *o, const char *k, s64 *out) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  if (!cJSON_IsNumber(i) || !isfinite(i->valuedouble) ||
+      i->valuedouble < -9223372036854775808.0 ||
+      i->valuedouble >= 9223372036854775808.0) return 0;
+  *out = (s64)i->valuedouble;
+  return 1;
+}
+
+static int jint(const cJSON *o, const char *k, int def) {
+  const cJSON *i = cJSON_GetObjectItem(o, k);
+  if (!i) return def;
+  if (!cJSON_IsNumber(i) || !isfinite(i->valuedouble) ||
+      i->valuedouble < INT_MIN || i->valuedouble > INT_MAX) {
+    log_printf("protocol: invalid integer field %s", k);
+    return def;
+  }
+  return (int)i->valuedouble;
+}
+
+static int sub_s64(s64 a, s64 b, s64 *out) {
+  if ((b > 0 && a < INT64_MIN + b) ||
+      (b < 0 && a > INT64_MAX + b)) return 0;
+  *out = a - b;
+  return 1;
+}
+
+static int add_s64(s64 a, s64 b, s64 *out) {
+  if ((b > 0 && a > INT64_MAX - b) ||
+      (b < 0 && a < INT64_MIN - b)) return 0;
+  *out = a + b;
+  return 1;
 }
 
 static const char *jstr(const cJSON *o, const char *k, const char *def) {
@@ -48,16 +92,30 @@ static const char *jstr(const cJSON *o, const char *k, const char *def) {
   return cJSON_IsString(i) ? i->valuestring : def;
 }
 
-static s64 rd_be64(const u8 *p) {
-  s64 v = 0;
+static int rd_be64(const u8 *p, s64 *out) {
+  u64 v = 0;
   for (int i = 0; i < 8; i++) v = (v << 8) | p[i];
-  return v;
+  if (v > 0x7FFFFFFFFFFFFFFFULL) return -1;
+  *out = (s64)v;
+  return 0;
 }
 
 static u32 rd_be32(const u8 *p) {
   u32 v = 0;
   for (int i = 0; i < 4; i++) v = (v << 8) | p[i];
   return v;
+}
+
+static int client_time_checked(const timefilter_t *tf, s64 server_us, s64 *local_us) {
+  double drift = tf->use_drift ? tf->drift : 0.0;
+  double value = ((double)server_us - tf->offset +
+                  drift * (double)tf->last_update_us) / (1.0 + drift);
+  s64 now = now_us();
+  const s64 horizon = 24LL * 60 * 60 * 1000000;
+  if (!isfinite(value) || value < (double)(now - horizon) ||
+      value > (double)(now + horizon)) return 0;
+  *local_us = (s64)llround(value);
+  return 1;
 }
 
 static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
@@ -274,29 +332,72 @@ static void handle_command(sendspin_t *ss, const cJSON *p) {
   const char *cmd = jstr(pc, "command", "");
   log_printf("server/command: %s", cmd);
   if (!strcmp(cmd, "volume"))
-    apply_volume(ss, (int)jnum(pc, "volume", ss->volume), "Server");
+    apply_volume(ss, jint(pc, "volume", ss->volume), "Server");
   else if (!strcmp(cmd, "mute"))
     apply_mute(ss, cJSON_IsTrue(cJSON_GetObjectItem(pc, "mute")), "Server");
   else if (!strcmp(cmd, "set_output_delay"))
-    apply_output_delay(ss, (int)jnum(pc, "output_delay_ms", ss->output_delay_ms),
+    apply_output_delay(ss, jint(pc, "output_delay_ms", ss->output_delay_ms),
                        "Music Assistant");
 }
 
 static void handle_time(sendspin_t *ss, const cJSON *p) {
   s64 recv_us = now_us();
-  s64 tx = jnum(p, "client_transmitted", -1);
-  if (ss->outstanding_tx < 0 || tx != ss->outstanding_tx) return;
-  s64 sr = jnum(p, "server_received", 0), stt = jnum(p, "server_transmitted", 0);
-  s64 rtt = (recv_us - tx) - (stt - sr);
+  s64 tx, sr, stt, elapsed, server_work, rtt, off_a, off_b, off_sum;
+  if (!jnum_read(p, "client_transmitted", &tx) ||
+      !jnum_read(p, "server_received", &sr) ||
+      !jnum_read(p, "server_transmitted", &stt)) {
+    log_printf("clock: ignored response with invalid timestamps");
+    ss->outstanding_tx = -1;
+    ss->next_burst_us = now_us() + 200000;
+    return;
+  }
+  if (ss->outstanding_tx < 0) return;
+  if (tx != ss->outstanding_tx) {
+    log_printf("clock: ignored response for a different probe");
+    ss->outstanding_tx = -1;
+    ss->next_burst_us = now_us() + 200000;
+    return;
+  }
+  if (!sub_s64(recv_us, tx, &elapsed) ||
+      !sub_s64(stt, sr, &server_work) ||
+      !sub_s64(elapsed, server_work, &rtt) ||
+      !sub_s64(sr, tx, &off_a) ||
+      !sub_s64(stt, recv_us, &off_b) ||
+      !add_s64(off_a, off_b, &off_sum)) {
+    log_printf("clock: ignored response with overflowing timestamps");
+    ss->outstanding_tx = -1;
+    ss->next_burst_us = now_us() + 200000;
+    return;
+  }
+  s64 measured_off = off_sum / 2;
+  if (rtt > 10000000 || measured_off > 10000000000000000LL ||
+      measured_off < -10000000000000000LL) {
+    log_printf("clock: ignored implausible offset or round-trip time");
+    ss->outstanding_tx = -1;
+    ss->next_burst_us = now_us() + 200000;
+    return;
+  }
   if (rtt > 0) {
-    s64 off = ((sr - tx) + (stt - recv_us)) / 2, err = rtt / 2;
+    s64 off = measured_off, err = rtt / 2;
     if (!ss->have_best || err < ss->best_err) {
       ss->best_off = off; ss->best_err = err; ss->best_t = recv_us; ss->have_best = 1;
     }
   }
   ss->outstanding_tx = -1;
   if (++ss->burst_n < 8) { send_probe(ss); return; }
-  if (ss->have_best && tf_update(&ss->tf, ss->best_off, ss->best_err, ss->best_t)) {
+  int measurement_ok = 1;
+  if (ss->have_best && ss->tf.count > 0) {
+    s64 dt_us = ss->best_t - ss->tf.last_update_us;
+    if (dt_us <= 0) measurement_ok = 0;
+    else {
+      double dt = (double)dt_us;
+      double predicted = ss->tf.offset + ss->tf.drift * dt;
+      double drift = ((double)ss->best_off - predicted) / dt;
+      if (!isfinite(drift) || fabs(drift) > 0.05) measurement_ok = 0;
+    }
+  }
+  if (ss->have_best && measurement_ok &&
+      tf_update(&ss->tf, ss->best_off, ss->best_err, ss->best_t)) {
     ss->clock_offset_us = tf_offset_us(&ss->tf);
     ss->clock_drift_ppm = tf_drift_ppm(&ss->tf);
     ss->clock_error_us  = tf_error_us(&ss->tf);
@@ -452,8 +553,8 @@ static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
   const cJSON *v = cJSON_GetObjectItem(p, "visualizer");
   if (v && ss->viz_role) {
     const cJSON *sp = cJSON_GetObjectItem(v, "spectrum");
-    int nb = sp ? (int)jnum(sp, "n_disp_bins", VIZ_DEF_BINS) : VIZ_DEF_BINS;
-    int rm = (int)jnum(v, "rate_max", VIZ_RATE_MAX);
+    int nb = sp ? jint(sp, "n_disp_bins", VIZ_DEF_BINS) : VIZ_DEF_BINS;
+    int rm = jint(v, "rate_max", VIZ_RATE_MAX);
     int td = cJSON_IsTrue(cJSON_GetObjectItem(v, "tracks_downbeats"));
     viz_stream_start(nb, rm, sp != NULL, td);
   }
@@ -463,7 +564,7 @@ static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
       jnum(f, "sample_rate", 0) != 48000) {
     fatal(ss, "Server picked an unsupported format (need PCM 48kHz/16)"); return;
   }
-  int ch = (int)jnum(f, "channels", 0);
+  int ch = jint(f, "channels", 0);
   if (ch != 1 && ch != 2) { fatal(ss, "Unsupported channel count"); return; }
   if (ss->stream_active) {
     log_printf("stream/start: in-place update, channels %d -> %d", ss->stream_ch, ch);
@@ -477,7 +578,8 @@ static void handle_stream_start(sendspin_t *ss, const cJSON *p) {
 
 static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
   if (len < 12) { fatal(ss, "Audio chunk shorter than header"); return; }
-  s64 ts = rd_be64(p);
+  s64 ts;
+  if (rd_be64(p, &ts) < 0) { fatal(ss, "Audio timestamp out of range"); return; }
   u32 ahead = rd_be32(p + 8);
   u32 plen = len - 12;
   const u8 *pcm = p + 12;
@@ -492,7 +594,11 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
       (s64)plen * 1000000 / (48000LL * 2 * ch) > 150000) {
     fatal(ss, "Invalid PCM chunk (len=%lu ch=%d)", (unsigned long)plen, ch); return;
   }
-  s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  s64 local;
+  if (!client_time_checked(&ss->tf, ts, &local)) {
+    fatal(ss, "Audio timestamp outside supported time range"); return;
+  }
+  local -= (s64)ss->output_delay_ms * 1000;
   s64 arrival = now_us();
   s64 lead = local - arrival;
   if (lead <= 0) {
@@ -542,8 +648,13 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len) {
 static void handle_viz(sendspin_t *ss, int type, const u8 *p, u32 len) {
   if (len < 8) { fatal(ss, "Visualizer frame shorter than timestamp"); return; }
   if (!ss->clock_synced) return;
-  s64 ts = rd_be64(p);
-  s64 local = tf_client_time(&ss->tf, ts) - (s64)ss->output_delay_ms * 1000;
+  s64 ts;
+  if (rd_be64(p, &ts) < 0) { fatal(ss, "Visualizer timestamp out of range"); return; }
+  s64 local;
+  if (!client_time_checked(&ss->tf, ts, &local)) {
+    fatal(ss, "Visualizer timestamp outside supported time range"); return;
+  }
+  local -= (s64)ss->output_delay_ms * 1000;
   viz_push(type, local, p + 8, len - 8);
 }
 
@@ -552,15 +663,30 @@ static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
   snprintf(out->title,  sizeof out->title,  "%s", jstr(m, "title", ""));
   snprintf(out->artist, sizeof out->artist, "%s", jstr(m, "artist", ""));
   snprintf(out->album,  sizeof out->album,  "%s", jstr(m, "album", ""));
-  out->year  = (int)jnum(m, "year", 0);
-  out->track = (int)jnum(m, "track", 0);
-  out->local_ts_us = tf_client_time(&ss->tf, jnum(m, "timestamp", 0));
+  out->year  = jint(m, "year", 0);
+  out->track = jint(m, "track", 0);
+  if (!client_time_checked(&ss->tf, jnum(m, "timestamp", 0), &out->local_ts_us)) {
+    log_printf("metadata: ignored timestamp outside supported time range");
+    return;
+  }
   const cJSON *pr = cJSON_GetObjectItem(m, "progress");
   if (pr) {
     out->has_progress = 1;
     out->progress_ms = jnum(pr, "track_progress", 0);
     out->duration_ms = jnum(pr, "track_duration", 0);
-    out->speed = (int)jnum(pr, "playback_speed", 1000);
+    out->speed = jint(pr, "playback_speed", 1000);
+    if (out->progress_ms < 0 || out->progress_ms > 604800000) {
+      log_printf("metadata: progress outside supported range");
+      out->progress_ms = 0;
+    }
+    if (out->duration_ms < 0 || out->duration_ms > 604800000) {
+      log_printf("metadata: duration outside supported range");
+      out->duration_ms = 0;
+    }
+    if (out->speed < 0 || out->speed > 10000) {
+      log_printf("metadata: playback speed outside supported range");
+      out->speed = 1000;
+    }
   }
   out->valid = 1;
 }
@@ -644,7 +770,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON *di = cJSON_AddObjectToObject(h, "device_info");
       cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
       cJSON_AddStringToObject(di, "manufacturer", "Nintendo");
-      cJSON_AddStringToObject(di, "software_version", "1.6.1");
+      cJSON_AddStringToObject(di, "software_version", WIISPIN_VERSION);
       cJSON *roles = cJSON_AddArrayToObject(h, "supported_roles");
       cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));
@@ -684,11 +810,12 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
     const cJSON *rl = cJSON_GetObjectItem(p, "roles");
     int do_player = !cJSON_IsArray(rl) || contains_str(rl, "player");
     int do_viz    = !cJSON_IsArray(rl) || contains_str(rl, "visualizer");
-    const cJSON *ft = cJSON_GetObjectItem(p, "from_timestamp");
+    s64 from_ts = 0;
+    int has_from = jnum_read(p, "from_timestamp", &from_ts);
     log_printf("stream/clear player=%d viz=%d%s", do_player, do_viz,
-               cJSON_IsNumber(ft) ? " (from_timestamp)" : "");
+               has_from ? " (from_timestamp)" : "");
     if (do_player) {
-      audio_clear(cJSON_IsNumber(ft) ? (s64)ft->valuedouble : 0, cJSON_IsNumber(ft));
+      audio_clear(from_ts, has_from);
       ss->last_ts = -1;
     }
     if (do_viz) viz_clear();
@@ -736,8 +863,12 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
   }
   else if (!strcmp(type, "server/unpair")) {
     identity_unpair(ss->id, ss->server_id);
-    identity_save(ss->id);
-    set_status(ss, "Server removed the pairing");
+    if (identity_save(ss->id) < 0) {
+      log_printf("identity: failed to save server unpairing");
+      set_status(ss, "Server unpaired, but local save failed");
+    } else {
+      set_status(ss, "Server removed the pairing");
+    }
     /* Spec: remove the record, tell the server why, then close. */
     goodbye(ss, "unpaired");
     ss->stop_req = 1;
@@ -948,8 +1079,15 @@ void *sendspin_thread(void *arg) {
       ss->meta_seq++;
       log_printf("metadata: applied scheduled '%s'", ss->meta_cur.title);
     }
-    if (ss->clock_needed && ss->clock_synced && ss->outstanding_tx < 0 &&
-        now_us() >= ss->next_burst_us) start_burst(ss);
+    s64 loop_now = now_us();
+    if (ss->clock_needed && ss->outstanding_tx >= 0 &&
+        loop_now - ss->outstanding_tx > 2000000) {
+      log_printf("clock: probe timed out, restarting burst");
+      ss->outstanding_tx = -1;
+      ss->next_burst_us = loop_now + 200000;
+    }
+    if (ss->clock_needed && ss->outstanding_tx < 0 &&
+        loop_now >= ss->next_burst_us) start_burst(ss);
     if (ss->id_dirty && now_us() >= ss->id_save_due_us) {
       ss->id_dirty = 0;
       if (identity_save(ss->id) < 0) log_printf("identity: deferred save failed");
@@ -970,7 +1108,10 @@ void *sendspin_thread(void *arg) {
   /* Tell the server why we're leaving before closing (spec: SHOULD on shutdown). */
   if (ss->transport_up && ss->stop_req && !ss->fatal) goodbye(ss, "shutdown");
   ws_close(&ss->ws);
-  if (ss->id_dirty) { ss->id_dirty = 0; identity_save(ss->id); }
+  if (ss->id_dirty) {
+    ss->id_dirty = 0;
+    if (identity_save(ss->id) < 0) log_printf("identity: final save failed");
+  }
   pairing_reset(&ss->pair);
   ss->psk_staged = 0; ss->pairing_pending = 0;
   audio_end();

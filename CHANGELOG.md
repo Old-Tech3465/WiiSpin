@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.7 — Unreleased
+
+- Reconnects now join the previous network thread before reusing its shared
+  state, and network-thread creation failures are surfaced and retried through
+  the normal reconnect policy.
+- Identity updates now use a checked temporary write with a backup recovery
+  path, so interrupted SD writes do not replace the only valid identity file.
+- Server timestamps and numeric fields are range-checked before conversion or
+  use in playback scheduling; invalid clock, audio, visualizer, and metadata
+  times are rejected.
+- WebSocket sockets remain nonblocking after connect, with bounded send waits,
+  strict URL port/path checks, and explicit HTTP upgrade status validation.
+- Third-party downloads are pinned to immutable commits and verified against
+  SHA-256 checksums. Release version metadata is checked in CI, and the HBC
+  package now contains third-party notices. Host tests now cover identity
+  backup recovery and out-of-range stored numeric values.
+- Corrected the documented buffer default/capacity and removed the example LAN
+  address from the shipped fallback configuration.
+
 ## v1.6.1 — 2026-11-25
 
 Patch release. Grouped playback no longer discards audio, and the setup menu

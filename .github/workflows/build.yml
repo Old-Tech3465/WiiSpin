@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check release version metadata
+        run: sh scripts/check-version.sh
       - name: Pairing crypto known-answer tests
         run: sh scripts/run-tests.sh
 
@@ -39,6 +41,7 @@ jobs:
           cp hbc/icon.png     dist/apps/WiiSpin/icon.png
           cp README.md        dist/apps/WiiSpin/README.md
           cp LICENSE          dist/apps/WiiSpin/LICENSE
+          cp THIRD_PARTY_NOTICES.md dist/apps/WiiSpin/THIRD_PARTY_NOTICES.md
       - uses: actions/upload-artifact@v4
         with:
           name: WiiSpin-hbc
