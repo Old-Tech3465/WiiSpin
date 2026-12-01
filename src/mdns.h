@@ -23,11 +23,11 @@ typedef struct {
 typedef int (*mdns_poll_cb)(void);
 
 /* Discover a Sendspin server.
- * Stage 1: mDNS (UDP, bound to local_ip, unicast hint + multicast).
- * Stage 2: TCP probe of port 8927 - hint first (bounded), then the local /24.
- * Every wait honours timeout_ms and the cancel/skip callback.
- * local_ip is the Wii's own address (from if_config); may be NULL. */
+ * Stage 1: mDNS query for the service.
+ * Stage 2: bounded WebSocket probes - IPv4 hint first, then the Wii's local
+ * subnet, starting with its /24. Only the local subnet is scanned.
+ * Every wait honours timeout_ms and the cancel/skip callback. */
 int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
                        const char *hint_host, const char *local_ip,
-                       mdns_poll_cb cb);
+                       const char *netmask, mdns_poll_cb cb);
 #endif

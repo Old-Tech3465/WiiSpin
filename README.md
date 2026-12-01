@@ -65,7 +65,8 @@ screenshot:
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
-- Auto discovery (mDNS → TCP sweep → fallback URL) and auto reconnect.
+- Auto discovery (mDNS, then a WebSocket-validated probe of the local subnet)
+  and auto reconnect.
 - Rotating SD log with a 1 Hz heartbeat for debugging.
 
 ## What you need

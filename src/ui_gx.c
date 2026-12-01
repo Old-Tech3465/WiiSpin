@@ -7,6 +7,8 @@
 
 #define GX_FIFO_SIZE (256 * 1024)
 #define ART_SIZE 64
+#define UI_WIDTH 640
+#define UI_HEIGHT 480
 
 static u8 gx_fifo[GX_FIFO_SIZE] ATTRIBUTE_ALIGN(32);
 static u16 gx_art[ART_SIZE * ART_SIZE] ATTRIBUTE_ALIGN(32);
@@ -52,6 +54,30 @@ static int glyph_char(unsigned char c) {
   return c;
 }
 
+static unsigned char gx_next_glyph(const unsigned char **text) {
+  unsigned char c = **text;
+  if (c < 0x80) {
+    (*text)++;
+    return c;
+  }
+
+  int bytes = (c & 0xE0) == 0xC0 ? 2 :
+              (c & 0xF0) == 0xE0 ? 3 :
+              (c & 0xF8) == 0xF0 ? 4 : 1;
+  if (bytes == 1) {
+    (*text)++;
+    return '?';
+  }
+  for (int i = 1; i < bytes; i++) {
+    if (!(*text)[i] || (((*text)[i] & 0xC0) != 0x80)) {
+      (*text)++;
+      return '?';
+    }
+  }
+  *text += bytes;
+  return '?';
+}
+
 static int glyph_advance(unsigned char c) {
   void *sheet;
   int x, y, advance;
@@ -68,17 +94,17 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
   if (!mode || !xfb) return -1;
   if (gx_ready) return 0;
 
-  gx_width = mode->fbWidth;
-  gx_height = mode->efbHeight;
+  gx_width = UI_WIDTH;
+  gx_height = UI_HEIGHT;
   gx_xfb = xfb;
 
   GX_Init(MEM_K0_TO_K1(gx_fifo), sizeof gx_fifo);
   GX_SetCopyClear((GXColor){0, 0, 0, 255}, GX_MAX_Z24);
-  GX_SetViewport(0, 0, gx_width, gx_height, 0, 1);
-  GX_SetScissor(0, 0, gx_width, gx_height);
-  GX_SetDispCopySrc(0, 0, gx_width, gx_height);
-  GX_SetDispCopyDst(gx_width, mode->xfbHeight);
-  GX_SetDispCopyYScale(GX_GetYScaleFactor(gx_height, mode->xfbHeight));
+  GX_SetViewport(0, 0, mode->fbWidth, mode->efbHeight, 0, 1);
+  GX_SetScissor(0, 0, mode->fbWidth, mode->efbHeight);
+  GX_SetDispCopySrc(0, 0, mode->fbWidth, mode->efbHeight);
+  GX_SetDispCopyDst(mode->fbWidth, mode->xfbHeight);
+  GX_SetDispCopyYScale(GX_GetYScaleFactor(mode->efbHeight, mode->xfbHeight));
   GX_SetCopyFilter(mode->aa, mode->sample_pattern, GX_TRUE, mode->vfilter);
   GX_SetPixelFmt(GX_PF_RGB8_Z24, GX_ZC_LINEAR);
   GX_SetCullMode(GX_CULL_NONE);
@@ -112,8 +138,18 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
     gx_ready = 0;
     return -1;
   }
-  SYS_InitFont(gx_font);
-  texels = (u8 *)gx_font + gx_font->sheet_image;
+  if (!SYS_InitFont(gx_font)) {
+    free(gx_font);
+    gx_font = NULL;
+    return -1;
+  }
+  int sx, sy, advance;
+  SYS_GetFontTexture('?', &texels, &sx, &sy, &advance);
+  if (!texels) {
+    free(gx_font);
+    gx_font = NULL;
+    return -1;
+  }
   GX_InitTexObj(&gx_font_tex, texels, gx_font->sheet_width, gx_font->sheet_height,
                 gx_font->sheet_format, GX_CLAMP, GX_CLAMP, GX_FALSE);
   GX_InitTexObjLOD(&gx_font_tex, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f,
@@ -220,8 +256,11 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
   int count = 0, cursor_x = x;
   if (!gx_ready || !text || size <= 0) return;
 
-  for (const unsigned char *p = (const unsigned char *)text; *p; p++)
-    if (*p != '\n' && *p != '\r') count++;
+  const unsigned char *p = (const unsigned char *)text;
+  while (*p) {
+    unsigned char c = gx_next_glyph(&p);
+    if (c != '\n' && c != '\r') count++;
+  }
   if (!count) return;
 
   GX_SetNumTexGens(1);
@@ -229,8 +268,9 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
   GX_SetTevOp(GX_TEVSTAGE0, GX_MODULATE);
   GX_LoadTexObj(&gx_font_tex, GX_TEXMAP0);
   GX_Begin(GX_QUADS, GX_VTXFMT0, (u16)(count * 4));
-  for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
-    unsigned char c = *p;
+  p = (const unsigned char *)text;
+  while (*p) {
+    unsigned char c = gx_next_glyph(&p);
     void *sheet;
     int sx, sy, advance;
     int scaled_advance;
@@ -243,7 +283,7 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
       int x2 = cursor_x + scaled_advance;
       int y1 = y;
       int y2 = y + size;
-      int sx2 = sx + gx_font->cell_width;
+      int sx2 = sx + advance;
       int sy2 = sy + gx_font->cell_height;
       gx_vertex((s16)x1, (s16)y1, rgba, (s16)sx, (s16)sy);
       gx_vertex((s16)x2, (s16)y1, rgba, (s16)sx2, (s16)sy);
@@ -263,9 +303,12 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
 int ui_gx_text_width(int size, const char *text) {
   int width = 0;
   if (!gx_ready || !text || size <= 0) return 0;
-  for (const unsigned char *p = (const unsigned char *)text; *p; p++)
-    if (*p != '\n' && *p != '\r')
-      width += glyph_advance(*p) * size / gx_font->cell_height;
+  const unsigned char *p = (const unsigned char *)text;
+  while (*p) {
+    unsigned char c = gx_next_glyph(&p);
+    if (c != '\n' && c != '\r')
+      width += glyph_advance(c) * size / gx_font->cell_height;
+  }
   return width;
 }
 

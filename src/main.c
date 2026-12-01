@@ -32,6 +32,7 @@ static lwp_t net_tid;
 static int net_thread_started;
 static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16] = "0.0.0.0";
+static char netmask_str[16] = "255.255.255.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
 static u32 ui_art_current[ARTWORK_PREVIEW_PIXELS];
@@ -299,7 +300,8 @@ static int resolve_server(void) {
   log_printf("discovery: searching for a Sendspin server");
   log_flush();
   mdns_result_t m;
-  int rc = mdns_find_sendspin(&m, 12000, hint, ip_str, discovery_poll);
+  int rc = mdns_find_sendspin(&m, 15000, hint, ip_str, netmask_str,
+                              discovery_poll);
   if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }
   if (rc == MDNS_OK) {
     snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
@@ -651,7 +653,10 @@ int main(void) {
   for (;;) {
     int rc = if_config(ip_str, mask, gw, true, 10);
     log_printf("if_config rc=%d ip=%s mask=%s gw=%s", rc, ip_str, mask, gw);
-    if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) break;
+    if (rc >= 0 && ip_str[0] && strcmp(ip_str, "0.0.0.0")) {
+      if (mask[0]) snprintf(netmask_str, sizeof netmask_str, "%s", mask);
+      break;
+    }
     ui_boot(4, "Network init failed.   A = retry,   HOME = exit.");
     for (;;) {
       VIDEO_WaitVSync(); WPAD_ScanPads();

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
+  scaled the 640×480 UI to the active framebuffer dimensions.
+- Reworked TCP discovery to honor the Wii's netmask, prioritize its local /24,
+  validate WebSocket upgrades, and ignore incomplete/non-ready TCP connections.
 - Added a GX-rendered Modern interface while retaining the original Retro
   console UI. Added selectable mode and colour themes, a blurred Sendspin
   album-art background, and an Appearance setting to switch modes.

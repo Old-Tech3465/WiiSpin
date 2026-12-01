@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <strings.h>
+#include <ctype.h>
 #include <errno.h>
 
 #ifndef INADDR_NONE
@@ -259,6 +260,79 @@ static void addr_in(struct sockaddr_in *sa, u32 addr, int port) {
   sa->sin_addr.s_addr = addr;
 }
 
+static int socket_wait(int s, short events, s64 deadline, mdns_poll_cb cb) {
+  while (now_us() < deadline) {
+    int cbr = cb ? cb() : 0;
+    if (cbr == 1) return MDNS_CANCEL;
+    if (cbr == 2) return MDNS_SKIP;
+    struct pollfd pf;
+    pf.fd = s;
+    pf.events = events;
+    pf.revents = 0;
+    int rc = poll(&pf, 1, 100);
+    if (rc < 0 && errno == EINTR) continue;
+    if (rc < 0) return -1;
+    if (rc > 0) {
+      if (pf.revents & events) return 0;
+      if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) return -1;
+    }
+  }
+  return -1;
+}
+
+static int tcp_probe_websocket(int s, u32 addr, s64 deadline,
+                               mdns_poll_cb cb) {
+  const u8 *a = (const u8*)&addr;
+  char request[256], response[512], lower[512];
+  int request_len = snprintf(request, sizeof request,
+      "GET /sendspin HTTP/1.1\r\nHost: %u.%u.%u.%u:%d\r\n"
+      "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+      "Sec-WebSocket-Version: 13\r\n\r\n",
+      a[0], a[1], a[2], a[3], SPIN_PORT);
+  if (request_len <= 0 || request_len >= (int)sizeof request) return -1;
+
+  int sent = 0;
+  while (sent < request_len) {
+    int n = send(s, request + sent, request_len - sent, 0);
+    if (n > 0) {
+      sent += n;
+      continue;
+    }
+    if (n == 0 || (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR))
+      return -1;
+    int rc = socket_wait(s, POLLOUT, deadline, cb);
+    if (rc != 0) return rc;
+  }
+
+  size_t used = 0;
+  while (used < sizeof response - 1) {
+    int n = recv(s, response + used, sizeof response - 1 - used, 0);
+    if (n > 0) {
+      used += (size_t)n;
+      response[used] = 0;
+      if (strstr(response, "\r\n\r\n")) {
+        int status = 0;
+        if (sscanf(response, "HTTP/%*u.%*u %d", &status) != 1 ||
+            status != 101)
+          return -1;
+        for (size_t i = 0; i <= used; i++)
+          lower[i] = (char)tolower((unsigned char)response[i]);
+        if (strstr(lower, "\nupgrade: websocket") ||
+            strstr(lower, "\r\nupgrade: websocket"))
+          return 0;
+        return -1;
+      }
+      continue;
+    }
+    if (n == 0 || (errno != EWOULDBLOCK && errno != EAGAIN && errno != EINTR))
+      return -1;
+    int rc = socket_wait(s, POLLIN, deadline, cb);
+    if (rc != 0) return rc;
+  }
+  return -1;
+}
+
 /* Bounded, cancellable hint probe (was a blocking connect() that hung on a
  * dead host). Returns 0 found, -1 not, MDNS_CANCEL or MDNS_SKIP. */
 static int tcp_probe_hint(u32 addr, int port, s64 deadline, mdns_poll_cb cb) {
@@ -267,7 +341,11 @@ static int tcp_probe_hint(u32 addr, int port, s64 deadline, mdns_poll_cb cb) {
   struct sockaddr_in sa;
   addr_in(&sa, addr, port);
   int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
-  if (rc == 0) { close(s); return 0; }
+  if (rc == 0) {
+    rc = tcp_probe_websocket(s, addr, deadline, cb);
+    close(s);
+    return rc;
+  }
   if (errno != EINPROGRESS && errno != EWOULDBLOCK && errno != EAGAIN) {
     close(s);
     return -1;
@@ -281,9 +359,14 @@ static int tcp_probe_hint(u32 addr, int port, s64 deadline, mdns_poll_cb cb) {
     int pr = poll(&pf, 1, 100);
     if (pr > 0) {
       int err = -1; socklen_t el = sizeof err;
-      getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el);
+      if (!(pf.revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)) ||
+          getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &el) < 0 || err != 0) {
+        close(s);
+        return -1;
+      }
+      rc = tcp_probe_websocket(s, addr, deadline, cb);
       close(s);
-      return err == 0 ? 0 : -1;
+      return rc;
     }
   }
   close(s);
@@ -297,11 +380,109 @@ static void fill_from_tcp(mdns_result_t *r, u32 addr) {
   snprintf(r->path, sizeof r->path, "/sendspin");
   snprintf(r->name, sizeof r->name, "Sendspin @ %.52s", r->host);
   r->via_mdns = 0;
-  log_printf("tcp discovery: %s:%d%s (port/path assumed)", r->host, r->port, r->path);
+  log_printf("tcp discovery: validated WebSocket at %s:%d%s",
+             r->host, r->port, r->path);
+}
+
+static int tcp_scan_range(mdns_result_t *r, s64 deadline, u32 first, u32 last,
+                          u32 local, u32 skip_first, u32 skip_last,
+                          mdns_poll_cb cb) {
+  u32 host = first;
+  while (host <= last && now_us() < deadline) {
+    int socks[BATCH];
+    u32 addrs[BATCH];
+    int n = 0;
+    while (n < BATCH && host <= last) {
+      u32 candidate = host;
+      host++;
+      if (candidate == local ||
+          (candidate >= skip_first && candidate <= skip_last))
+        continue;
+      u32 addr = htonl(candidate);
+      int s = nb_socket();
+      if (s < 0) continue;
+      struct sockaddr_in sa;
+      addr_in(&sa, addr, SPIN_PORT);
+      int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
+      if (rc == 0) {
+        s64 probe_deadline = now_us() + 1000000;
+        if (probe_deadline > deadline) probe_deadline = deadline;
+        int probe_rc = tcp_probe_websocket(s, addr, probe_deadline, cb);
+        close(s);
+        if (probe_rc == 0) {
+          for (int k = 0; k < n; k++) close(socks[k]);
+          fill_from_tcp(r, addr);
+          return MDNS_OK;
+        }
+        if (probe_rc == MDNS_CANCEL || probe_rc == MDNS_SKIP) {
+          for (int k = 0; k < n; k++) close(socks[k]);
+          return probe_rc;
+        }
+        continue;
+      }
+      if (errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EAGAIN) {
+        socks[n] = s;
+        addrs[n] = addr;
+        n++;
+      } else {
+        close(s);
+      }
+    }
+
+    if (n > 0) {
+      struct pollfd pf[BATCH];
+      for (int k = 0; k < n; k++) {
+        pf[k].fd = socks[k];
+        pf[k].events = POLLOUT;
+        pf[k].revents = 0;
+      }
+      int pr = poll(pf, n, 150);
+      int found = -1;
+      if (pr > 0) {
+        for (int k = 0; k < n; k++) {
+          int err = -1;
+          socklen_t el = sizeof err;
+          if (!(pf[k].revents & (POLLOUT | POLLERR | POLLHUP | POLLNVAL)))
+            continue;
+          if (getsockopt(socks[k], SOL_SOCKET, SO_ERROR, &err, &el) == 0 &&
+              err == 0) {
+            s64 probe_deadline = now_us() + 1000000;
+            if (probe_deadline > deadline) probe_deadline = deadline;
+            int probe_rc = tcp_probe_websocket(socks[k], addrs[k],
+                                               probe_deadline, cb);
+            close(socks[k]);
+            socks[k] = -1;
+            if (probe_rc == 0) {
+              found = k;
+              break;
+            }
+            if (probe_rc == MDNS_CANCEL || probe_rc == MDNS_SKIP) {
+              for (int j = 0; j < n; j++)
+                if (socks[j] >= 0) close(socks[j]);
+              return probe_rc;
+            }
+          }
+        }
+      } else if (pr < 0 && errno != EINTR) {
+        log_printf("tcp discovery: poll failed errno=%d", errno);
+      }
+      for (int k = 0; k < n; k++)
+        if (socks[k] >= 0) close(socks[k]);
+      if (found >= 0) {
+        fill_from_tcp(r, addrs[found]);
+        return MDNS_OK;
+      }
+    }
+
+    int cbr = cb ? cb() : 0;
+    if (cbr == 1) return MDNS_CANCEL;
+    if (cbr == 2) return MDNS_SKIP;
+  }
+  return MDNS_NOTFOUND;
 }
 
 static int tcp_discover(mdns_result_t *r, s64 deadline, u32 hint, u32 local,
-                        mdns_poll_cb cb) {
+                        u32 netmask, mdns_poll_cb cb) {
   if (hint) {
     s64 hd = now_us() + HINT_TIMEOUT_US;
     if (hd > deadline) hd = deadline;
@@ -314,61 +495,42 @@ static int tcp_discover(mdns_result_t *r, s64 deadline, u32 hint, u32 local,
     log_printf("tcp discovery: no local IP, cannot sweep");
     return MDNS_NOTFOUND;
   }
-  const u8 *lb = (const u8*)&local;
-  int self_last = lb[3];
-  log_printf("tcp discovery: sweeping %u.%u.%u.1-254 port %d", lb[0], lb[1], lb[2], SPIN_PORT);
-  int host = 1;
-  while (host <= 254 && now_us() < deadline) {
-    int cbr = cb ? cb() : 0;
-    if (cbr == 1) return MDNS_CANCEL;
-    if (cbr == 2) return MDNS_SKIP;
-    int socks[BATCH];
-    u32 addrs[BATCH];
-    int n = 0;
-    for (; n < BATCH && host <= 254; host++) {
-      if (host == self_last) continue;
-      u32 a = local;
-      ((u8*)&a)[3] = (u8)host;
-      if (a == hint) continue;
-      int s = nb_socket();
-      if (s < 0) continue;
-      struct sockaddr_in sa;
-      addr_in(&sa, a, SPIN_PORT);
-      int rc = connect(s, (struct sockaddr*)&sa, sizeof sa);
-      if (rc == 0) {
-        close(s);
-        for (int k = 0; k < n; k++) close(socks[k]);
-        fill_from_tcp(r, a);
-        return MDNS_OK;
-      }
-      if (errno == EINPROGRESS || errno == EWOULDBLOCK || errno == EAGAIN) {
-        socks[n] = s;
-        addrs[n] = a;
-        n++;
-      } else {
-        close(s);
-      }
-    }
-    if (n == 0) continue;
-    struct pollfd pf[BATCH];
-    for (int k = 0; k < n; k++) {
-      pf[k].fd = socks[k];
-      pf[k].events = POLLOUT;
-      pf[k].revents = 0;
-    }
-    poll(pf, n, 150);
-    int found = -1;
-    for (int k = 0; k < n; k++) {
-      int err = -1;
-      socklen_t el = sizeof err;
-      if (getsockopt(socks[k], SOL_SOCKET, SO_ERROR, &err, &el) == 0 && err == 0)
-        found = k;
-      close(socks[k]);
-    }
-    if (found >= 0) {
-      fill_from_tcp(r, addrs[found]);
-      return MDNS_OK;
-    }
+  u32 local_host = ntohl(local);
+  u32 mask_host = netmask ? ntohl(netmask) : 0xFFFFFF00u;
+  int prefix = 0;
+  u32 mask_bits = mask_host;
+  while (mask_bits & 0x80000000u) {
+    prefix++;
+    mask_bits <<= 1;
+  }
+  if (mask_bits != 0 || prefix == 0) {
+    log_printf("tcp discovery: invalid netmask; using /24");
+    mask_host = 0xFFFFFF00u;
+    prefix = 24;
+  }
+  u32 network = local_host & mask_host;
+  u32 broadcast = network | ~mask_host;
+  if (broadcast - network <= 1) {
+    log_printf("tcp discovery: subnet has no usable host range");
+    return MDNS_NOTFOUND;
+  }
+
+  u32 local24_first = (local_host & 0xFFFFFF00u) + 1;
+  u32 local24_last = (local_host & 0xFFFFFF00u) + 254;
+  if (local24_first < network + 1) local24_first = network + 1;
+  if (local24_last > broadcast - 1) local24_last = broadcast - 1;
+  log_printf("tcp discovery: probing subnet %u.%u.%u.%u/%d on port %d",
+             (unsigned)(network >> 24), (unsigned)((network >> 16) & 255),
+             (unsigned)((network >> 8) & 255), (unsigned)(network & 255),
+             prefix, SPIN_PORT);
+
+  int rc = tcp_scan_range(r, deadline, local24_first, local24_last,
+                          local_host, 0, 0, cb);
+  if (rc != MDNS_NOTFOUND) return rc;
+  if (network + 1 < local24_first || broadcast - 1 > local24_last) {
+    rc = tcp_scan_range(r, deadline, network + 1, broadcast - 1,
+                        local_host, local24_first, local24_last, cb);
+    if (rc != MDNS_NOTFOUND) return rc;
   }
   log_printf("tcp discovery: nothing listening on port %d", SPIN_PORT);
   return MDNS_NOTFOUND;
@@ -376,9 +538,10 @@ static int tcp_discover(mdns_result_t *r, s64 deadline, u32 hint, u32 local,
 
 int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
                        const char *hint_host, const char *local_ip,
-                       mdns_poll_cb cb) {
+                       const char *netmask, mdns_poll_cb cb) {
+  if (!r || timeout_ms <= 0) return MDNS_NOTFOUND;
   memset(r, 0, sizeof *r);
-  u32 hint = 0, local = 0;
+  u32 hint = 0, local = 0, mask = 0;
   if (hint_host && hint_host[0]) {
     hint = inet_addr(hint_host);
     if (hint == INADDR_NONE) hint = 0;
@@ -387,8 +550,13 @@ int mdns_find_sendspin(mdns_result_t *r, int timeout_ms,
     local = inet_addr(local_ip);
     if (local == INADDR_NONE) local = 0;
   }
+  if (netmask && netmask[0]) {
+    mask = inet_addr(netmask);
+    if (mask == INADDR_NONE) mask = 0;
+  }
   s64 deadline = now_us() + (s64)timeout_ms * 1000;
-  int rc = try_mdns(r, 1200, hint, local, cb);
+  int mdns_budget = timeout_ms < 1200 ? timeout_ms : 1200;
+  int rc = try_mdns(r, mdns_budget, hint, local, cb);
   if (rc != MDNS_NOTFOUND) return rc;   /* OK, CANCEL or SKIP */
-  return tcp_discover(r, deadline, hint, local, cb);
+  return tcp_discover(r, deadline, hint, local, mask, cb);
 }

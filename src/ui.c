@@ -819,29 +819,29 @@ static void draw_menu_gx(const ui_view_t *v) {
     if (sel < 0) sel = 0;
 
     ui_gx_begin(theme);
-    ui_gx_fill(20, 18, 600, 444, 0x0A111BE8);
-    ui_gx_text(38, 32, 16, accent, "WIISPIN  //  SETUP");
-    gx_text_limited(38, 60, 19, 0xFFFFFFFF, page_title(page), 550);
+    ui_gx_fill(0, 0, 640, 480, 0x0A111BE8);
+    ui_gx_text(24, 28, 20, accent, "WIISPIN  //  SETUP");
+    gx_text_limited(24, 56, 24, 0xFFFFFFFF, page_title(page), 590);
 
     for (int i = 0; i < n; i++) {
         int y = first_y + i * row_height;
         page_text(page, i, v, text, sizeof text);
         if (i == sel) {
-            ui_gx_fill(32, y - 4, 570, 27, 0x315A47D8);
-            ui_gx_fill(32, y - 4, 5, 27, accent);
-            gx_text_limited(50, y, 15, 0xFFFFFFFF, text, 530);
+            ui_gx_fill(18, y - 4, 604, 29, 0x315A47D8);
+            ui_gx_fill(18, y - 4, 5, 29, accent);
+            gx_text_limited(36, y, 20, 0xFFFFFFFF, text, 565);
         } else {
-            gx_text_limited(50, y, 15, 0xC6D0DAFF, text, 530);
+            gx_text_limited(36, y, 20, 0xC6D0DAFF, text, 565);
         }
     }
 
     if (v->msg && v->msg[0])
-        gx_text_limited(38, 414, 14, accent, v->msg, 550);
+        gx_text_limited(24, 414, 16, accent, v->msg, 590);
     else if (page == PAGE_PLAYBACK)
-        ui_gx_text(38, 414, 13, 0xA9B6C2FF, "LEFT/RIGHT ADJUSTS THE SELECTED CONTROL");
+        ui_gx_text(24, 414, 15, 0xA9B6C2FF, "LEFT/RIGHT ADJUSTS THE SELECTED CONTROL");
     else
-        ui_gx_text(38, 414, 13, 0xA9B6C2FF, "UP/DOWN MOVE    LEFT/RIGHT ADJUST    A SELECT");
-    ui_gx_text(38, 440, 13, 0xD1D8DFFF, "B BACK    HOME EXIT");
+        ui_gx_text(24, 414, 15, 0xA9B6C2FF, "UP/DOWN MOVE    LEFT/RIGHT ADJUST    A SELECT");
+    ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME EXIT");
     ui_gx_end();
 }
 
@@ -851,13 +851,13 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
     u32 accent = gx_accent();
     ui_gx_begin(theme);
     ui_gx_fill(30, 66, 580, 350, 0x0A111BE8);
-    ui_gx_text(56, 90, 20, accent, "PAIRING CODE");
-    ui_gx_text(x, 166, 54, 0xFFFFFFFF, code);
-    ui_gx_text(56, 274, 16, 0xD1D8DFFF, "ENTER THIS CODE IN MUSIC ASSISTANT");
-    ui_gx_text(56, 308, 14, 0xA9B6C2FF, "OUTPUT IS PAUSED WHILE THE WINDOW IS OPEN");
+    ui_gx_text(56, 90, 24, accent, "PAIRING CODE");
+    ui_gx_text(x, 166, 60, 0xFFFFFFFF, code);
+    ui_gx_text(56, 274, 19, 0xD1D8DFFF, "ENTER THIS CODE IN MUSIC ASSISTANT");
+    ui_gx_text(56, 308, 17, 0xA9B6C2FF, "OUTPUT IS PAUSED WHILE THE WINDOW IS OPEN");
     if (v->msg && v->msg[0])
-        gx_text_limited(56, 354, 15, accent, v->msg, 520);
-    ui_gx_text(56, 384, 13, 0xD1D8DFFF, "B CANCELS PAIRING    +/- VOLUME    HOME EXIT");
+        gx_text_limited(56, 354, 18, accent, v->msg, 520);
+    ui_gx_text(56, 384, 16, 0xD1D8DFFF, "B CANCELS PAIRING    +/- VOLUME    HOME EXIT");
     ui_gx_end();
 }
 
@@ -865,10 +865,10 @@ static void draw_editor_gx(const char *title, const char *value,
                            int key_x, int key_y, int uppercase) {
     u32 accent = gx_accent();
     ui_gx_begin(theme);
-    ui_gx_fill(20, 18, 600, 444, 0x0A111BE8);
-    ui_gx_text(38, 34, 19, accent, title);
-    gx_text_limited(38, 74, 15, 0xFFFFFFFF, value, 550);
-    ui_gx_text(38, 108, 13, 0xA9B6C2FF, "A INSERT   B DELETE   + SAVE   HOME CANCEL");
+    ui_gx_fill(0, 0, 640, 480, 0x0A111BE8);
+    ui_gx_text(24, 28, 24, accent, title);
+    gx_text_limited(24, 70, 19, 0xFFFFFFFF, value, 590);
+    ui_gx_text(24, 108, 16, 0xA9B6C2FF, "A INSERT   B DELETE   + SAVE   HOME CANCEL");
     for (int y = 0; y < 7; y++) {
         for (int x = 0; x < 8; x++) {
             int cell_x = 38 + x * 71;
@@ -882,7 +882,7 @@ static void draw_editor_gx(const char *title, const char *value,
                 ui_gx_fill(cell_x, cell_y, 65, 29, 0x315A47FF);
             else
                 ui_gx_fill(cell_x, cell_y, 65, 29, 0x202B36FF);
-            gx_text_limited(cell_x + 6, cell_y + 7, 12,
+            gx_text_limited(cell_x + 6, cell_y + 6, 15,
                             (x == key_x && y == key_y) ? 0xFFFFFFFF : 0xC6D0DAFF,
                             label, 54);
         }
