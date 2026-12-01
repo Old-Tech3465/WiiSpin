@@ -3,7 +3,7 @@
   <name>WiiSpin</name>
   <coder>Theo</coder>
   <version>1.8.0</version>
-  <release_date>20261201</release_date>
+  <release_date>20261202</release_date>
   <short_description>Multiroom audio with beat-synced slot light</short_description>
   <long_description>Turns your Wii into a Sendspin multiroom audio endpoint
 for Music Assistant.
@@ -18,7 +18,7 @@ Wiimote: +/- volume, 1 mute, B opens setup, HOME opens the exit menu.
 In the menu: Up/Down move, A selects, B goes back, Left/Right changes
 the highlighted value. Server, Pairing, Audio and sync, Appearance
 and Diagnostics are all in there.
-Four colour themes: green, amber, blue and mono.
+Seven colour themes: green, amber, blue, mono, cyan, purple and rose.
 
 Enter the server URL and change settings in the on-screen setup menu.
 Requires 2.4 GHz Wi-Fi with WPA2 or older.</long_description>

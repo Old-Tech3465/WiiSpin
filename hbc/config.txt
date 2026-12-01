@@ -1,7 +1,7 @@
 # WiiSpin Player - configuration
 # Enter the Sendspin WebSocket URL in Setup (for example ws://host:8927/sendspin).
 # latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# ui_theme        -> green | amber | blue | mono   (accent; black fallback if no art)
+# ui_theme        -> green | amber | blue | mono | cyan | purple | rose
 # ui_mode         -> modern | retro
 # screen_sleep_min -> 0 = never, otherwise 1-60 minutes
 # viz_color       -> 1 colour spectrum bars, 0 plain ASCII

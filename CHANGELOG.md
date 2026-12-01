@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.8.0 — 2026-12-01
+## v1.8.0 — 2026-12-02
 
 - Moved DHCP initialization to a monitored worker so the UI and HOME button stay
   responsive; a stalled worker times out visibly and HOME safely returns to the
@@ -50,6 +50,9 @@
 - Corrected the play and next icons to point right, with a leading bar on the
   next icon. Preserved decoded album artwork across temporary role loss and
   reconnects so UI changes do not leave the background blank.
+- Refined the Modern interface with glass panels, rounded controls, an
+  original hand-shaped Wii Remote pointer, and a draggable playback seek bar.
+- Added cyan, purple and rose themes alongside the existing four palettes.
 
 ## v1.7.0 — 2026-12-01
 

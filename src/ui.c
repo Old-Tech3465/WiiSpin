@@ -55,6 +55,8 @@ static int viz_color = 1;
 static int menu_open, page, sel;
 static int home_menu;
 static int dash_focus = 1;
+static int seek_drag_active;
+static s64 seek_preview_ms;
 static int pending_controller_command, pending_controller_arg;
 static const char *text_keys[7][8] = {
     {"q", "w", "e", "r", "t", "7", "8", "9"},
@@ -66,17 +68,16 @@ static const char *text_keys[7][8] = {
     {"SHIFT", "CLEAR", "DEL", "SAVE", "[", "]", "#", "%"}
 };
 
+static void gx_round_rect(int x, int y, int width, int height, int radius,
+                          u32 color);
+
 static void draw_pointer_gx(int x, int y) {
-    static const u8 left[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 8};
-    static const u8 width[16] = {1, 2, 4, 6, 8, 10, 12, 14, 14, 11, 9, 7, 6, 5, 4, 3};
-    for (int row = 0; row < 16; row++) {
-        int px = x + left[row], py = y + row;
-        int w = width[row];
-        ui_gx_fill(px + 2, py + 2, w, 1, 0x000000A0);
-        ui_gx_fill(px, py, w, 1, 0x000000FF);
-        if (w > 2)
-            ui_gx_fill(px + 1, py, w - 2, 1, 0xFFFFFFFF);
-    }
+    gx_round_rect(x + 2, y + 13, 23, 19, 8, 0x000000B0);
+    gx_round_rect(x + 4, y + 15, 19, 15, 6, 0xF5FAFFFF);
+    gx_round_rect(x + 8, y, 11, 24, 5, 0x000000FF);
+    gx_round_rect(x + 10, y + 2, 7, 21, 3, 0xFFFFFFFF);
+    gx_round_rect(x, y + 19, 12, 9, 4, 0x000000FF);
+    gx_round_rect(x + 2, y + 21, 8, 5, 2, 0xE5F4FFFF);
 }
 
 /* Measured console grid, and the geometry derived from it. */
@@ -188,8 +189,11 @@ void ui_set_theme(int t) {
     theme = t;
     switch (t) {
     case UI_THEME_AMBER: ACC = "\x1b[93m"; DIM = "\x1b[33m"; break;
-    case UI_THEME_BLUE:  ACC = "\x1b[96m"; DIM = "\x1b[36m"; break;
+    case UI_THEME_BLUE:  ACC = "\x1b[94m"; DIM = "\x1b[34m"; break;
     case UI_THEME_MONO:  ACC = "\x1b[97m"; DIM = "\x1b[37m"; break;
+    case UI_THEME_CYAN:  ACC = "\x1b[96m"; DIM = "\x1b[36m"; break;
+    case UI_THEME_PURPLE: ACC = "\x1b[95m"; DIM = "\x1b[35m"; break;
+    case UI_THEME_ROSE:  ACC = "\x1b[91m"; DIM = "\x1b[31m"; break;
     default:             ACC = "\x1b[92m"; DIM = "\x1b[32m"; break;
     }
     TXT = "\x1b[97m";
@@ -203,6 +207,9 @@ const char *ui_theme_name(int t) {
     case UI_THEME_AMBER: return "amber";
     case UI_THEME_BLUE:  return "blue";
     case UI_THEME_MONO:  return "mono";
+    case UI_THEME_CYAN: return "cyan";
+    case UI_THEME_PURPLE: return "purple";
+    case UI_THEME_ROSE: return "rose";
     default:             return "green";
     }
 }
@@ -212,6 +219,9 @@ int ui_theme_parse(const char *n) {
     if (!strcasecmp(n, "amber") || !strcasecmp(n, "orange")) return UI_THEME_AMBER;
     if (!strcasecmp(n, "blue"))  return UI_THEME_BLUE;
     if (!strcasecmp(n, "mono") || !strcasecmp(n, "white")) return UI_THEME_MONO;
+    if (!strcasecmp(n, "cyan")) return UI_THEME_CYAN;
+    if (!strcasecmp(n, "purple")) return UI_THEME_PURPLE;
+    if (!strcasecmp(n, "rose")) return UI_THEME_ROSE;
     return UI_THEME_GREEN;
 }
 
@@ -647,7 +657,7 @@ static void draw_menu(const ui_view_t *v) {
             box_row(r_info2, MUT, "  Left/Right adjusts seek, group volume, mute, repeat, shuffle.");
     } else if (page == PAGE_APPEARANCE) {
         if (r_info1 > last && r_info1 <= content_last)
-            box_row(r_info1, MUT, "  Themes: green, amber, blue, mono.");
+            box_row(r_info1, MUT, "  Themes: green, amber, blue, mono, cyan, purple, rose.");
         if (r_info2 > last && r_info2 <= content_last)
             box_row(r_info2, MUT, "  Sleep 0 = never; wakes on any Wiimote button.");
     } else if (page == PAGE_AUDIO) {
@@ -725,10 +735,38 @@ static void draw_code(const ui_view_t *v, const char *code) {
 static u32 gx_accent(void) {
     switch (theme) {
     case UI_THEME_AMBER: return 0xFFC36AFF;
-    case UI_THEME_BLUE:  return 0x73D9FFFF;
+    case UI_THEME_BLUE:  return 0x78A9FFFF;
     case UI_THEME_MONO:  return 0xFFFFFFFF;
+    case UI_THEME_CYAN:  return 0x55E5FFFF;
+    case UI_THEME_PURPLE: return 0xC29BFFFF;
+    case UI_THEME_ROSE: return 0xFF82A7FF;
     default:             return 0x71F2A5FF;
     }
+}
+
+static void gx_round_rect(int x, int y, int width, int height, int radius,
+                          u32 color) {
+    if (width <= 0 || height <= 0) return;
+    if (radius < 0) radius = 0;
+    if (radius > width / 2) radius = width / 2;
+    if (radius > height / 2) radius = height / 2;
+    for (int row = 0; row < height; row++) {
+        int dy = 0;
+        if (row < radius) dy = radius - row;
+        else if (row >= height - radius) dy = row - (height - radius - 1);
+        int dx = 0;
+        while (dx < radius && (dx + 1) * (dx + 1) + dy * dy <= radius * radius)
+            dx++;
+        int inset = radius - dx;
+        ui_gx_fill(x + inset, y + row, width - inset * 2, 1, color);
+    }
+}
+
+static void gx_glass_panel(int x, int y, int width, int height, int radius) {
+    gx_round_rect(x, y, width, height, radius, 0xDCEBFA36);
+    gx_round_rect(x + 2, y + 2, width - 4, height - 4, radius - 2,
+                  0x071018A8);
+    gx_round_rect(x + 20, y + 3, width - 40, 1, 1, 0xFFFFFF48);
 }
 
 static void gx_text_limited(int x, int y, int size, u32 color,
@@ -778,9 +816,10 @@ static void draw_player_gx(const ui_view_t *v) {
     int title_y = 140;
     s64 position = sendspin_position_ms(ss);
     s64 duration = ss->meta_cur.duration_ms;
+    if (seek_drag_active) position = seek_preview_ms;
 
     ui_gx_begin(theme);
-    ui_gx_fill(12, 12, 616, 456, 0x00000030);
+    gx_glass_panel(12, 12, 616, 456, 26);
     ui_gx_text(36, 31, 24, accent, "WIISPIN");
     ui_gx_text(174, 36, 16, 0xC8D1DAFF, WIISPIN_VERSION);
     gx_text_limited(310, 37, 15, 0xD6DEE5FF,
@@ -815,8 +854,9 @@ static void draw_player_gx(const ui_view_t *v) {
             if (f < 0) f = 0;
             if (f > 540) f = 540;
         }
-        ui_gx_fill(40, 279, 540, 8, 0x536170FF);
-        if (f) ui_gx_fill(40, 279, f, 8, accent);
+        gx_round_rect(40, 278, 540, 10, 5, 0x8295A780);
+        if (f) gx_round_rect(40, 278, f, 10, 5, accent);
+        if (duration > 0) ui_gx_circle(40 + f, 283, 7, 0xF5FAFFFF);
     }
 
     int play_command = !strcmp(ss->playback_state, "playing")
@@ -825,22 +865,26 @@ static void draw_player_gx(const ui_view_t *v) {
     for (int i = 0; i < 3; i++) {
         int cx = 220 + i * 100;
         int cy = DASH_CONTROLS_Y + 18;
-        int dx = v->pointer_x - cx, dy = v->pointer_y - cy;
-        int hovered = v->pointer_valid && dx * dx + dy * dy <= 24 * 24;
+        int hovered = v->pointer_valid && v->pointer_x >= cx - 27 &&
+            v->pointer_x < cx + 27 && v->pointer_y >= cy - 25 &&
+            v->pointer_y < cy + 25;
         int focused = dash_focus == i;
         int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
-        u32 fill = hovered ? (enabled ? 0x315A47E0 : 0x303030B0)
-                           : (enabled ? 0x000000C0 : 0x00000080);
+        u32 fill = hovered ? (enabled ? 0x315A47C8 : 0x30343AB0)
+                           : (enabled ? 0x101923B8 : 0x10192380);
         u32 icon = enabled ? 0xFFFFFFFF : 0x909090FF;
-        if (focused) ui_gx_circle(cx, cy, 27, accent);
-        ui_gx_circle(cx, cy, 23, fill);
+        gx_round_rect(cx - 29, cy - 27, 58, 54, 19,
+                      focused ? accent : 0xDCEBFA50);
+        gx_round_rect(cx - 27, cy - 25, 54, 50, 17, fill);
         draw_transport_icon(controls[i], cx, cy, icon);
     }
     int menu_hovered = v->pointer_valid &&
         v->pointer_x >= DASH_MENU_X && v->pointer_x < DASH_MENU_X + 68 &&
         v->pointer_y >= DASH_MENU_Y && v->pointer_y < DASH_MENU_Y + 30;
-    ui_gx_fill(DASH_MENU_X, DASH_MENU_Y, 68, 30,
-               (menu_hovered || dash_focus == 3) ? 0x315A47E0 : 0x00000080);
+    gx_round_rect(DASH_MENU_X, DASH_MENU_Y, 72, 34, 11,
+                  (menu_hovered || dash_focus == 3) ? 0x315A47D8 : 0xDCEBFA44);
+    gx_round_rect(DASH_MENU_X + 2, DASH_MENU_Y + 2, 68, 30, 9,
+                  (menu_hovered || dash_focus == 3) ? 0x315A47B0 : 0x101923A8);
     ui_gx_text(DASH_MENU_X + 9, DASH_MENU_Y + 8, 14, 0xFFFFFFFF, "MENU");
 
     snprintf(line, sizeof line, "GROUP  %.32s", dash(ss->group_name));
@@ -869,7 +913,7 @@ static void draw_player_gx(const ui_view_t *v) {
         gx_text_limited(34, 440, 13, accent, v->msg, 570);
     else
         ui_gx_text(34, 440, 13, 0xD1D8DFFF,
-                   "ARROWS MOVE  A SELECT  UP MENU  B SETUP");
+                   "POINT + HOLD A SEEK  ARROWS MOVE  A SELECT  UP MENU  B SETUP");
     if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
@@ -883,14 +927,16 @@ static void draw_menu_gx(const ui_view_t *v) {
     if (sel < 0) sel = 0;
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x00000040);
+    gx_glass_panel(12, 12, 616, 456, 26);
     ui_gx_text(24, 28, 20, accent, "WIISPIN  //  SETUP");
     gx_text_limited(24, 56, 24, 0xFFFFFFFF, page_title(page), 590);
     int back_hovered = v->pointer_valid &&
         v->pointer_x >= DASH_MENU_X && v->pointer_x < DASH_MENU_X + 68 &&
         v->pointer_y >= DASH_MENU_Y && v->pointer_y < DASH_MENU_Y + 30;
-    ui_gx_fill(DASH_MENU_X, DASH_MENU_Y, 68, 30,
-               back_hovered ? 0x315A47C0 : 0x00000080);
+    gx_round_rect(DASH_MENU_X, DASH_MENU_Y, 72, 34, 11,
+                  back_hovered ? 0x315A47D8 : 0xDCEBFA44);
+    gx_round_rect(DASH_MENU_X + 2, DASH_MENU_Y + 2, 68, 30, 9,
+                  back_hovered ? 0x315A47B0 : 0x101923A8);
     ui_gx_text(DASH_MENU_X + 8, DASH_MENU_Y + 8, 14, 0xFFFFFFFF,
                page == PAGE_ROOT ? "CLOSE" : "BACK");
 
@@ -901,9 +947,11 @@ static void draw_menu_gx(const ui_view_t *v) {
                       v->pointer_x < 622 && v->pointer_y >= y - 4 &&
                       v->pointer_y < y + 25;
         if (i == sel || hovered) {
-            ui_gx_fill(18, y - 4, 604, 29,
-                       hovered ? 0x315A47D0 : 0x315A4780);
-            ui_gx_fill(18, y - 4, 5, 29, accent);
+            gx_round_rect(18, y - 4, 604, 29, 10,
+                          hovered ? 0xDCEBFA58 : 0xDCEBFA30);
+            gx_round_rect(20, y - 2, 600, 25, 8,
+                          hovered ? 0x315A47B8 : 0x315A4778);
+            gx_round_rect(25, y + 3, 3, 15, 2, accent);
             gx_text_limited(36, y, 20, 0xFFFFFFFF, text, 565);
         } else {
             gx_text_limited(36, y, 20, 0xC6D0DAFF, text, 565);
@@ -929,7 +977,7 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
     int x = (640 - width) / 2;
     u32 accent = gx_accent();
     ui_gx_begin(theme);
-    ui_gx_fill(30, 66, 580, 350, 0x00000070);
+    gx_glass_panel(30, 66, 580, 350, 24);
     ui_gx_text(56, 90, 24, accent, "PAIRING CODE");
     ui_gx_text(x, 166, 60, 0xFFFFFFFF, code);
     ui_gx_text(56, 274, 19, 0xD1D8DFFF, "ENTER THIS CODE IN MUSIC ASSISTANT");
@@ -973,7 +1021,7 @@ static void draw_editor_gx(const char *title, const char *value,
     cursor_x = 24 + ui_gx_text_width(19, prefix);
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x00000040);
+    gx_glass_panel(12, 12, 616, 456, 26);
     ui_gx_text(24, 28, 24, accent, title);
     ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
     ui_gx_fill(cursor_x, 70, 2, 22, accent);
@@ -994,11 +1042,14 @@ static void draw_editor_gx(const char *title, const char *value,
             if (uppercase && strlen(label) == 1 &&
                 label[0] >= 'a' && label[0] <= 'z')
                 label[0] = (char)(label[0] - 'a' + 'A');
-            if ((x == key_x && y == key_y) || hovered)
-                ui_gx_fill(cell_x, cell_y, 65, 29,
-                           hovered ? 0x315A47D0 : 0x315A47FF);
-            else
-                ui_gx_fill(cell_x, cell_y, 65, 29, 0x202B36FF);
+            if ((x == key_x && y == key_y) || hovered) {
+                gx_round_rect(cell_x, cell_y, 65, 29, 8,
+                              hovered ? 0xDCEBFA58 : 0xDCEBFA36);
+                gx_round_rect(cell_x + 1, cell_y + 1, 63, 27, 7,
+                              hovered ? 0x315A47C8 : 0x315A4798);
+            } else {
+                gx_round_rect(cell_x, cell_y, 65, 29, 8, 0x202B36C8);
+            }
             gx_text_limited(cell_x + 6, cell_y + 6, 15,
                             ((x == key_x && y == key_y) || hovered)
                                 ? 0xFFFFFFFF : 0xC6D0DAFF,
@@ -1102,10 +1153,50 @@ static u32 activate_dash_control(int control, const sendspin_t *ss) {
     return UI_DIRTY;
 }
 
-u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
+static int seek_supported(const sendspin_t *ss) {
+    return (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK)) ||
+           (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK_RELATIVE));
+}
+
+static s64 seek_target_from_pointer(int pointer_x, const sendspin_t *ss) {
+    int x = pointer_x;
+    s64 duration = ss->meta_cur.duration_ms;
+    if (duration <= 0) return 0;
+    if (x < 40) x = 40;
+    if (x > 580) x = 580;
+    s64 target = (s64)(x - 40) * duration / 540;
+    if ((ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK)) &&
+        ss->controller_seek_max_ms >= 0 &&
+        target > ss->controller_seek_max_ms)
+        target = ss->controller_seek_max_ms;
+    return target;
+}
+
+static u32 activate_seek(const sendspin_t *ss) {
+    s64 target = seek_preview_ms;
+    if (target < 0) target = 0;
+    if (target > ss->meta_cur.duration_ms) target = ss->meta_cur.duration_ms;
+    if (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK)) {
+        if (ss->controller_seek_max_ms >= 0 &&
+            target > ss->controller_seek_max_ms)
+            target = ss->controller_seek_max_ms;
+        pending_controller_command = SS_CTL_SEEK;
+        pending_controller_arg = (int)target;
+    } else if (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK_RELATIVE)) {
+        s64 current = sendspin_position_ms(ss);
+        if (current < 0) return UI_DIRTY;
+        pending_controller_command = SS_CTL_SEEK_RELATIVE;
+        pending_controller_arg = (int)(target - current);
+    } else {
+        return UI_DIRTY;
+    }
+    return UI_CONTROLLER | UI_DIRTY;
+}
+
+u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
              int pointer_valid, int pointer_x, int pointer_y) {
     u32 a = UI_NONE;
-    if (!down && !menu_open && !home_menu) return a;
+    if (!down && !menu_open && !home_menu && !seek_drag_active) return a;
     if (home_menu) {
         if (ui_mode_is_modern() && pointer_valid && (down & WPAD_BUTTON_A)) {
             if (pointer_y >= 270 && pointer_y < 330 &&
@@ -1131,6 +1222,7 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
         return UI_NONE;
     }
     if (down & WPAD_BUTTON_HOME) {
+        seek_drag_active = 0;
         home_menu = 1;
         return UI_HOME_OPEN | UI_DIRTY;
     }
@@ -1140,11 +1232,32 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
 
     /* A live code owns the screen: only cancel is meaningful. */
     if (code_packed & (1u << 24)) {
+        seek_drag_active = 0;
         if (down & (WPAD_BUTTON_A | WPAD_BUTTON_B)) a |= UI_PAIR_TOGGLE | UI_DIRTY;
         return a;
     }
 
     if (!menu_open) {
+        if (ui_mode_is_modern() && seek_drag_active) {
+            if ((held & WPAD_BUTTON_A) && pointer_valid) {
+                seek_preview_ms = seek_target_from_pointer(
+                    pointer_x, ss);
+                return UI_DIRTY;
+            }
+            if (held & WPAD_BUTTON_A) return UI_NONE;
+            seek_drag_active = 0;
+            return activate_seek(ss);
+        }
+        if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
+            ss->meta_cur.valid && ss->meta_cur.has_progress &&
+            ss->meta_cur.duration_ms > 0 &&
+            seek_supported(ss) && pointer_x >= 34 && pointer_x <= 586 &&
+            pointer_y >= 263 && pointer_y <= 303) {
+            seek_preview_ms = seek_target_from_pointer(
+                pointer_x, ss);
+            seek_drag_active = 1;
+            return UI_DIRTY;
+        }
         if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
             pointer_x >= DASH_MENU_X && pointer_x < DASH_MENU_X + 68 &&
             pointer_y >= DASH_MENU_Y && pointer_y < DASH_MENU_Y + 30) {

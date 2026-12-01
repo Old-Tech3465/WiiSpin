@@ -97,7 +97,7 @@ optional. Changes made in the UI are saved to this file automatically.
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
 | `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
 | `ui_mode` | `modern` | `modern` GX interface \| `retro` text-console interface |
-| `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` |
+| `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` \| `cyan` \| `purple` \| `rose` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |
 | `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep. Adjust in **B → Appearance** |
@@ -111,6 +111,7 @@ optional. Changes made in the UI are saved to this file automatically.
 | **A / B** | Modern: A clicks a control/menu or activates focus; B opens Setup. Retro: B opens Setup; A has no player-screen action | A = action/toggle, B = back |
 | **D-pad ↑ / ↓** | Modern: move focus to Menu / controls; Retro: no player-screen action | Move cursor |
 | **D-pad ← / →** | Modern: move focus between controls; Retro: no player-screen action | Adjust values (`< >` rows) |
+| **Point + hold A** | Drag the playback bar to seek (when supported) | — |
 | **HOME** | Open muted exit menu | Open muted exit menu |
 
 In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
@@ -178,21 +179,10 @@ Wii behind the others → raise output delay. Wii ahead → lower it, or delay t
 | `identity.json write FAILED` | SD full or write-protected — pairing won't survive reboot |
 | `disc led: Dolphin detected` | Expected in an emulator |
 
-## Build
+## Builds
 
-Install devkitPro, then:
-
-```sh
-pacman -S wii-dev      # devkitPPC + libogc + libfat + wiiuse
-sh scripts/fetch-deps.sh
-make                   # creates wiispin.dol; copy it to sd:/apps/WiiSpin/boot.dol
-```
-
-The clean checkout does not contain `third_party/`; `fetch-deps.sh` downloads
-the required source files before building. GitHub Actions uses the same script
-and the pinned devkitPPC container described in `.github/workflows/build.yml`.
-`sh scripts/run-tests.sh` runs the host-side pairing tests (it also fetches the
-dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
+GitHub Actions runs the host checks and Wii build, then uploads the Homebrew
+Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
 ## Limits
 

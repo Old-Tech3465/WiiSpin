@@ -13,6 +13,9 @@ enum {
     UI_THEME_AMBER,
     UI_THEME_BLUE,
     UI_THEME_MONO,
+    UI_THEME_CYAN,
+    UI_THEME_PURPLE,
+    UI_THEME_ROSE,
     UI_THEME_COUNT
 };
 
@@ -88,7 +91,7 @@ void ui_set_viz_color(int on);
 
 /* code_packed is ss.pair.code_packed: while a code is live the only keys
  * that do anything are volume, mute, A/B (cancel pairing) and HOME. */
-u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
+u32  ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
               int pointer_valid, int pointer_x, int pointer_y);
 void ui_close_menu(void);
 void ui_open_server_setup(void);

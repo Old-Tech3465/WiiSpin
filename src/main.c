@@ -217,7 +217,7 @@ static void save_config(void) {
   int ok = fprintf(f, "# WiiSpin configuration\n"
     "# Set server_url to your Sendspin WebSocket URL (ws://host:8927/sendspin).\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-    "# ui_theme        -> green | amber | blue | mono\n"
+    "# ui_theme        -> green | amber | blue | mono | cyan | purple | rose\n"
     "# ui_mode         -> modern | retro\n"
     "# screen_sleep_min -> 0 = never, otherwise 1-60 minutes\n"
     "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
@@ -749,7 +749,8 @@ int main(void) {
     int pointer_valid = wpad && wpad->ir.valid &&
                         pointer_x >= 0 && pointer_x < 640 &&
                         pointer_y >= 0 && pointer_y < 480;
-    u32 act = ui_input(down, ss.pair.code_packed, &ss,
+    u32 held = WPAD_ButtonsHeld(0);
+    u32 act = ui_input(down, held, ss.pair.code_packed, &ss,
                        pointer_valid, pointer_x, pointer_y);
     if (act & UI_DIRTY) dirty = 1;
     if (act & UI_HOME_OPEN) {
