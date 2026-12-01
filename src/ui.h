@@ -6,14 +6,20 @@
 #include "audio.h"
 #include "viz.h"
 
-/* Colour themes. The console background stays black; a theme picks the
- * accent used for headings, the menu cursor and the spectrum bars. */
+/* Themes share their accent across both renderers; Retro keeps a black
+ * console background while Modern uses a theme-tinted background. */
 enum {
     UI_THEME_GREEN = 0,
     UI_THEME_AMBER,
     UI_THEME_BLUE,
     UI_THEME_MONO,
     UI_THEME_COUNT
+};
+
+enum {
+    UI_MODE_MODERN = 0,
+    UI_MODE_RETRO,
+    UI_MODE_COUNT
 };
 
 /* Action bits returned by ui_input(). The UI owns navigation and decides
@@ -39,6 +45,16 @@ enum {
 #define UI_DIRTY       (1u << 17)
 #define UI_BUF_DOWN    (1u << 18)
 #define UI_BUF_UP      (1u << 19)
+#define UI_SLEEP_DOWN  (1u << 20)
+#define UI_SLEEP_UP    (1u << 21)
+#define UI_EDIT_URL    (1u << 22)
+#define UI_EDIT_FALLBACK (1u << 23)
+#define UI_EDIT_NAME   (1u << 24)
+#define UI_TOGGLE_UNPAIRED (1u << 25)
+#define UI_TOGGLE_RECONNECT (1u << 26)
+#define UI_CONTROLLER   (1u << 27)
+#define UI_MODE_PREV    (1u << 28)
+#define UI_MODE_NEXT    (1u << 29)
 
 /* Everything the screens read. Filled by main.c once per redraw so ui.c
  * never reaches into globals or calls into the protocol. */
@@ -47,15 +63,21 @@ typedef struct {
     const identity_t *id;
     const viz_view_t *vv;
     const audio_stats_t *as;
-    const char *url, *discovery, *ip, *msg;
+    const char *url, *fallback, *player_name, *discovery, *ip, *msg;
     u32 heap_free, heap_low, stack_free;
-    int latency_us, viz_color, disc_light;
+    int latency_us, viz_color, disc_light, screen_sleep_min;
+    int allow_unpaired, auto_reconnect;
     int buffer_ms;
     int pair_hold, reconnecting, attempts, disconnected;
     s64 reconnect_secs;
 } ui_view_t;
 
 void ui_init(int theme, int viz_color);
+int  ui_mode_get(void);
+int  ui_mode_is_modern(void);
+const char *ui_mode_name(int mode);
+int  ui_mode_parse(const char *name);
+int  ui_set_mode(int mode);
 void ui_set_theme(int theme);
 int  ui_theme_get(void);
 const char *ui_theme_name(int theme);
@@ -64,15 +86,15 @@ void ui_set_viz_color(int on);
 
 /* code_packed is ss.pair.code_packed: while a code is live the only keys
  * that do anything are volume, mute, B (cancel pairing) and HOME. */
-u32  ui_input(u32 down, u32 code_packed);
+u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss);
 void ui_close_menu(void);
 void ui_clear(void);
 void ui_draw(const ui_view_t *v);
+int  ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes);
+int  ui_controller_take(int *command, int *argument);
 
-/* Fast partial redraw of the spectrum and level rows. Call at ~20 Hz,
- * independent of the full-page redraw. Draws only when the player screen is
- * the visible view: the menu and the pairing-code screen own those rows, so
- * it does nothing then. */
+/* Fast partial redraw of Retro spectrum rows. Modern mode redraws its player
+ * view from ui_draw(); the menu and pairing-code views own the display. */
 void ui_draw_live(const viz_view_t *v, u32 code_packed);
 
 /* Boot / discovery lines, before the main loop starts. */

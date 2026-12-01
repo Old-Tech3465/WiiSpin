@@ -19,7 +19,7 @@ truth. Every push builds in `devkitpro/devkitppc:20261102` via
 `.github/workflows/build.yml`, which runs:
 
 ```bash
-sh scripts/fetch-deps.sh    # cJSON, Monocypher, SHA-256, SHA-1 into third_party/
+sh scripts/fetch-deps.sh    # cJSON, Monocypher, SHA-1/256, stb_image into third_party/
 make -j"$(nproc)"           # -> wiispin.dol, packaged as dist/apps/WiiSpin/
 ```
 

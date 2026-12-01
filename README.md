@@ -6,11 +6,15 @@
 clock-synced multi-room speaker, with a spectrum on the TV and the disc-slot LED
 pulsing on the beat.
 
-PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`, `visualizer@v1`
+PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
+`visualizer@v1`, `controller@v1`, `artwork@v1`
 
 > **AI-generated code, tested by me.** The code here was written with AI assistance,
 > then reviewed, built and run on two real Wiis by me (Theo). It is not certified,
 > audited, or official anything — use it at your own risk.
+>
+> The Unreleased Modern UI and artwork changes have not yet been built in CI or
+> tested on real hardware.
 >
 > **Not tested on Wii U (vWii).** It might work, it might not.
 >
@@ -18,9 +22,12 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`, `vis
 > already on a PC, you're better off running an
 > [official Sendspin client](https://github.com/Sendspin) natively on your own OS.
 
-### What it looks like on the TV
+### On-screen interface
 
-The UI is plain text on the libogc console — this is a character mock-up, not a screenshot:
+Modern mode is the default: a GX-rendered player screen with blurred album art,
+playback status and controls. Choose **Retro** in **B → Appearance** to use the
+original text-console interface. This is a Retro-mode character mock-up, not a
+screenshot:
 
 ```text
   WiiSpin 1.7.0                                           [B] Menu
@@ -52,7 +59,9 @@ The UI is plain text on the libogc console — this is a character mock-up, not 
 
 - Encrypted Sendspin connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256` inside plain `ws://`).
 - Sample-accurate playback via raw AI DMA, scheduled against a Kalman clock filter (offset + drift).
+- Modern GX interface with selectable Retro mode, colour themes and blurred album artwork.
 - Now playing: title / artist / album, live position bar, group and playback state.
+- UI-based configuration, playback controls, and screen sleep without editing `config.txt`.
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
@@ -79,7 +88,8 @@ DHCP → find server → connect.
 
 ## config.txt
 
-Edit it with the app **closed** — the menu rewrites this file.
+Settings can be changed from the on-screen setup menu; editing this file is
+optional. Changes made in the UI are saved to this file automatically.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -90,9 +100,11 @@ Edit it with the app **closed** — the menu rewrites this file.
 | `auto_reconnect` | `1` | Reconnect after a drop |
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
 | `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
+| `ui_mode` | `modern` | `modern` GX interface \| `retro` text-console interface |
 | `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |
+| `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep. Adjust in **B → Appearance** |
 
 ## Controls
 
@@ -107,9 +119,22 @@ Edit it with the app **closed** — the menu rewrites this file.
 
 While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do anything.
 
-Menu pages: **Server & connection** (URL, discovery, credential, roles, IP, reconnect) ·
+Menu pages: **Server & connection** (server/fallback URL and player name editors,
+unpaired/reconnect toggles, discovery, credential, roles, IP, reconnect) ·
+**Playback controls** (play/pause, stop, previous/next, relative seek, group
+volume/mute, repeat, shuffle, switch group when supported by the server) ·
 **Pairing** · **Audio & sync** (volume, mute, output delay, Wii latency, clock) ·
-**Appearance** (theme, spectrum colour, LED, LED self-test) · **Diagnostics** (+ write stats to log).
+**Appearance** (modern/retro mode, theme, spectrum colour, LED, screen sleep,
+LED self-test) · **Diagnostics** (+ write stats to log).
+
+Screen sleep only blacks the video output; audio and networking continue. Any
+Wiimote button wakes the display. Text settings use the on-screen keyboard:
+select a key with the D-pad and press **A**, **B** deletes, **+** saves, and
+**HOME** cancels.
+
+Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
+album image, decodes it on the main thread, and blurs a small preview for the
+background. Missing or unsupported artwork falls back to the themed background.
 
 ## Pairing
 
@@ -167,7 +192,7 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 - Client-initiated only — the Wii doesn't advertise itself or listen for servers.
 - PCM 48 kHz / 16-bit only. No Opus, FLAC or resampling.
-- No artwork, controller, source or colour roles.
+- No artwork, source or colour roles.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
 - Untested on Wii U. No slot LED in Dolphin.
 - Keys are seeded from VSync jitter — fine for a LAN music player, **not** a certified CSPRNG.

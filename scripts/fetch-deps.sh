@@ -23,4 +23,5 @@ f https://raw.githubusercontent.com/B-Con/crypto-algorithms/cfbde48414baacf51fc7
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/cfbde48414baacf51fc7c74f275190881f037d32/sha256.h sha256.h a946e621775fd8251624e77d19f25407c4b6074ab780027e5797b77c7acf79b5
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/cfbde48414baacf51fc7c74f275190881f037d32/sha1.c sha1.c 7e5965e83bcafc361e31aff99136ba5ebae338448d4d33496e11e071ec437029
 f https://raw.githubusercontent.com/B-Con/crypto-algorithms/cfbde48414baacf51fc7c74f275190881f037d32/sha1.h sha1.h b76cc80cfc7a760150f2d0047ad39673d472d09900115bf8361b4e30f398f5b8
+f https://raw.githubusercontent.com/nothings/stb/6b5799bae8a1fe3792691ef4b72ae26434c3e799/stb_image.h stb_image.h dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020
 # SHA-512 and HMAC-SHA-512 live in src/hash512.c: B-Con's repo has no sha512.c.

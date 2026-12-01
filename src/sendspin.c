@@ -1,4 +1,5 @@
 #include "sendspin.h"
+#include "artwork_decode.h"
 #include "audio.h"
 #include "viz.h"
 #include "crypto.h"
@@ -119,9 +120,23 @@ static int client_time_checked(const timefilter_t *tf, s64 server_us, s64 *local
 }
 
 static int send_json(sendspin_t *ss, const char *type, cJSON *payload) {
+  if (!payload) {
+    log_printf("send_json: no payload for %s", type);
+    return -1;
+  }
   cJSON *env = cJSON_CreateObject();
-  cJSON_AddStringToObject(env, "type", type);
-  cJSON_AddItemToObject(env, "payload", payload);
+  if (!env || !cJSON_AddStringToObject(env, "type", type)) {
+    cJSON_Delete(env);
+    cJSON_Delete(payload);
+    log_printf("send_json: out of memory building %s", type);
+    return -1;
+  }
+  if (!cJSON_AddItemToObject(env, "payload", payload)) {
+    cJSON_Delete(env);
+    cJSON_Delete(payload);
+    log_printf("send_json: could not add payload for %s", type);
+    return -1;
+  }
   char *txt = cJSON_PrintUnformatted(env);
   cJSON_Delete(env);
   if (!txt) { log_printf("send_json: out of memory building %s", type); return -1; }
@@ -279,7 +294,74 @@ static void send_state(sendspin_t *ss, int available) {
     cJSON_AddItemToObject(stt, "player", p);
   }
   if (ss->viz_role) cJSON_AddItemToObject(stt, "visualizer", viz_state_obj());
+  if (ss->artwork_role) {
+    cJSON *artwork = cJSON_CreateObject();
+    cJSON *channels = cJSON_AddArrayToObject(artwork, "channels");
+    cJSON *album = cJSON_CreateObject();
+    cJSON_AddStringToObject(album, "source", "album");
+    cJSON_AddStringToObject(album, "format", "png");
+    cJSON_AddNumberToObject(album, "width", ARTWORK_SOURCE_WIDTH);
+    cJSON_AddNumberToObject(album, "height", ARTWORK_SOURCE_HEIGHT);
+    cJSON_AddItemToArray(channels, album);
+    cJSON_AddItemToObject(stt, "artwork", artwork);
+  }
   send_json(ss, "client/state", stt);
+}
+
+static const char *controller_command_name(int command) {
+  switch (command) {
+  case SS_CTL_PLAY: return "play";
+  case SS_CTL_PAUSE: return "pause";
+  case SS_CTL_STOP: return "stop";
+  case SS_CTL_NEXT: return "next";
+  case SS_CTL_PREVIOUS: return "previous";
+  case SS_CTL_VOLUME: return "volume";
+  case SS_CTL_MUTE: return "mute";
+  case SS_CTL_REPEAT_OFF: return "repeat_off";
+  case SS_CTL_REPEAT_ONE: return "repeat_one";
+  case SS_CTL_REPEAT_ALL: return "repeat_all";
+  case SS_CTL_SHUFFLE: return "shuffle";
+  case SS_CTL_UNSHUFFLE: return "unshuffle";
+  case SS_CTL_SWITCH: return "switch";
+  case SS_CTL_SEEK: return "seek";
+  case SS_CTL_SEEK_RELATIVE: return "seek_relative";
+  default: return NULL;
+  }
+}
+
+static void send_controller_command(sendspin_t *ss, int command, int arg) {
+  const char *name = controller_command_name(command);
+  if (!name || !ss->controller_role ||
+      !(ss->controller_supported & SS_CTL_MASK(command))) {
+    log_printf("controller: command %s unavailable",
+               name ? name : "unknown");
+    return;
+  }
+  cJSON *controller = cJSON_CreateObject();
+  cJSON *payload = cJSON_CreateObject();
+  if (!controller || !payload) {
+    cJSON_Delete(controller);
+    cJSON_Delete(payload);
+    log_printf("controller: out of memory building command");
+    return;
+  }
+  int ok = cJSON_AddStringToObject(controller, "command", name) != NULL;
+  if (command == SS_CTL_VOLUME)
+    ok = ok && cJSON_AddNumberToObject(controller, "volume", arg) != NULL;
+  else if (command == SS_CTL_MUTE)
+    ok = ok && cJSON_AddBoolToObject(controller, "mute", arg != 0) != NULL;
+  else if (command == SS_CTL_SEEK)
+    ok = ok && cJSON_AddNumberToObject(controller, "position_ms", arg) != NULL;
+  else if (command == SS_CTL_SEEK_RELATIVE)
+    ok = ok && cJSON_AddNumberToObject(controller, "offset_ms", arg) != NULL;
+  if (!ok || !cJSON_AddItemToObject(payload, "controller", controller)) {
+    cJSON_Delete(controller);
+    cJSON_Delete(payload);
+    log_printf("controller: out of memory building command");
+    return;
+  }
+  if (send_json(ss, "client/command", payload) < 0)
+    set_status(ss, "Controller command send failed");
 }
 
 static void send_probe(sendspin_t *ss) {
@@ -407,7 +489,9 @@ static void handle_time(sendspin_t *ss, const cJSON *p) {
     if (!ss->clock_synced) {
       ss->clock_synced = 1;
       ss->state = SS_READY;
-      set_status(ss, "Player ready; clock synchronized");
+      set_status(ss, ss->controller_role && !ss->player_active
+        ? "Controller ready; clock synchronized"
+        : "Player ready; clock synchronized");
     }
     send_state(ss, 1);
     ss->next_burst_us = now_us() + 10000000;
@@ -476,6 +560,8 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   int player = strstr(ss->roles, "player@v1") != NULL;
   int meta   = strstr(ss->roles, "metadata@v1") != NULL;
   int viz    = strstr(ss->roles, "visualizer@v1") != NULL;
+  int controller = strstr(ss->roles, "controller@v1") != NULL;
+  int artwork = strstr(ss->roles, "artwork@v1") != NULL;
 
   const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
   if (pairing) {
@@ -528,7 +614,18 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
   ss->player_active = player;
   ss->meta_active = meta;
   ss->viz_role = viz;
-  ss->clock_needed = player || meta || viz;
+  ss->controller_role = controller;
+  ss->artwork_role = artwork;
+  if (!controller) ss->controller_supported = 0;
+  if (!artwork) {
+    ss->artwork_epoch++;
+    ss->artwork_inflight = 0;
+    ss->artwork_slot = -1;
+    for (int i = 0; i < SS_ART_BUFFER_COUNT; i++)
+      if (ss->artwork_buffers[i].state != 3)
+        ss->artwork_buffers[i].state = 0;
+  }
+  ss->clock_needed = player || meta || viz || artwork;
   if (!player) { audio_end(); ss->stream_active = 0; }
   if (!viz) viz_stream_end();
   if (!meta) {
@@ -543,6 +640,9 @@ static void handle_activate(sendspin_t *ss, const cJSON *p) {
     } else {
       send_state(ss, 1);
     }
+  } else if (controller) {
+    send_state(ss, 1);
+    set_status(ss, "Controller role active");
   } else {
     ss->clock_synced = 0;
     set_status(ss, "Connected; no active roles");
@@ -658,6 +758,120 @@ static void handle_viz(sendspin_t *ss, int type, const u8 *p, u32 len) {
   viz_push(type, local, p + 8, len - 8);
 }
 
+static int artwork_buffer_claim(sendspin_t *ss) {
+  for (int i = 0; i < SS_ART_BUFFER_COUNT; i++) {
+    if (ss->artwork_buffers[i].state == 0) {
+      ss->artwork_buffers[i].state = 1;
+      return i;
+    }
+  }
+  return -1;
+}
+
+static void handle_artwork(sendspin_t *ss, int type, const u8 *p, u32 len) {
+  int channel = type - 8;
+  if (!ss->artwork_role) {
+    fatal(ss, "Artwork message without active role");
+    return;
+  }
+  if (len >= SS_ART_MAX_MESSAGE || len < 1) {
+    fatal(ss, "Artwork message has invalid size");
+    return;
+  }
+  u8 flags = p[0];
+  if ((flags & 0xFC) || (flags & 0x03) == 0x03) {
+    fatal(ss, "Artwork message has reserved flags");
+    return;
+  }
+
+  if (flags & 1) {
+    if (len != 1) {
+      fatal(ss, "Artwork cancel must be 2 bytes");
+      return;
+    }
+    if (ss->artwork_inflight && ss->artwork_channel == channel) {
+      if (ss->artwork_slot >= 0)
+        ss->artwork_buffers[ss->artwork_slot].state = 0;
+      ss->artwork_inflight = 0;
+      ss->artwork_slot = -1;
+      ss->artwork_received = ss->artwork_total = 0;
+    }
+    if (channel == 0) {
+      ss->artwork_epoch++;
+      ss->artwork_cancel_seq++;
+    }
+    return;
+  }
+
+  if (flags & 2) {
+    s64 server_ts, local_ts;
+    u32 total;
+    if (len != 13 || rd_be64(p + 1, &server_ts) < 0 ||
+        !client_time_checked(&ss->tf, server_ts, &local_ts)) {
+      fatal(ss, "Artwork announce has invalid header or timestamp");
+      return;
+    }
+    if (ss->artwork_inflight) {
+      fatal(ss, "Artwork announced while a transfer is active");
+      return;
+    }
+    total = rd_be32(p + 9);
+    if (total == 0) {
+      if (channel == 0) {
+        ss->artwork_clear_at_us = local_ts;
+        ss->artwork_clear_seq++;
+      }
+      return;
+    }
+
+    ss->artwork_inflight = 1;
+    ss->artwork_channel = channel;
+    ss->artwork_local_ts_us = local_ts;
+    ss->artwork_total = total;
+    ss->artwork_received = 0;
+    ss->artwork_slot = -1;
+    ss->artwork_drop = channel != 0 || total > SS_ART_MAX_IMAGE;
+    if (!ss->artwork_drop) {
+      ss->artwork_slot = artwork_buffer_claim(ss);
+      if (ss->artwork_slot < 0) ss->artwork_drop = 1;
+      else ss->artwork_buffers[ss->artwork_slot].epoch = ss->artwork_epoch;
+    }
+    if (ss->artwork_drop)
+      log_printf("artwork: dropping channel %d image (%lu bytes)",
+                 channel, (unsigned long)total);
+    return;
+  }
+
+  if (len <= 1 || !ss->artwork_inflight ||
+      ss->artwork_channel != channel) {
+    fatal(ss, "Artwork part without matching announce");
+    return;
+  }
+  u32 part_len = len - 1;
+  if (ss->artwork_received > ss->artwork_total ||
+      part_len > ss->artwork_total - ss->artwork_received) {
+    fatal(ss, "Artwork part exceeds announced size");
+    return;
+  }
+  if (!ss->artwork_drop && ss->artwork_slot >= 0)
+    memcpy(ss->artwork_buffers[ss->artwork_slot].data +
+           ss->artwork_received, p + 1, part_len);
+  ss->artwork_received += part_len;
+  if (ss->artwork_received == ss->artwork_total) {
+    if (!ss->artwork_drop && ss->artwork_slot >= 0) {
+      sendspin_art_buffer_t *buffer = &ss->artwork_buffers[ss->artwork_slot];
+      buffer->channel = channel;
+      buffer->local_ts_us = ss->artwork_local_ts_us;
+      buffer->len = ss->artwork_total;
+      buffer->state = 2;
+    }
+    ss->artwork_inflight = 0;
+    ss->artwork_slot = -1;
+    ss->artwork_received = ss->artwork_total = 0;
+    log_printf("artwork: channel %d transfer complete", channel);
+  }
+}
+
 static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
   memset(out, 0, sizeof *out);
   snprintf(out->title,  sizeof out->title,  "%s", jstr(m, "title", ""));
@@ -692,6 +906,47 @@ static void meta_from_json(sendspin_t *ss, const cJSON *m, meta_t *out) {
 }
 
 static void handle_server_state(sendspin_t *ss, const cJSON *p) {
+  const cJSON *controller = cJSON_GetObjectItem(p, "controller");
+  if (ss->controller_role && cJSON_IsObject(controller)) {
+    static const char *names[] = {
+      "play", "pause", "stop", "next", "previous", "volume", "mute",
+      "repeat_off", "repeat_one", "repeat_all", "shuffle", "unshuffle",
+      "switch", "seek", "seek_relative"
+    };
+    const cJSON *commands = cJSON_GetObjectItem(controller, "supported_commands");
+    const cJSON *item;
+    int supported = 0;
+    if (cJSON_IsArray(commands)) {
+      cJSON_ArrayForEach(item, commands) {
+        if (!cJSON_IsString(item)) continue;
+        for (int i = 0; i < (int)ARRAY_SIZE(names); i++)
+          if (!strcmp(item->valuestring, names[i]))
+            supported |= 1u << i;
+      }
+    }
+    s64 seek_max;
+    if ((supported & SS_CTL_MASK(SS_CTL_SEEK)) &&
+        (!jnum_read(controller, "seek_max_ms", &seek_max) || seek_max < 0)) {
+      supported &= ~SS_CTL_MASK(SS_CTL_SEEK);
+      log_printf("controller: server advertised seek without a valid maximum");
+    } else if (supported & SS_CTL_MASK(SS_CTL_SEEK)) {
+      ss->controller_seek_max_ms = seek_max;
+    }
+    int volume = jint(controller, "volume", ss->controller_volume);
+    if (volume >= 0 && volume <= 100) ss->controller_volume = volume;
+    else log_printf("controller: ignored out-of-range group volume");
+    const cJSON *muted = cJSON_GetObjectItem(controller, "muted");
+    if (cJSON_IsTrue(muted) || cJSON_IsFalse(muted))
+      ss->controller_muted = cJSON_IsTrue(muted);
+    const char *repeat = jstr(controller, "repeat", "");
+    if (!strcmp(repeat, "off")) ss->controller_repeat = 0;
+    else if (!strcmp(repeat, "one")) ss->controller_repeat = 1;
+    else if (!strcmp(repeat, "all")) ss->controller_repeat = 2;
+    const cJSON *shuffle = cJSON_GetObjectItem(controller, "shuffle");
+    if (cJSON_IsTrue(shuffle) || cJSON_IsFalse(shuffle))
+      ss->controller_shuffle = cJSON_IsTrue(shuffle);
+    ss->controller_supported = supported;
+  }
   const cJSON *m = cJSON_GetObjectItem(p, "metadata");
   if (!m) return;
   meta_t nm;
@@ -775,6 +1030,8 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON_AddItemToArray(roles, cJSON_CreateString("player@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("metadata@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("visualizer@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("controller@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("artwork@v1"));
       cJSON *sup = cJSON_AddObjectToObject(h, "player@v1_support");
       cJSON *fmts = cJSON_AddArrayToObject(sup, "supported_formats");
       for (int ch = 2; ch >= 1; ch--) {
@@ -886,7 +1143,7 @@ static void dispatch(sendspin_t *ss, int type, const u8 *buf, u32 len) {
   if (type == 0) handle_app(ss, buf, len);
   else if (type == 4) handle_audio(ss, buf, len);
   else if (type >= VIZ_T_LOUDNESS && type <= VIZ_T_PEAK) handle_viz(ss, type, buf, len);
-  /* artwork types 8-11 are no longer advertised; anything else is ignored */
+  else if (type >= 8 && type <= 11) handle_artwork(ss, type, buf, len);
 }
 
 static void on_binary(void *ctx, const u8 *data, u32 len) {
@@ -1009,8 +1266,26 @@ void *sendspin_thread(void *arg) {
   ss->client_init_raw = ss->server_init_raw = NULL;
   ss->clock_synced = 0; ss->player_active = 0;
   ss->meta_active = 0; ss->viz_role = 0; ss->clock_needed = 0;
+  ss->controller_role = 0; ss->controller_supported = 0;
+  ss->artwork_role = 0;
+  ss->artwork_epoch++;
+  ss->artwork_cancel_seq++;
+  ss->artwork_clear_seq++;
+  ss->artwork_clear_at_us = now_us();
+  ss->artwork_inflight = 0;
+  ss->artwork_drop = 0;
+  ss->artwork_slot = -1;
+  ss->artwork_channel = 0;
+  ss->artwork_total = ss->artwork_received = 0;
+  ss->artwork_local_ts_us = 0;
+  for (int i = 0; i < SS_ART_BUFFER_COUNT; i++)
+    ss->artwork_buffers[i].state = 0;
+  ss->controller_volume = -1; ss->controller_muted = 0;
+  ss->controller_repeat = 0; ss->controller_shuffle = 0;
+  ss->controller_seek_max_ms = -1;
   ss->rx_chunks = ss->drop_late = ss->drop_ahead = ss->drop_order = ss->drop_cap = 0;
   ss->cmd_volume = ss->cmd_mute = ss->cmd_delay = -1;
+  ss->cmd_controller = 0; ss->cmd_controller_arg = 0;
   memset(&ss->meta_cur, 0, sizeof ss->meta_cur);
   memset(&ss->meta_pend, 0, sizeof ss->meta_pend);
   ss->meta_seq++;
@@ -1059,6 +1334,12 @@ void *sendspin_thread(void *arg) {
     if (ss->cmd_delay >= 0) {
       int d = ss->cmd_delay; ss->cmd_delay = -1;
       if (ss->transport_up) apply_output_delay(ss, d, "Wiimote");
+    }
+    if (ss->cmd_controller) {
+      int command = ss->cmd_controller;
+      int arg = ss->cmd_controller_arg;
+      ss->cmd_controller = 0;
+      if (ss->transport_up) send_controller_command(ss, command, arg);
     }
     if (ss->cmd_state_refresh) {
         ss->cmd_state_refresh = 0;
@@ -1118,6 +1399,15 @@ void *sendspin_thread(void *arg) {
   viz_stream_end();
   ss->stream_active = 0; ss->player_active = 0;
   ss->clock_synced = 0; ss->clock_needed = 0; ss->viz_role = 0;
+  ss->controller_role = 0; ss->controller_supported = 0;
+  ss->artwork_role = 0;
+  ss->artwork_epoch++;
+  ss->artwork_cancel_seq++;
+  ss->artwork_inflight = 0;
+  ss->artwork_slot = -1;
+  for (int i = 0; i < SS_ART_BUFFER_COUNT; i++)
+    if (ss->artwork_buffers[i].state != 3)
+      ss->artwork_buffers[i].state = 0;
   free(ss->client_init_raw); free(ss->server_init_raw);
   ss->client_init_raw = ss->server_init_raw = NULL;
   if (!ss->fatal && !ss->stop_req) set_status(ss, "Disconnected");
@@ -1127,4 +1417,32 @@ void *sendspin_thread(void *arg) {
   ss->thread_done = 1;
   log_flush();
   return NULL;
+}
+
+int sendspin_art_take(sendspin_t *ss, int *slot, const u8 **data, u32 *len,
+                      int *channel, s64 *local_ts_us) {
+  if (!ss || !slot || !data || !len || !channel || !local_ts_us ||
+      !ss->artwork_role) return 0;
+  for (int i = 0; i < SS_ART_BUFFER_COUNT; i++) {
+    sendspin_art_buffer_t *buffer = &ss->artwork_buffers[i];
+    if (buffer->state != 2) continue;
+    if (buffer->epoch != ss->artwork_epoch || buffer->channel != 0) {
+      buffer->state = 0;
+      continue;
+    }
+    buffer->state = 3;
+    *slot = i;
+    *data = buffer->data;
+    *len = buffer->len;
+    *channel = buffer->channel;
+    *local_ts_us = buffer->local_ts_us;
+    return 1;
+  }
+  return 0;
+}
+
+void sendspin_art_release(sendspin_t *ss, int slot) {
+  if (!ss || slot < 0 || slot >= SS_ART_BUFFER_COUNT) return;
+  if (ss->artwork_buffers[slot].state == 3)
+    ss->artwork_buffers[slot].state = 0;
 }

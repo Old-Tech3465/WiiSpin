@@ -8,6 +8,8 @@
 #include "identity.h"
 #include "log.h"
 #include "ui.h"
+#include "ui_gx.h"
+#include "artwork_decode.h"
 #include "version.h"
 #include <console.h>
 #include <fat.h>
@@ -32,6 +34,12 @@ static u8 net_stack[NET_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static char ip_str[16] = "0.0.0.0";
 static char resolved_url[256] = "";
 static char discovery_info[96] = "manual";
+static u32 ui_art_current[ARTWORK_PREVIEW_PIXELS];
+static u32 ui_art_pending[ARTWORK_PREVIEW_PIXELS];
+static int ui_art_current_valid, ui_art_pending_valid, ui_art_clear_pending;
+static int ui_art_role_seen;
+static s64 ui_art_current_ts, ui_art_pending_ts, ui_art_clear_ts;
+static u32 ui_art_cancel_seq, ui_art_clear_seq;
 
 /* Main-thread identity saves are deferred until the network thread is down.
  * The network thread owns identity mutations while connected. config is main-only. */
@@ -47,6 +55,81 @@ static void flush_deferred_saves(void) {
   if (cfg_save_due) { cfg_save_due = 0; save_config(); }
 }
 
+static void ui_art_clear_current(s64 timestamp) {
+  if (timestamp < ui_art_current_ts) return;
+  ui_art_current_valid = 0;
+  ui_art_current_ts = timestamp;
+  ui_gx_clear_art();
+}
+
+static void ui_art_apply_pending(void) {
+  s64 now = now_us();
+  for (;;) {
+    int image_due = ui_art_pending_valid && ui_art_pending_ts <= now;
+    int clear_due = ui_art_clear_pending && ui_art_clear_ts <= now;
+    if (!image_due && !clear_due) break;
+    if (image_due && (!clear_due || ui_art_pending_ts <= ui_art_clear_ts)) {
+      if (ui_art_pending_ts >= ui_art_current_ts) {
+        memcpy(ui_art_current, ui_art_pending, sizeof ui_art_current);
+        ui_art_current_valid = 1;
+        ui_art_current_ts = ui_art_pending_ts;
+        ui_gx_set_art(ui_art_current, ARTWORK_PREVIEW_WIDTH,
+                      ARTWORK_PREVIEW_HEIGHT);
+      }
+      ui_art_pending_valid = 0;
+    } else {
+      ui_art_clear_current(ui_art_clear_ts);
+      ui_art_clear_pending = 0;
+    }
+  }
+}
+
+static void process_artwork(void) {
+  if (!ss.artwork_role) {
+    if (ui_art_role_seen || ui_art_current_valid || ui_art_pending_valid) {
+      ui_art_pending_valid = 0;
+      ui_art_clear_pending = 0;
+      ui_art_current_valid = 0;
+      ui_art_current_ts = 0;
+      ui_gx_clear_art();
+    }
+    ui_art_role_seen = 0;
+    ui_art_cancel_seq = ss.artwork_cancel_seq;
+    ui_art_clear_seq = ss.artwork_clear_seq;
+    return;
+  }
+  ui_art_role_seen = 1;
+
+  if (ui_art_cancel_seq != ss.artwork_cancel_seq) {
+    ui_art_cancel_seq = ss.artwork_cancel_seq;
+    ui_art_pending_valid = 0;
+    ui_art_clear_pending = 0;
+  }
+  if (ui_art_clear_seq != ss.artwork_clear_seq) {
+    ui_art_clear_seq = ss.artwork_clear_seq;
+    ui_art_clear_ts = ss.artwork_clear_at_us;
+    ui_art_clear_pending = 1;
+  }
+
+  for (;;) {
+    int slot, channel;
+    const u8 *data;
+    u32 len;
+    s64 timestamp;
+    if (!sendspin_art_take(&ss, &slot, &data, &len, &channel, &timestamp)) break;
+    if (channel == 0 &&
+        artwork_decode_preview(data, len, ui_art_pending,
+                               ARRAY_SIZE(ui_art_pending)) == 0) {
+      ui_art_pending_ts = timestamp;
+      ui_art_pending_valid = 1;
+    } else if (channel == 0) {
+      log_printf("artwork: decode failed: %s", artwork_decode_error());
+    }
+    sendspin_art_release(&ss, slot);
+  }
+  ui_art_apply_pending();
+}
+
 /* Edge detector only - no on-screen beat counter. */
 static u32 beat_seen;
 
@@ -59,13 +142,16 @@ typedef struct {
     int allow_unpaired, auto_reconnect, latency_us, viz_color, disc_light;
     int buffer_ms;
     int ui_theme;
+    int ui_mode;
+    int screen_sleep_min;
 } config_t;
 
 /* fallback_url ships empty: discovery first, then the user's own server.
  * A saved config.txt on the SD card always overrides this default. */
 static config_t cfg = {
     "auto", "", "Wii Player", 1, 1,
-      AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS, UI_THEME_GREEN
+      AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS,
+      UI_THEME_GREEN, UI_MODE_MODERN, 5
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -77,15 +163,19 @@ static void save_config(void) {
     "# server_url=auto -> mDNS, else TCP scan, else fallback_url\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
     "# ui_theme        -> green | amber | blue | mono\n"
+    "# ui_mode         -> modern | retro\n"
+    "# screen_sleep_min -> 0 = never, otherwise 1-60 minutes\n"
     "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
     "# disc_light      -> 1 fade the disc-slot LED in time with the beat.\n"
     "#                    Theme, spectrum colour and LED are in the B menu.\n"
     "server_url=%s\nfallback_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nbuffer_ms=%d\n"
-    "ui_theme=%s\nviz_color=%d\ndisc_light=%d\n",
+    "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n",
     cfg.url, cfg.fallback, cfg.name, cfg.allow_unpaired,
     cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
-    ui_theme_name(cfg.ui_theme), cfg.viz_color, cfg.disc_light) >= 0;
+    ui_theme_name(cfg.ui_theme), ui_mode_name(cfg.ui_mode),
+    cfg.viz_color, cfg.disc_light,
+    cfg.screen_sleep_min) >= 0;
   if (fclose(f) != 0) ok = 0;
   if (!ok) log_printf("config: failed while writing %s", CFG_PATH);
 }
@@ -148,14 +238,24 @@ static void load_config(void) {
     else if (!strcmp(k, "latency_us")) config_int(v, &cfg.latency_us, k);
     else if (!strcmp(k, "buffer_ms")) config_int(v, &cfg.buffer_ms, k);
     else if (!strcmp(k, "ui_theme")) cfg.ui_theme = ui_theme_parse(v);
+    else if (!strcmp(k, "ui_mode")) {
+      int mode = ui_mode_parse(v);
+      if (mode < 0)
+        log_printf("config: invalid ui_mode; keeping the previous value");
+      else
+        cfg.ui_mode = mode;
+    }
     else if (!strcmp(k, "viz_color")) config_bool(v, &cfg.viz_color, k);
     else if (!strcmp(k, "disc_light")) config_bool(v, &cfg.disc_light, k);
+    else if (!strcmp(k, "screen_sleep_min")) config_int(v, &cfg.screen_sleep_min, k);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
   if (cfg.buffer_ms < AUDIO_BUF_MIN_MS) cfg.buffer_ms = AUDIO_BUF_MIN_MS;
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
+  if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
+  if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
 }
 
 static u32 stack_free_bytes(void) {
@@ -348,6 +448,50 @@ static void do_buffer(int delta, char *msg, size_t cap, s64 *until) {
     *until = now_us() + 3000000;
 }
 
+static void do_screen_sleep(int delta, char *msg, size_t cap, s64 *until) {
+  int minutes = cfg.screen_sleep_min + delta;
+  if (minutes < 0) minutes = 0;
+  if (minutes > 60) minutes = 60;
+  if (minutes == cfg.screen_sleep_min) return;
+  cfg.screen_sleep_min = minutes;
+  cfg_save_defer();
+  if (minutes)
+    snprintf(msg, cap, "Screen sleep after %d minute%s",
+             minutes, minutes == 1 ? "" : "s");
+  else
+    snprintf(msg, cap, "Screen sleep disabled");
+  *until = now_us() + 2000000;
+}
+
+static int edit_config_string(const char *title, char *value, size_t cap,
+                              int required, char *msg, size_t msg_cap,
+                              s64 *until) {
+  char old[256];
+  if (cap > sizeof old) return 0;
+  snprintf(old, sizeof old, "%s", value);
+  int rc = ui_edit_text(title, value, cap, cfg.screen_sleep_min);
+  if (rc <= 0) return 0;
+  if (required && !value[0]) {
+    snprintf(value, cap, "%s", old);
+    snprintf(msg, msg_cap, "%s cannot be empty", title);
+    *until = now_us() + 3000000;
+    return 0;
+  }
+  if (!strcmp(old, value)) return 0;
+  cfg_save_defer();
+  return 1;
+}
+
+static void request_reconnect(int *manual, s64 *next_try) {
+  *manual = 1;
+  if (!ss.thread_done) {
+    ss.stop_req = 1;
+    *next_try = 0;
+  } else {
+    *next_try = now_us();
+  }
+}
+
 static void do_theme(int dir, char *msg, size_t cap, s64 *until) {
   int t = (ui_theme_get() + dir + UI_THEME_COUNT) % UI_THEME_COUNT;
   ui_set_theme(t);
@@ -356,6 +500,22 @@ static void do_theme(int dir, char *msg, size_t cap, s64 *until) {
   ui_clear();
   log_printf("ui theme -> %s", ui_theme_name(t));
   snprintf(msg, cap, "Theme: %s", ui_theme_name(t));
+  *until = now_us() + 2000000;
+}
+
+static void do_ui_mode(int dir, char *msg, size_t cap, s64 *until) {
+  int mode = (ui_mode_get() + dir + UI_MODE_COUNT) % UI_MODE_COUNT;
+  if (ui_set_mode(mode) < 0) {
+    log_printf("ui: modern mode requested but GX initialization is unavailable");
+    snprintf(msg, cap, "Modern UI unavailable; staying in Retro mode");
+    *until = now_us() + 3000000;
+    return;
+  }
+  cfg.ui_mode = mode;
+  cfg_save_defer();
+  ui_clear();
+  log_printf("ui mode -> %s", ui_mode_name(mode));
+  snprintf(msg, cap, "UI mode: %s", ui_mode_name(mode));
   *until = now_us() + 2000000;
 }
 
@@ -406,9 +566,9 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
   log_printf("USER STATS: led_built=%d led_ready=%d led_on=%d url=%s dly=%d lat=%d",
     disc_led_available(), disc_led_ready(), disc_led_enabled(),
     resolved_url, ss.output_delay_ms, audio_get_latency_us());
-  log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s",
+  log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s mode=%s art=%d",
     ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged,
-    ui_theme_name(ui_theme_get()));
+    ui_theme_name(ui_theme_get()), ui_mode_name(ui_mode_get()), ss.artwork_role);
   log_printf("USER STATS: stk=%lu heap=%lu",
     (unsigned long)stack_free_bytes(),
     (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
@@ -445,10 +605,20 @@ int main(void) {
   load_config();
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
-  log_printf("build %s: six-digit pairing, menu UI, colour themes", WIISPIN_VERSION);
-  log_printf("config: url=%s latency_us=%d ui_theme=%s viz_color=%d disc_light=%d",
+  if (ui_gx_init(rmode, xfb) < 0) {
+    log_printf("ui: GX initialization failed; using Retro mode");
+    cfg.ui_mode = UI_MODE_RETRO;
+  }
+  if (ui_set_mode(cfg.ui_mode) < 0) {
+    log_printf("ui: requested mode unavailable; using Retro mode");
+    cfg.ui_mode = UI_MODE_RETRO;
+    ui_set_mode(UI_MODE_RETRO);
+  }
+  log_printf("build %s: modern/retro UI, artwork, controller, pairing",
+             WIISPIN_VERSION);
+  log_printf("config: url=%s latency_us=%d ui_theme=%s ui_mode=%s viz_color=%d disc_light=%d",
              cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
-             cfg.viz_color, cfg.disc_light);
+             ui_mode_name(cfg.ui_mode), cfg.viz_color, cfg.disc_light);
 
   if (cfg.disc_light && disc_led_available()) disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
@@ -508,6 +678,8 @@ int main(void) {
   u32 heap_free = 0, stk = NET_STACK_SZ;
   char msg[120] = "";
   s64 msg_until = 0;
+  s64 last_activity_us = now_us();
+  int screen_sleeping = 0;
   viz_view_t vv; memset(&vv, 0, sizeof vv);
 
   for (;;) {
@@ -515,7 +687,18 @@ int main(void) {
     u32 down = WPAD_ButtonsDown(0);
     int dirty = 0;
 
-    u32 act = ui_input(down, ss.pair.code_packed);
+    if (down) {
+      last_activity_us = now_us();
+      if (screen_sleeping) {
+        VIDEO_SetBlack(FALSE);
+        VIDEO_Flush();
+        screen_sleeping = 0;
+        ui_clear();
+        dirty = 1;
+      }
+    }
+
+    u32 act = ui_input(down, ss.pair.code_packed, &ss);
     if (act & UI_DIRTY) dirty = 1;
     if (act & UI_EXIT) { user_exit = 1; ss.stop_req = 1; log_printf("HOME pressed"); }
     if (act & UI_VOL_UP)   { do_volume(5, msg, sizeof msg, &msg_until); dirty = 1; }
@@ -527,8 +710,63 @@ int main(void) {
     if (act & UI_LAT_DOWN) { do_latency(-250, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_BUF_UP)   { do_buffer(AUDIO_BUF_STEP_MS, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_BUF_DOWN) { do_buffer(-AUDIO_BUF_STEP_MS, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_SLEEP_UP)   { do_screen_sleep(1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_SLEEP_DOWN) { do_screen_sleep(-1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_TOGGLE_UNPAIRED) {
+      cfg.allow_unpaired = !cfg.allow_unpaired;
+      cfg_save_defer();
+      snprintf(msg, sizeof msg, "Unpaired playback %s",
+               cfg.allow_unpaired ? "allowed" : "disabled");
+      msg_until = now_us() + 2500000;
+      request_reconnect(&manual, &next_try);
+      dirty = 1;
+    }
+    if (act & UI_TOGGLE_RECONNECT) {
+      cfg.auto_reconnect = !cfg.auto_reconnect;
+      cfg_save_defer();
+      snprintf(msg, sizeof msg, "Automatic reconnect %s",
+               cfg.auto_reconnect ? "enabled" : "disabled");
+      msg_until = now_us() + 2500000;
+      dirty = 1;
+    }
+    if (act & UI_EDIT_URL) {
+      dirty = 1;
+      int changed = edit_config_string("SERVER URL", cfg.url, sizeof cfg.url, 1,
+                                       msg, sizeof msg, &msg_until);
+      last_activity_us = now_us();
+      if (changed) {
+        snprintf(msg, sizeof msg, "Server URL saved; reconnecting");
+        msg_until = now_us() + 3000000;
+        request_reconnect(&manual, &next_try);
+      }
+    }
+    if (act & UI_EDIT_FALLBACK) {
+      dirty = 1;
+      int changed = edit_config_string("FALLBACK URL", cfg.fallback,
+                                       sizeof cfg.fallback, 0,
+                                       msg, sizeof msg, &msg_until);
+      last_activity_us = now_us();
+      if (changed) {
+        snprintf(msg, sizeof msg, "Fallback URL saved; reconnecting");
+        msg_until = now_us() + 3000000;
+        request_reconnect(&manual, &next_try);
+      }
+    }
+    if (act & UI_EDIT_NAME) {
+      dirty = 1;
+      int changed = edit_config_string("PLAYER NAME", cfg.name, sizeof cfg.name, 1,
+                                       msg, sizeof msg, &msg_until);
+      last_activity_us = now_us();
+      if (changed) {
+        snprintf(msg, sizeof msg, "Player name saved; reconnecting");
+        msg_until = now_us() + 3000000;
+        request_reconnect(&manual, &next_try);
+      }
+    }
     if (act & UI_THEME_NEXT) { do_theme(1, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_THEME_PREV) { do_theme(-1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_MODE_NEXT) { do_ui_mode(1, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_MODE_PREV) { do_ui_mode(-1, msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_VIZ_TOGGLE) { do_viz_color(msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_LED_TOGGLE) { do_led_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_LED_TEST) {
@@ -540,12 +778,18 @@ int main(void) {
     }
     if (act & UI_PAIR_TOGGLE) { do_pair_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_STATS) { do_stats(&vv, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_CONTROLLER) {
+      int command, argument;
+      if (ui_controller_take(&command, &argument)) {
+        ss.cmd_controller_arg = argument;
+        ss.cmd_controller = command;
+      }
+      dirty = 1;
+    }
     if (act & UI_RECONNECT) {
       log_printf("manual reconnect requested");
-      manual = 1;
       ui_close_menu();
-      if (!ss.thread_done) { ss.stop_req = 1; next_try = 0; }
-      else next_try = now_us();
+      request_reconnect(&manual, &next_try);
       dirty = 1;
     }
 
@@ -587,6 +831,16 @@ int main(void) {
     }
     if (cfg_save_due && now_us() >= cfg_save_due) { cfg_save_due = 0; save_config(); }
 
+    if (!screen_sleeping && cfg.screen_sleep_min > 0 &&
+        now_us() - last_activity_us >= (s64)cfg.screen_sleep_min * 60000000) {
+      VIDEO_SetBlack(TRUE);
+      VIDEO_Flush();
+      screen_sleeping = 1;
+      log_printf("display: sleeping after %d minutes of inactivity",
+                 cfg.screen_sleep_min);
+    }
+
+    process_artwork();
     log_pump();
 
     if ((frame % 3) == 0) {
@@ -602,14 +856,19 @@ int main(void) {
       if (!pair_hold) ui_draw_live(&vv, ss.pair.code_packed);
     }
 
-    if (dirty || (frame % 15) == 0) {
+    if (dirty || (ui_mode_is_modern() && (frame % 3) == 0) ||
+        (frame % 15) == 0) {
       audio_stats_t as; audio_get_stats(&as);
       heap_free = (u32)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo());
       if (heap_free < heap_low) heap_low = heap_free;
       stk = ss.thread_done ? stack_low : stack_free_bytes();
       if (stk < stack_low) stack_low = stk;
-      if (as.dma_calls == last_dma && ss.state == SS_READY)
-        log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
+      static s64 next_dma_check_us, next_heartbeat_us;
+      if (!next_dma_check_us || now_us() >= next_dma_check_us) {
+        if (as.dma_calls == last_dma && ss.state == SS_READY)
+          log_printf("WARN: audio DMA stalled at %lu", (unsigned long)as.dma_calls);
+        next_dma_check_us = now_us() + 1000000;
+      }
       last_dma = as.dma_calls;
       if (pair_hold) audio_set_gain(0, 1);
 
@@ -630,21 +889,25 @@ int main(void) {
       ui_view_t view;
       memset(&view, 0, sizeof view);
       view.ss = &ss; view.id = &id; view.vv = &vv; view.as = &as;
-      view.url = resolved_url; view.discovery = discovery_info;
+      view.url = cfg.url; view.fallback = cfg.fallback;
+      view.player_name = cfg.name; view.discovery = discovery_info;
       view.ip = ip_str; view.msg = line;
       view.heap_free = heap_free; view.heap_low = heap_low; view.stack_free = stk;
       view.latency_us = cfg.latency_us;
       view.buffer_ms = cfg.buffer_ms;
       view.viz_color = cfg.viz_color; view.disc_light = cfg.disc_light;
+      view.screen_sleep_min = cfg.screen_sleep_min;
+      view.allow_unpaired = cfg.allow_unpaired;
+      view.auto_reconnect = cfg.auto_reconnect;
       view.pair_hold = pair_hold;
       view.reconnecting = reconnecting; view.attempts = attempts;
       view.disconnected = ss.thread_done && !user_exit;
       view.reconnect_secs = reconnecting
         ? (next_try - now_us() + 999999) / 1000000 : 0;
-      ui_draw(&view);
+      if (!screen_sleeping) ui_draw(&view);
 
-      static u32 hb;
-      if ((hb++ % 4) == 0)
+      if (!next_heartbeat_us || now_us() >= next_heartbeat_us) {
+        next_heartbeat_us = now_us() + 1000000;
         log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d",
           ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
           (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
@@ -655,6 +918,7 @@ int main(void) {
           (unsigned long)vv.rx, (unsigned long)vv.late,
           disc_led_available(), disc_led_enabled(),
           ss.pair.ui_window, ss.pair.ui_state);
+      }
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
     }

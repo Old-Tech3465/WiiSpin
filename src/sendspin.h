@@ -9,6 +9,31 @@
 
 enum { SS_CONNECTING, SS_HANDSHAKE, SS_CONNECTED, SS_READY, SS_DONE, SS_FAILED };
 
+enum {
+    SS_CTL_PLAY = 1,
+    SS_CTL_PAUSE,
+    SS_CTL_STOP,
+    SS_CTL_NEXT,
+    SS_CTL_PREVIOUS,
+    SS_CTL_VOLUME,
+    SS_CTL_MUTE,
+    SS_CTL_REPEAT_OFF,
+    SS_CTL_REPEAT_ONE,
+    SS_CTL_REPEAT_ALL,
+    SS_CTL_SHUFFLE,
+    SS_CTL_UNSHUFFLE,
+    SS_CTL_SWITCH,
+    SS_CTL_SEEK,
+    SS_CTL_SEEK_RELATIVE
+};
+
+#define SS_CTL_MASK(cmd) (1u << ((cmd) - 1))
+
+#define SS_ART_CHANNELS 4
+#define SS_ART_BUFFER_COUNT 2
+#define SS_ART_MAX_IMAGE (128 * 1024)
+#define SS_ART_MAX_MESSAGE 65519
+
 typedef struct {
     char title[96], artist[96], album[96];
     int year, track;
@@ -20,6 +45,14 @@ typedef struct {
 } meta_t;
 
 typedef struct {
+    volatile int state;
+    int channel;
+    s64 local_ts_us;
+    u32 len, epoch;
+    u8 data[SS_ART_MAX_IMAGE];
+} sendspin_art_buffer_t;
+
+typedef struct {
     /* config */
     char url[256], name[64];
     int allow_unpaired;
@@ -29,11 +62,18 @@ typedef struct {
     volatile int state, thread_done, stop_req;
     volatile int volume, muted, output_delay_ms;
     volatile int clock_synced, player_active, meta_active, viz_role;
+    volatile int controller_role, controller_supported, artwork_role;
+    volatile int controller_volume, controller_muted;
+    volatile int controller_repeat, controller_shuffle;
+    volatile s64 controller_seek_max_ms;
     volatile int clock_needed;
     volatile s64 clock_offset_us, clock_error_us, clock_drift_ppm;
     volatile u32 rx_chunks, drop_late, drop_ahead, drop_order, drop_cap;
     volatile u32 status_seq, meta_seq;
     volatile int cmd_volume, cmd_mute, cmd_delay;
+    volatile int cmd_controller, cmd_controller_arg;
+    volatile u32 artwork_epoch, artwork_cancel_seq, artwork_clear_seq;
+    volatile s64 artwork_clear_at_us;
 
     /* Pairing gestures: main thread sets, net thread consumes. */
     volatile int cmd_pair_open, cmd_pair_cancel;
@@ -63,6 +103,10 @@ typedef struct {
     s64 outstanding_tx, best_off, best_err, best_t, next_burst_us;
     int burst_n, have_best;
     int stream_active, stream_ch; s64 last_ts;
+    int artwork_inflight, artwork_drop, artwork_slot, artwork_channel;
+    u32 artwork_total, artwork_received;
+    s64 artwork_local_ts_us;
+    sendspin_art_buffer_t artwork_buffers[SS_ART_BUFFER_COUNT];
 
     /* pending_psk is staged by either pairing flow and persisted only when the
      * server acknowledges. pairing_pending/deadline drive the pairing_psk
@@ -77,4 +121,7 @@ typedef struct {
 
 void *sendspin_thread(void *arg);
 s64 sendspin_position_ms(const sendspin_t *ss);
+int sendspin_art_take(sendspin_t *ss, int *slot, const u8 **data, u32 *len,
+                      int *channel, s64 *local_ts_us);
+void sendspin_art_release(sendspin_t *ss, int slot);
 #endif

@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Added a GX-rendered Modern interface while retaining the original Retro
+  console UI. Added selectable mode and colour themes, a blurred Sendspin
+  album-art background, and an Appearance setting to switch modes.
+- Negotiated `artwork@v1`, validated and reassembled bounded image transfers,
+  and decoded 128×128 album images for the Modern background.
+- Added an adjustable screen-sleep timeout in the Appearance menu. The display
+  goes black after inactivity and wakes on Wiimote input without interrupting
+  playback; the timeout is saved in `config.txt`.
+- Added an on-screen keyboard for the server URL, fallback URL, and player
+  name, plus menu toggles for unpaired playback and automatic reconnection.
+  Edited connection settings reconnect so they take effect.
+- Negotiated `controller@v1` and added playback, seek, group volume/mute,
+  repeat, shuffle, and group-switch commands, gated by the server's advertised
+  supported-command list.
+
 ## v1.7.0 — 2026-12-01
 
 - Reconnects now join the previous network thread before reusing its shared
