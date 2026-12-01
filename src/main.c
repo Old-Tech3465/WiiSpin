@@ -713,6 +713,8 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
 int main(void) {
   VIDEO_Init();
   WPAD_Init();
+  WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
+  WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
   rmode = VIDEO_GetPreferredMode(NULL);
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
   CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
