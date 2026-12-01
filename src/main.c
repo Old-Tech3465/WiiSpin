@@ -479,11 +479,15 @@ static int edit_config_string(const char *title, char *value, size_t cap,
   if (rc <= 0) return 0;
   int url_prefix_only = title && !strcmp(title, "SERVER URL") &&
                         !strcmp(value, "ws://");
-  if (required && (!value[0] || url_prefix_only)) {
+  int url_placeholder = title && !strcmp(title, "SERVER URL") &&
+                        strchr(value, '*') != NULL;
+  if (required && (!value[0] || url_prefix_only || url_placeholder)) {
     int empty = !value[0];
     snprintf(value, cap, "%s", old);
     if (empty)
       snprintf(msg, msg_cap, "%s cannot be empty", title);
+    else if (url_placeholder)
+      snprintf(msg, msg_cap, "Replace * with the Music Assistant server IP");
     else
       snprintf(msg, msg_cap, "Enter a host after ws://");
     *until = now_us() + 3000000;

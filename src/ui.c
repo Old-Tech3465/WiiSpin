@@ -54,14 +54,15 @@ static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 static int menu_open, page, sel;
 static int home_menu;
+static int dash_focus = 1;
 static int pending_controller_command, pending_controller_arg;
 static const char *text_keys[7][8] = {
     {"q", "w", "e", "r", "t", "7", "8", "9"},
     {"y", "u", "i", "o", "p", "4", "5", "6"},
     {"a", "s", "d", "f", "g", "1", "2", "3"},
-    {"h", "j", "k", "l", "-", "@", ".", "0"},
-    {"z", "x", "c", "v", "b", "/", ":", "_"},
-    {"n", "m", "?", "!", "=", "&", "+", "space"},
+    {"h", "j", "k", "l", "z", "@", ".", "0"},
+    {"x", "c", "v", "b", "n", "/", ":", "_"},
+    {"m", "-", "?", "!", "=", "&", "+", "space"},
     {"SHIFT", "CLEAR", "DEL", "SAVE", "[", "]", "#", "%"}
 };
 
@@ -71,6 +72,7 @@ static void draw_pointer_gx(int x, int y) {
     for (int row = 0; row < 16; row++) {
         int px = x + left[row], py = y + row;
         int w = width[row];
+        ui_gx_fill(px + 2, py + 2, w, 1, 0x000000A0);
         ui_gx_fill(px, py, w, 1, 0x000000FF);
         if (w > 2)
             ui_gx_fill(px + 1, py, w - 2, 1, 0xFFFFFFFF);
@@ -251,13 +253,20 @@ void ui_init(int t, int vc) {
     viz_color = vc ? 1 : 0;
     menu_open = page = sel = 0;
     home_menu = 0;
+    dash_focus = 1;
 }
 
-void ui_close_menu(void) { menu_open = 0; page = PAGE_ROOT; sel = 0; }
+void ui_close_menu(void) {
+    menu_open = 0;
+    page = PAGE_ROOT;
+    sel = 0;
+    dash_focus = 1;
+}
 void ui_open_server_setup(void) {
     menu_open = 1;
     page = PAGE_SERVER;
     sel = 0;
+    dash_focus = 3;
 }
 
 /* ---- shared helpers ---- */
@@ -366,7 +375,7 @@ static void draw_player(const ui_view_t *v) {
         for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
         blank(23);
     }
-    rowc(24, MUT, "  UP play DOWN pause LEFT prev RIGHT next   B menu   HOME menu");
+    rowc(24, MUT, "  B setup   HOME exit menu   Use Setup > Playback Controls");
 }
 
 /* ---- menu ---- */
@@ -628,9 +637,9 @@ static void draw_menu(const ui_view_t *v) {
         }
     } else if (page == PAGE_SERVER) {
         if (r_info1 > last && r_info1 <= content_last)
-            box_row(r_info1, MUT, "  A edits text or toggles options.");
+            box_row(r_info1, MUT, "  Default URL: ws://****:8927/sendspin");
         if (r_info2 > last && r_info2 <= content_last)
-            box_row(r_info2, MUT, "  Enter the Sendspin WebSocket URL to connect.");
+            box_row(r_info2, MUT, "  Replace **** with the Music Assistant server IP.");
     } else if (page == PAGE_PLAYBACK) {
         if (r_info1 > last && r_info1 <= content_last)
             box_row(r_info1, MUT, "  Uses controller@v1 when active and supported.");
@@ -744,7 +753,7 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     if (command == SS_CTL_PLAY) {
         for (int dy = -7; dy <= 7; dy++) {
             int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
-            ui_gx_fill(cx + 8 - width + 1, cy + dy, width, 1, color);
+            ui_gx_fill(cx + 7 - width + 1, cy + dy, width, 1, color);
         }
         return;
     }
@@ -755,7 +764,7 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
         if (previous)
             ui_gx_fill(cx + 6 - width + 1, cy + dy, width, 1, color);
         else
-            ui_gx_fill(cx - 8, cy + dy, width, 1, color);
+            ui_gx_fill(cx + 7 - width + 1, cy + dy, width, 1, color);
     }
     ui_gx_fill(previous ? cx + 9 : cx - 10, cy - 8, 2, 16, color);
 }
@@ -816,10 +825,12 @@ static void draw_player_gx(const ui_view_t *v) {
         int cy = DASH_CONTROLS_Y + 18;
         int dx = v->pointer_x - cx, dy = v->pointer_y - cy;
         int hovered = v->pointer_valid && dx * dx + dy * dy <= 24 * 24;
+        int focused = dash_focus == i;
         int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
         u32 fill = hovered ? (enabled ? 0x315A47E0 : 0x303030B0)
                            : (enabled ? 0x000000C0 : 0x00000080);
         u32 icon = enabled ? 0xFFFFFFFF : 0x909090FF;
+        if (focused) ui_gx_circle(cx, cy, 27, accent);
         ui_gx_circle(cx, cy, 23, fill);
         draw_transport_icon(controls[i], cx, cy, icon);
     }
@@ -827,7 +838,7 @@ static void draw_player_gx(const ui_view_t *v) {
         v->pointer_x >= DASH_MENU_X && v->pointer_x < DASH_MENU_X + 68 &&
         v->pointer_y >= DASH_MENU_Y && v->pointer_y < DASH_MENU_Y + 30;
     ui_gx_fill(DASH_MENU_X, DASH_MENU_Y, 68, 30,
-               menu_hovered ? 0x315A47C0 : 0x00000080);
+               (menu_hovered || dash_focus == 3) ? 0x315A47E0 : 0x00000080);
     ui_gx_text(DASH_MENU_X + 9, DASH_MENU_Y + 8, 14, 0xFFFFFFFF, "MENU");
 
     snprintf(line, sizeof line, "GROUP  %.32s", dash(ss->group_name));
@@ -856,7 +867,7 @@ static void draw_player_gx(const ui_view_t *v) {
         gx_text_limited(34, 440, 13, accent, v->msg, 570);
     else
         ui_gx_text(34, 440, 13, 0xD1D8DFFF,
-                   "UP PLAY  DOWN PAUSE  LEFT PREV  RIGHT NEXT  B MENU");
+                   "ARROWS MOVE  A SELECT  UP MENU  B SETUP");
     if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
@@ -899,6 +910,9 @@ static void draw_menu_gx(const ui_view_t *v) {
 
     if (v->msg && v->msg[0])
         gx_text_limited(24, 414, 16, accent, v->msg, 590);
+    else if (page == PAGE_SERVER)
+        ui_gx_text(24, 414, 14, 0xA9B6C2FF,
+                   "DEFAULT URL: ws://****:8927/sendspin  (replace **** with server IP)");
     else if (page == PAGE_PLAYBACK)
         ui_gx_text(24, 414, 15, 0xA9B6C2FF, "LEFT/RIGHT ADJUSTS THE SELECTED CONTROL");
     else
@@ -1070,6 +1084,22 @@ void ui_draw_live(const viz_view_t *v, u32 code_packed) {
 }
 
 /* ---- input ---- */
+static u32 activate_dash_control(int control, const sendspin_t *ss) {
+    int command;
+    if (control == 0) command = SS_CTL_PREVIOUS;
+    else if (control == 1)
+        command = !strcmp(ss->playback_state, "playing")
+            ? SS_CTL_PAUSE : SS_CTL_PLAY;
+    else command = SS_CTL_NEXT;
+
+    if (ss->controller_supported & SS_CTL_MASK(command)) {
+        pending_controller_command = command;
+        pending_controller_arg = 0;
+        return UI_CONTROLLER | UI_DIRTY;
+    }
+    return UI_DIRTY;
+}
+
 u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
              int pointer_valid, int pointer_x, int pointer_y) {
     u32 a = UI_NONE;
@@ -1086,6 +1116,7 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
                 home_menu = 0;
                 return UI_EXIT | UI_DIRTY;
             }
+            return UI_NONE;
         }
         if (down & WPAD_BUTTON_A) {
             home_menu = 0;
@@ -1112,25 +1143,13 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
     }
 
     if (!menu_open) {
-        int command = 0;
-        if (down & WPAD_BUTTON_UP) command = SS_CTL_PLAY;
-        else if (down & WPAD_BUTTON_DOWN) command = SS_CTL_PAUSE;
-        else if (down & WPAD_BUTTON_LEFT) command = SS_CTL_PREVIOUS;
-        else if (down & WPAD_BUTTON_RIGHT) command = SS_CTL_NEXT;
-        if (command) {
-            if (ss->controller_supported & SS_CTL_MASK(command)) {
-                pending_controller_command = command;
-                pending_controller_arg = 0;
-                a |= UI_CONTROLLER | UI_DIRTY;
-            }
-            return a;
-        }
         if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
             pointer_x >= DASH_MENU_X && pointer_x < DASH_MENU_X + 68 &&
             pointer_y >= DASH_MENU_Y && pointer_y < DASH_MENU_Y + 30) {
             menu_open = 1;
             page = PAGE_ROOT;
             sel = 0;
+            dash_focus = 3;
             return UI_DIRTY;
         }
         int dy = pointer_y - (DASH_CONTROLS_Y + 18);
@@ -1145,22 +1164,43 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
             }
         }
         if (control >= 0) {
-            int command = 0;
-            if (control == 0) command = SS_CTL_PREVIOUS;
-            else if (control == 1)
-                command = !strcmp(ss->playback_state, "playing")
-                    ? SS_CTL_PAUSE : SS_CTL_PLAY;
-            else command = SS_CTL_NEXT;
-            if (command &&
-                (ss->controller_supported & SS_CTL_MASK(command))) {
-                pending_controller_command = command;
-                pending_controller_arg = 0;
-                a |= UI_CONTROLLER;
+            dash_focus = control;
+            return activate_dash_control(control, ss);
+        }
+        if (ui_mode_is_modern()) {
+            if (down & WPAD_BUTTON_UP) {
+                dash_focus = 3;
+                return a | UI_DIRTY;
             }
-            return a | UI_DIRTY;
+            if (down & WPAD_BUTTON_DOWN) {
+                if (dash_focus == 3) dash_focus = 1;
+                return a | UI_DIRTY;
+            }
+            if (down & WPAD_BUTTON_LEFT) {
+                if (dash_focus < 3 && dash_focus > 0) {
+                    dash_focus--;
+                    return a | UI_DIRTY;
+                }
+            }
+            if (down & WPAD_BUTTON_RIGHT) {
+                if (dash_focus < 2) {
+                    dash_focus++;
+                    return a | UI_DIRTY;
+                }
+            }
+            if (down & WPAD_BUTTON_A) {
+                if (dash_focus == 3) {
+                    menu_open = 1;
+                    page = PAGE_ROOT;
+                    sel = 0;
+                    return a | UI_DIRTY;
+                }
+                return a | activate_dash_control(dash_focus, ss);
+            }
         }
         if (down & WPAD_BUTTON_B) {
             menu_open = 1; page = PAGE_ROOT; sel = 0;
+            dash_focus = 3;
             a |= UI_DIRTY;
         }
         return a;
@@ -1172,7 +1212,10 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
         if ((down & WPAD_BUTTON_A) && pointer_x >= DASH_MENU_X &&
             pointer_x < DASH_MENU_X + 68 && pointer_y >= DASH_MENU_Y &&
             pointer_y < DASH_MENU_Y + 30) {
-            if (page == PAGE_ROOT) menu_open = 0;
+            if (page == PAGE_ROOT) {
+                menu_open = 0;
+                dash_focus = 3;
+            }
             else { page = PAGE_ROOT; sel = 0; }
             return a | UI_DIRTY;
         }
@@ -1321,9 +1364,12 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
     s64 last_activity_us = now_us();
     if (!value || cap < 2 || cap > sizeof edit) return -1;
     snprintf(edit, sizeof edit, "%s", value);
-    if (!edit[0] && title && !strcasecmp(title, "SERVER URL"))
-        snprintf(edit, sizeof edit, "ws://");
-    cursor = strlen(edit);
+    if (!edit[0] && title && !strcasecmp(title, "SERVER URL")) {
+        snprintf(edit, sizeof edit, "ws://****:8927/sendspin");
+        cursor = strlen("ws://****");
+    } else {
+        cursor = strlen(edit);
+    }
 
     for (;;) {
         if (redraw) {

@@ -136,7 +136,10 @@ select a key with the pointer in Modern mode, or use the arrow keys in either
 mode, then press **A**. **+ / −** move the caret, **B** deletes before it, and
 **HOME** opens Save/Discard. The Modern keyboard puts a 3×3 number pad on the
 right; the Retro keyboard uses the same layout with arrow-key selection. A
-blank server URL starts with `ws://`.
+blank server URL starts as `ws://****:8927/sendspin`; delete the four `*`
+characters and enter the Music Assistant server IP. On the Modern player,
+arrow keys move focus between the transport buttons and Menu; **A** activates
+the focused item.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
