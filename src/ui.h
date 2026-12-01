@@ -6,8 +6,8 @@
 #include "audio.h"
 #include "viz.h"
 
-/* Themes share their accent across both renderers; Retro keeps a black
- * console background while Modern uses a theme-tinted background. */
+/* Themes share their accent across both renderers. Modern uses blurred
+ * artwork when available and black otherwise; Retro uses a black background. */
 enum {
     UI_THEME_GREEN = 0,
     UI_THEME_AMBER,
@@ -87,7 +87,7 @@ int  ui_theme_parse(const char *name);
 void ui_set_viz_color(int on);
 
 /* code_packed is ss.pair.code_packed: while a code is live the only keys
- * that do anything are volume, mute, B (cancel pairing) and HOME. */
+ * that do anything are volume, mute, A/B (cancel pairing) and HOME. */
 u32  ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
               int pointer_valid, int pointer_x, int pointer_y);
 void ui_close_menu(void);

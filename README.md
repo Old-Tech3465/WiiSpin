@@ -13,9 +13,6 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 > then reviewed, built and run on two real Wiis by me (Theo). It is not certified,
 > audited, or official anything — use it at your own risk.
 >
-> The Unreleased Modern UI and artwork changes have not yet been built in CI or
-> tested on real hardware.
->
 > **Not tested on Wii U (vWii).** It might work, it might not.
 >
 > **Dolphin should run it**, but there's no slot LED in an emulator — and if you're
@@ -30,7 +27,7 @@ original text-console interface. This is a Retro-mode character mock-up, not a
 screenshot:
 
 ```text
-  WiiSpin 1.7.0                                           [B] Menu
+  WiiSpin 1.8.0                                           [B] Menu
   ------------------------------------------------------------------------
   NOW PLAYING
     Title     Orinoco Flow (Sail Away)
@@ -111,9 +108,9 @@ optional. Changes made in the UI are saved to this file automatically.
 |---|---|---|
 | **+ / −** | Volume ±5 % | same |
 | **1** | Mute | same |
-| **A / B** | Modern: click controls/menu; B opens menu. Retro: B opens menu | A = action/toggle, B = back |
-| **D-pad ↑ / ↓** | Play / pause | Move cursor |
-| **D-pad ← / →** | Previous / next | Adjust values (`< >` rows) |
+| **A / B** | Modern: A clicks a control/menu or activates focus; B opens Setup. Retro: B opens Setup; A has no player-screen action | A = action/toggle, B = back |
+| **D-pad ↑ / ↓** | Modern: move focus to Menu / controls; Retro: no player-screen action | Move cursor |
+| **D-pad ← / →** | Modern: move focus between controls; Retro: no player-screen action | Adjust values (`< >` rows) |
 | **HOME** | Open muted exit menu | Open muted exit menu |
 
 In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
@@ -143,7 +140,7 @@ the focused item.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
-background. Missing or unsupported artwork falls back to the themed background.
+background. Missing or unsupported artwork falls back to black.
 
 ## Pairing
 
@@ -201,7 +198,8 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 - Client-initiated only — the Wii doesn't advertise itself or listen for servers.
 - PCM 48 kHz / 16-bit only. No Opus, FLAC or resampling.
-- No artwork, source or colour roles.
+- No source or colour roles. Album artwork is supported for the blurred Modern
+  background; source-image selection and colour roles are not implemented.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
 - Untested on Wii U. No slot LED in Dolphin.
 - Keys are seeded from VSync jitter — fine for a LAN music player, **not** a certified CSPRNG.
@@ -209,7 +207,7 @@ dependencies if needed). SHA-512 is in-tree (`src/hash512.c`).
 
 ---
 
-Current version: **1.7.0** — the number on the player screen, and what the Wii reports
+Current version: **1.8.0** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence

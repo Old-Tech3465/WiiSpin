@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v1.8.0 — 2026-12-01
 
-- Run DHCP initialization on a monitored worker so the UI and HOME button stay
+- Moved DHCP initialization to a monitored worker so the UI and HOME button stay
   responsive; a stalled worker times out visibly and HOME safely returns to the
   Wii menu instead of abandoning a live thread.
 - Removed automatic server discovery; a missing server URL opens Setup, where
@@ -13,16 +13,17 @@
   icons, and explicit A-button behavior for action versus numeric rows.
 - Refined the keyboard with a QWERTY layout, free-moving pointer selection,
   a right-side numeric keypad, arrow-key navigation, +/- caret movement,
-  HOME Save/Discard confirmation, and a prefilled `ws://`.
+  HOME Save/Discard confirmation, and a prefilled
+  `ws://****:8927/sendspin` URL template.
 - Corrected centered playback glyphs, retained blurred artwork behind Modern
   Setup, and suppressed Retro spectrum updates while the HOME menu is open.
-- Redrew the pointer as an outlined arrow and refresh it during free movement;
-  made player-screen arrows control play, pause, previous, and next.
-- Clear the full GX viewport to opaque black when switching to Retro and send
+- Redrew the pointer as an outlined arrow and refreshed it during free movement;
+  D-pad arrows now move dashboard focus and A activates the focused control.
+- Cleared the full GX viewport to opaque black when switching to Retro and sent
   the Sendspin `client/goodbye` shutdown message before closing the session.
 - HOME in the text editor now prompts to save, discard, or return to editing.
-- Corrected Modern album-art orientation, changed text panels to translucent
-  black, and clear the framebuffer when switching back to Retro mode.
+- Corrected Modern album-art orientation and changed text panels to translucent
+  black.
 - Simplified the Modern player into one translucent background overlay and added
   IR-pointer hover/click controls for previous, play/pause, and next.
 - Enabled Wii Remote IR reporting at the dashboard's 640x480 coordinate size.
@@ -46,6 +47,9 @@
 - Negotiated `controller@v1` and added playback, seek, group volume/mute,
   repeat, shuffle, and group-switch commands, gated by the server's advertised
   supported-command list.
+- Corrected the play and next icons to point right, with a leading bar on the
+  next icon. Preserved decoded album artwork across temporary role loss and
+  reconnects so UI changes do not leave the background blank.
 
 ## v1.7.0 — 2026-12-01
 
