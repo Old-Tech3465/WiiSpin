@@ -147,13 +147,9 @@ static void ui_art_apply_pending(void) {
 
 static void process_artwork(void) {
   if (!ss.artwork_role) {
-    if (ui_art_role_seen || ui_art_current_valid || ui_art_pending_valid) {
-      ui_art_pending_valid = 0;
-      ui_art_clear_pending = 0;
-      ui_art_current_valid = 0;
-      ui_art_current_ts = 0;
-      ui_gx_clear_art();
-    }
+    if (ui_art_role_seen) ui_art_current_ts = 0;
+    ui_art_pending_valid = 0;
+    ui_art_clear_pending = 0;
     ui_art_role_seen = 0;
     ui_art_cancel_seq = ss.artwork_cancel_seq;
     ui_art_clear_seq = ss.artwork_clear_seq;

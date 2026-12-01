@@ -1270,8 +1270,6 @@ void *sendspin_thread(void *arg) {
   ss->artwork_role = 0;
   ss->artwork_epoch++;
   ss->artwork_cancel_seq++;
-  ss->artwork_clear_seq++;
-  ss->artwork_clear_at_us = now_us();
   ss->artwork_inflight = 0;
   ss->artwork_drop = 0;
   ss->artwork_slot = -1;

@@ -752,19 +752,21 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     }
     if (command == SS_CTL_PLAY) {
         for (int dy = -7; dy <= 7; dy++) {
-            int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
-            ui_gx_fill(cx + 7 - width + 1, cy + dy, width, 1, color);
+            int abs_dy = dy < 0 ? -dy : dy;
+            int width = 15 - 2 * abs_dy;
+            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
         }
         return;
     }
 
     int previous = command == SS_CTL_PREVIOUS;
     for (int dy = -7; dy <= 7; dy++) {
-        int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
+        int abs_dy = dy < 0 ? -dy : dy;
+        int width = 15 - 2 * abs_dy;
         if (previous)
             ui_gx_fill(cx + 6 - width + 1, cy + dy, width, 1, color);
         else
-            ui_gx_fill(cx + 7 - width + 1, cy + dy, width, 1, color);
+            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
     }
     ui_gx_fill(previous ? cx + 9 : cx - 10, cy - 8, 2, 16, color);
 }
