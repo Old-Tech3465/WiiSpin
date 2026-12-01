@@ -9,6 +9,8 @@
   display, and logs; HOME can now cancel discovery without blocking input.
 - Throttle the discovery spinner to 250 ms per frame and make the mDNS receive
   socket nonblocking so a delayed packet cannot trap the discovery worker.
+- Corrected Modern album-art orientation, changed text panels to translucent
+  black, and clear the framebuffer when switching back to Retro mode.
 - Reduced the opacity of Modern UI panels and selection fills so more album art
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and

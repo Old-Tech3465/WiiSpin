@@ -196,7 +196,7 @@ void ui_gx_set_art(const u32 *pixels, int width, int height) {
     int sy = (int)((s64)y * height / ART_SIZE);
     for (int x = 0; x < ART_SIZE; x++) {
       int sx = (int)((s64)x * width / ART_SIZE);
-      source[y * ART_SIZE + x] = pixels[sy * width + sx];
+      source[y * ART_SIZE + x] = pixels[(height - 1 - sy) * width + sx];
     }
   }
   for (int y = 0; y < ART_SIZE; y++) {

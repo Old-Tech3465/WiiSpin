@@ -129,7 +129,7 @@ void ui_boot(int r, const char *fmt, ...) {
         int y = 52 + r * 25;
         if (y > 400) y = 400;
         ui_gx_begin(theme);
-        ui_gx_fill(28, 48, 584, 370, 0x101820E8);
+        ui_gx_fill(28, 48, 584, 370, 0x00000070);
         gx_text_limited(52, y, 18, 0xE2E8EEFF, buf, 530);
         ui_gx_end();
         return;
@@ -141,7 +141,7 @@ void ui_search(s64 elapsed_us) {
     if (ui_mode == UI_MODE_MODERN && ui_gx_ready()) {
         char line[96];
         ui_gx_begin(theme);
-        ui_gx_fill(28, 140, 584, 188, 0x101820D8);
+        ui_gx_fill(28, 140, 584, 188, 0x00000060);
         ui_gx_text(56, 168, 24, 0xFFFFFFFF, "SEARCHING FOR SENDSPIN");
         snprintf(line, sizeof line, "DISCOVERY %c  %lld S",
                  "|/-\\"[(elapsed_us / 250000) & 3],
@@ -239,6 +239,12 @@ int ui_mode_parse(const char *name) {
 int ui_set_mode(int mode) {
     if (mode < 0 || mode >= UI_MODE_COUNT) return -1;
     if (mode == UI_MODE_MODERN && !ui_gx_ready()) return -1;
+    if (ui_mode == UI_MODE_MODERN && mode == UI_MODE_RETRO && ui_gx_ready()) {
+        ui_gx_begin(theme);
+        ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+        ui_gx_end();
+        printf("\x1b[2J\x1b[H");
+    }
     ui_mode = mode;
     return 0;
 }
@@ -739,13 +745,13 @@ static void draw_player_gx(const ui_view_t *v) {
     s64 duration = ss->meta_cur.duration_ms;
 
     ui_gx_begin(theme);
-    ui_gx_fill(20, 18, 600, 52, 0x081018A0);
+    ui_gx_fill(20, 18, 600, 52, 0x00000070);
     ui_gx_text(36, 31, 24, accent, "WIISPIN");
     ui_gx_text(174, 36, 16, 0xC8D1DAFF, WIISPIN_VERSION);
     gx_text_limited(310, 37, 15, 0xD6DEE5FF,
                     ss->server_name, 275);
 
-    ui_gx_fill(20, 82, 600, 224, 0x0B111B98);
+    ui_gx_fill(20, 82, 600, 224, 0x00000060);
     ui_gx_text(38, 98, 16, accent, "NOW PLAYING");
     if (ss->meta_cur.valid) {
         gx_text_limited(38, title_y, 28, 0xFFFFFFFF,
@@ -779,7 +785,7 @@ static void draw_player_gx(const ui_view_t *v) {
         if (f) ui_gx_fill(40, 279, f, 8, accent);
     }
 
-    ui_gx_fill(20, 320, 600, 94, 0x0B111B98);
+    ui_gx_fill(20, 320, 600, 94, 0x00000060);
     snprintf(line, sizeof line, "GROUP  %.32s", dash(ss->group_name));
     ui_gx_text(38, 334, 16, 0xE2E8EEFF, line);
     snprintf(line, sizeof line, "%s   %d%% %s   DELAY %d MS",
@@ -802,7 +808,7 @@ static void draw_player_gx(const ui_view_t *v) {
                         ss->status, 550);
     }
 
-    ui_gx_fill(20, 428, 600, 34, 0x08101890);
+    ui_gx_fill(20, 428, 600, 34, 0x00000060);
     if (v->msg && v->msg[0])
         gx_text_limited(34, 437, 13, accent, v->msg, 570);
     else
@@ -820,7 +826,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     if (sel < 0) sel = 0;
 
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x0A111BC0);
+    ui_gx_fill(0, 0, 640, 480, 0x00000080);
     ui_gx_text(24, 28, 20, accent, "WIISPIN  //  SETUP");
     gx_text_limited(24, 56, 24, 0xFFFFFFFF, page_title(page), 590);
 
@@ -851,7 +857,7 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
     int x = (640 - width) / 2;
     u32 accent = gx_accent();
     ui_gx_begin(theme);
-    ui_gx_fill(30, 66, 580, 350, 0x0A111BC0);
+    ui_gx_fill(30, 66, 580, 350, 0x00000070);
     ui_gx_text(56, 90, 24, accent, "PAIRING CODE");
     ui_gx_text(x, 166, 60, 0xFFFFFFFF, code);
     ui_gx_text(56, 274, 19, 0xD1D8DFFF, "ENTER THIS CODE IN MUSIC ASSISTANT");
@@ -866,7 +872,7 @@ static void draw_editor_gx(const char *title, const char *value,
                            int key_x, int key_y, int uppercase) {
     u32 accent = gx_accent();
     ui_gx_begin(theme);
-    ui_gx_fill(0, 0, 640, 480, 0x0A111BC0);
+    ui_gx_fill(0, 0, 640, 480, 0x00000080);
     ui_gx_text(24, 28, 24, accent, title);
     gx_text_limited(24, 70, 19, 0xFFFFFFFF, value, 590);
     ui_gx_text(24, 108, 16, 0xA9B6C2FF, "A INSERT   B DELETE   + SAVE   HOME CANCEL");
