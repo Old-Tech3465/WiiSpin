@@ -56,14 +56,26 @@ static int menu_open, page, sel;
 static int home_menu;
 static int pending_controller_command, pending_controller_arg;
 static const char *text_keys[7][8] = {
-    {"q", "w", "e", "r", "t", "y", "u", "i"},
-    {"o", "p", "a", "s", "d", "f", "g", "h"},
-    {"j", "k", "l", "z", "x", "c", "v", "b"},
-    {"n", "m", "0", "1", "2", "3", "4", "5"},
-    {"6", "7", "8", "9", ".", "/", ":", "_"},
-    {"-", "@", "?", "!", "=", "&", "space", "SHIFT"},
-    {"DEL", "CLEAR", "SAVE", "[", "]", "#", "%", "+"}
+    {"q", "w", "e", "r", "t", "7", "8", "9"},
+    {"y", "u", "i", "o", "p", "4", "5", "6"},
+    {"a", "s", "d", "f", "g", "1", "2", "3"},
+    {"h", "j", "k", "l", "-", "@", ".", "0"},
+    {"z", "x", "c", "v", "b", "/", ":", "_"},
+    {"n", "m", "?", "!", "=", "&", "+", "space"},
+    {"SHIFT", "CLEAR", "DEL", "SAVE", "[", "]", "#", "%"}
 };
+
+static void draw_pointer_gx(int x, int y) {
+    static const u8 left[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 4, 5, 6, 7, 8};
+    static const u8 width[16] = {1, 2, 4, 6, 8, 10, 12, 14, 14, 11, 9, 7, 6, 5, 4, 3};
+    for (int row = 0; row < 16; row++) {
+        int px = x + left[row], py = y + row;
+        int w = width[row];
+        ui_gx_fill(px, py, w, 1, 0x000000FF);
+        if (w > 2)
+            ui_gx_fill(px + 1, py, w - 2, 1, 0xFFFFFFFF);
+    }
+}
 
 /* Measured console grid, and the geometry derived from it. */
 static int con_cols = 80, con_rows = 25;
@@ -225,7 +237,7 @@ int ui_set_mode(int mode) {
     if (mode == UI_MODE_MODERN && !ui_gx_ready()) return -1;
     if (ui_mode == UI_MODE_MODERN && mode == UI_MODE_RETRO && ui_gx_ready()) {
         ui_gx_begin(theme);
-        ui_gx_fill(0, 0, 640, 480, 0x00000030);
+        ui_gx_fill(-2, -2, 644, 484, 0x000000FF);
         ui_gx_end();
         printf("\x1b[2J\x1b[H");
     }
@@ -354,7 +366,7 @@ static void draw_player(const ui_view_t *v) {
         for (int r = SPEC_TOP; r < SPEC_TOP + SPEC_ROWS; r++) blank(r);
         blank(23);
     }
-    rowc(24, MUT, "  +/- volume   1 mute   B menu   HOME menu");
+    rowc(24, MUT, "  UP play DOWN pause LEFT prev RIGHT next   B menu   HOME menu");
 }
 
 /* ---- menu ---- */
@@ -732,20 +744,20 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     if (command == SS_CTL_PLAY) {
         for (int dy = -7; dy <= 7; dy++) {
             int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
-            ui_gx_fill(cx - 5, cy + dy, width, 1, color);
+            ui_gx_fill(cx + 8 - width + 1, cy + dy, width, 1, color);
         }
         return;
     }
 
     int previous = command == SS_CTL_PREVIOUS;
-    for (int dy = -6; dy <= 6; dy++) {
-        int width = 1 + 2 * (6 - (dy < 0 ? -dy : dy));
+    for (int dy = -7; dy <= 7; dy++) {
+        int width = 1 + 2 * (7 - (dy < 0 ? -dy : dy));
         if (previous)
-            ui_gx_fill(cx + 7 - width, cy + dy, width, 1, color);
+            ui_gx_fill(cx + 6 - width + 1, cy + dy, width, 1, color);
         else
-            ui_gx_fill(cx - 7, cy + dy, width, 1, color);
+            ui_gx_fill(cx - 8, cy + dy, width, 1, color);
     }
-    ui_gx_fill(previous ? cx - 7 : cx + 6, cy - 8, 2, 16, color);
+    ui_gx_fill(previous ? cx + 9 : cx - 10, cy - 8, 2, 16, color);
 }
 
 static void draw_player_gx(const ui_view_t *v) {
@@ -844,11 +856,8 @@ static void draw_player_gx(const ui_view_t *v) {
         gx_text_limited(34, 440, 13, accent, v->msg, 570);
     else
         ui_gx_text(34, 440, 13, 0xD1D8DFFF,
-                   "POINT + A: CONTROL / MENU    B MENU    HOME MENU");
-    if (v->pointer_valid) {
-        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
-    }
+                   "UP PLAY  DOWN PAUSE  LEFT PREV  RIGHT NEXT  B MENU");
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
 
@@ -895,10 +904,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     else
         ui_gx_text(24, 414, 15, 0xA9B6C2FF, "POINT + A SELECT    LEFT/RIGHT ADJUST");
     ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME MENU");
-    if (v->pointer_valid) {
-        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
-    }
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
 
@@ -920,7 +926,8 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
 
 static void draw_editor_gx(const char *title, const char *value,
                            size_t cursor, int key_x, int key_y, int uppercase,
-                           int pointer_valid, int pointer_x, int pointer_y) {
+                           int pointer_valid, int pointer_x, int pointer_y,
+                           int confirm_exit) {
     u32 accent = gx_accent();
     size_t start = cursor, end;
     char visible[256], prefix[256];
@@ -955,7 +962,10 @@ static void draw_editor_gx(const char *title, const char *value,
     ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
     ui_gx_fill(cursor_x, 70, 2, 22, accent);
     ui_gx_text(24, 108, 16, 0xA9B6C2FF,
-               "POINT + A TYPE   ARROWS MOVE   +/- CURSOR   HOME SAVE");
+               "POINT + A TYPE   ARROWS MOVE   +/- CURSOR   HOME SAVE/DISCARD");
+    ui_gx_text(38, 134, 12, 0xA9B6C2FF, "LETTERS / SYMBOLS");
+    ui_gx_text(394, 134, 12, 0xA9B6C2FF, "NUMPAD");
+    ui_gx_fill(388, 150, 2, 255, 0x536170FF);
     for (int y = 0; y < 7; y++) {
         for (int x = 0; x < 8; x++) {
             int cell_x = 38 + x * 71;
@@ -979,11 +989,31 @@ static void draw_editor_gx(const char *title, const char *value,
                             label, 54);
         }
     }
-    if (pointer_valid) {
-        ui_gx_fill(pointer_x - 1, pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(pointer_x - 7, pointer_y - 1, 14, 2, 0xFFFFFFFF);
+    if (confirm_exit) {
+        ui_gx_fill(132, 180, 376, 132, 0x000000F0);
+        ui_gx_text(164, 202, 20, 0xFFFFFFFF, "SAVE CHANGES?");
+        int save_hover = pointer_valid && pointer_x >= 160 &&
+            pointer_x < 300 && pointer_y >= 254 && pointer_y < 296;
+        int discard_hover = pointer_valid && pointer_x >= 340 &&
+            pointer_x < 480 && pointer_y >= 254 && pointer_y < 296;
+        ui_gx_fill(160, 254, 140, 42,
+                   save_hover ? 0x46845FFF : 0x315A47FF);
+        ui_gx_fill(340, 254, 140, 42,
+                   discard_hover ? 0xB34A4AFF : 0x8B3030FF);
+        ui_gx_text(194, 266, 16, 0xFFFFFFFF, "SAVE");
+        ui_gx_text(369, 266, 16, 0xFFFFFFFF, "DISCARD");
+        ui_gx_text(164, 306, 13, 0xD1D8DFFF, "A SAVE   B DISCARD   HOME RETURN");
     }
+    if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y);
     ui_gx_end();
+}
+
+static void draw_editor_exit_retro(void) {
+    box_rule(15);
+    box_row(16, ACC, "  SAVE CHANGES?");
+    box_row(18, TXT, "  A = save and exit   B = discard and exit");
+    box_row(19, MUT, "  HOME = return to editing");
+    box_rule(20);
 }
 
 static void draw_home_menu_gx(const ui_view_t *v) {
@@ -998,10 +1028,7 @@ static void draw_home_menu_gx(const ui_view_t *v) {
     ui_gx_fill(325, 270, 140, 50, exit_hover ? 0x8B3030FF : 0x402020FF);
     ui_gx_text(200, 286, 18, 0xFFFFFFFF, "RESUME");
     ui_gx_text(350, 286, 18, 0xFFFFFFFF, "EXIT");
-    if (v->pointer_valid) {
-        ui_gx_fill(v->pointer_x - 1, v->pointer_y - 7, 2, 14, 0xFFFFFFFF);
-        ui_gx_fill(v->pointer_x - 7, v->pointer_y - 1, 14, 2, 0xFFFFFFFF);
-    }
+    if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y);
     ui_gx_end();
 }
 
@@ -1085,6 +1112,19 @@ u32 ui_input(u32 down, u32 code_packed, const sendspin_t *ss,
     }
 
     if (!menu_open) {
+        int command = 0;
+        if (down & WPAD_BUTTON_UP) command = SS_CTL_PLAY;
+        else if (down & WPAD_BUTTON_DOWN) command = SS_CTL_PAUSE;
+        else if (down & WPAD_BUTTON_LEFT) command = SS_CTL_PREVIOUS;
+        else if (down & WPAD_BUTTON_RIGHT) command = SS_CTL_NEXT;
+        if (command) {
+            if (ss->controller_supported & SS_CTL_MASK(command)) {
+                pending_controller_command = command;
+                pending_controller_arg = 0;
+                a |= UI_CONTROLLER | UI_DIRTY;
+            }
+            return a;
+        }
         if (ui_mode_is_modern() && (down & WPAD_BUTTON_A) && pointer_valid &&
             pointer_x >= DASH_MENU_X && pointer_x < DASH_MENU_X + 68 &&
             pointer_y >= DASH_MENU_Y && pointer_y < DASH_MENU_Y + 30) {
@@ -1275,8 +1315,9 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
     size_t cursor;
     int pointer_valid = 0, pointer_x = 0, pointer_y = 0;
     int uppercase = 0;
-    int redraw = 1;
+    int redraw = 1, confirm_exit = 0;
     int sleeping = 0;
+    int last_pointer_valid = 0, last_pointer_x = 0, last_pointer_y = 0;
     s64 last_activity_us = now_us();
     if (!value || cap < 2 || cap > sizeof edit) return -1;
     snprintf(edit, sizeof edit, "%s", value);
@@ -1289,7 +1330,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
             if (ui_mode_is_modern()) {
                 draw_editor_gx(title ? title : "EDIT TEXT", edit,
                                cursor, key_x, key_y, uppercase,
-                               pointer_valid, pointer_x, pointer_y);
+                               pointer_valid, pointer_x, pointer_y,
+                               confirm_exit);
             } else {
                 ui_clear();
                 box_rule(1);
@@ -1303,7 +1345,7 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                 before[prefix] = 0;
                 box_row(5, TXT, "  Value: %s|%.58s", before,
                         edit + cursor);
-                box_row(6, MUT, "  Arrows move   +/- cursor   A types   B deletes   HOME saves");
+                box_row(6, MUT, "  Arrows move   +/- cursor   A types   B deletes   HOME save/discard");
                 for (int y = 0; y < 7; y++) {
                     char line[160];
                     size_t used = 0;
@@ -1336,6 +1378,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
                 box_row(box_bot - 1, MUT, "  Arrows move around keys; +/- moves the text cursor.");
                 box_rule(box_bot);
             }
+            if (confirm_exit && !ui_mode_is_modern())
+                draw_editor_exit_retro();
             redraw = 0;
         }
 
@@ -1348,7 +1392,14 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
         pointer_valid = ui_mode_is_modern() && wpad && wpad->ir.valid &&
                         pointer_x >= 0 && pointer_x < 640 &&
                         pointer_y >= 0 && pointer_y < 480;
-        if (pointer_valid) {
+        if (pointer_valid != last_pointer_valid ||
+            (pointer_valid && (pointer_x != last_pointer_x ||
+                               pointer_y != last_pointer_y)))
+            redraw = 1;
+        last_pointer_valid = pointer_valid;
+        last_pointer_x = pointer_x;
+        last_pointer_y = pointer_y;
+        if (pointer_valid && !confirm_exit) {
             int px = pointer_x - 38;
             int py = pointer_y - 152;
             int cell_x = px / 71, cell_y = py / 36;
@@ -1407,9 +1458,30 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
             continue;
         }
         redraw = 1;
+        if (confirm_exit) {
+            if (down & WPAD_BUTTON_HOME) {
+                confirm_exit = 0;
+            } else if (down & WPAD_BUTTON_A) {
+                if (!pointer_valid) {
+                    snprintf(value, cap, "%s", edit);
+                    return 1;
+                }
+                if (pointer_y >= 254 && pointer_y < 296 &&
+                    pointer_x >= 160 && pointer_x < 300) {
+                    snprintf(value, cap, "%s", edit);
+                    return 1;
+                }
+                if (pointer_y >= 254 && pointer_y < 296 &&
+                    pointer_x >= 340 && pointer_x < 480)
+                    return 0;
+            } else if (down & WPAD_BUTTON_B) {
+                return 0;
+            }
+            continue;
+        }
         if (down & WPAD_BUTTON_HOME) {
-            snprintf(value, cap, "%s", edit);
-            return 1;
+            confirm_exit = 1;
+            continue;
         }
         if ((down & WPAD_BUTTON_MINUS) && cursor) cursor--;
         if ((down & WPAD_BUTTON_PLUS) && cursor < strlen(edit)) cursor++;

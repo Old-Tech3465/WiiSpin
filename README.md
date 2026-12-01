@@ -112,11 +112,14 @@ optional. Changes made in the UI are saved to this file automatically.
 | **+ / −** | Volume ±5 % | same |
 | **1** | Mute | same |
 | **A / B** | Modern: click controls/menu; B opens menu. Retro: B opens menu | A = action/toggle, B = back |
-| **D-pad ↑ ↓** | — | Move cursor |
-| **D-pad ← →** | — | Adjust values (`< >` rows) |
+| **D-pad ↑ / ↓** | Play / pause | Move cursor |
+| **D-pad ← / →** | Previous / next | Adjust values (`< >` rows) |
 | **HOME** | Open muted exit menu | Open muted exit menu |
 
 In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
+The client sends `client/goodbye` with reason `shutdown` before closing an
+active session. In the text editor, **HOME** opens Save/Discard; **A** saves,
+**B** discards, and **HOME** again returns to editing.
 While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do anything.
 
 Menu pages: **Server & connection** (server URL and player name editors,
@@ -131,7 +134,9 @@ Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display. Text settings use the on-screen keyboard:
 select a key with the pointer in Modern mode, or use the arrow keys in either
 mode, then press **A**. **+ / −** move the caret, **B** deletes before it, and
-**HOME** saves. A blank server URL starts with `ws://`.
+**HOME** opens Save/Discard. The Modern keyboard puts a 3×3 number pad on the
+right; the Retro keyboard uses the same layout with arrow-key selection. A
+blank server URL starts with `ws://`.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the

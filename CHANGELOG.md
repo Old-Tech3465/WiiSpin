@@ -12,9 +12,15 @@
 - Added black Setup/no-art backgrounds, round playback controls with transport
   icons, and explicit A-button behavior for action versus numeric rows.
 - Refined the keyboard with a QWERTY layout, free-moving pointer selection,
-  arrow-key navigation, +/- caret movement, HOME save, and a prefilled `ws://`.
+  a right-side numeric keypad, arrow-key navigation, +/- caret movement,
+  HOME Save/Discard confirmation, and a prefilled `ws://`.
 - Corrected centered playback glyphs, retained blurred artwork behind Modern
-  Setup, and suppress Retro spectrum updates while the HOME menu is open.
+  Setup, and suppressed Retro spectrum updates while the HOME menu is open.
+- Redrew the pointer as an outlined arrow and refresh it during free movement;
+  made player-screen arrows control play, pause, previous, and next.
+- Clear the full GX viewport to opaque black when switching to Retro and send
+  the Sendspin `client/goodbye` shutdown message before closing the session.
+- HOME in the text editor now prompts to save, discard, or return to editing.
 - Corrected Modern album-art orientation, changed text panels to translucent
   black, and clear the framebuffer when switching back to Retro mode.
 - Simplified the Modern player into one translucent background overlay and added
