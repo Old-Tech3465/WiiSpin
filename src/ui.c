@@ -51,7 +51,6 @@ static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 static int menu_open, page, sel;
 static int pending_controller_command, pending_controller_arg;
-static u32 spin;
 static const char *text_keys[7][8] = {
     {"a", "b", "c", "d", "e", "f", "g", "h"},
     {"i", "j", "k", "l", "m", "n", "o", "p"},
@@ -145,14 +144,16 @@ void ui_search(s64 elapsed_us) {
         ui_gx_fill(28, 140, 584, 188, 0x101820D8);
         ui_gx_text(56, 168, 24, 0xFFFFFFFF, "SEARCHING FOR SENDSPIN");
         snprintf(line, sizeof line, "DISCOVERY %c  %lld S",
-                 "|/-\\"[spin++ & 3], (long long)(elapsed_us / 1000000));
+                 "|/-\\"[(elapsed_us / 250000) & 3],
+                 (long long)(elapsed_us / 1000000));
         ui_gx_text(56, 228, 20, 0xB8C6D0FF, line);
         ui_gx_text(56, 286, 16, 0xB8C6D0FF, "A SKIPS SEARCH   HOME EXITS");
         ui_gx_end();
         return;
     }
     rowc(4, ACC, "  Searching for a Sendspin server %c  (%lld s)",
-         "|/-\\"[spin++ & 3], (long long)(elapsed_us / 1000000));
+         "|/-\\"[(elapsed_us / 250000) & 3],
+         (long long)(elapsed_us / 1000000));
     row(5, "  A = skip searching    HOME = exit");
 }
 

@@ -169,6 +169,12 @@ static int try_mdns(mdns_result_t *r, int budget_ms, u32 hint, u32 local,
   memset(&c, 0, sizeof c);
   int s = socket(AF_INET, SOCK_DGRAM, 0);
   if (s < 0) { log_printf("mdns: UDP socket failed errno=%d", errno); return MDNS_NOTFOUND; }
+  int flags = fcntl(s, F_GETFL, 0);
+  if (flags < 0 || fcntl(s, F_SETFL, flags | O_NONBLOCK) < 0) {
+    log_printf("mdns: could not make UDP socket nonblocking errno=%d", errno);
+    close(s);
+    return MDNS_NOTFOUND;
+  }
 
   struct sockaddr_in la;
   memset(&la, 0, sizeof la);
@@ -219,11 +225,22 @@ static int try_mdns(mdns_result_t *r, int budget_ms, u32 hint, u32 local,
     if (cbr == 2) { close(s); return MDNS_SKIP; }
     struct pollfd pf;
     pf.fd = s; pf.events = POLLIN; pf.revents = 0;
-    if (poll(&pf, 1, 100) <= 0 || !(pf.revents & POLLIN)) continue;
+    int pr = poll(&pf, 1, 100);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      log_printf("mdns: poll failed errno=%d", errno);
+      break;
+    }
+    if (pr == 0 || !(pf.revents & POLLIN)) continue;
     u8 pkt[1500];
     struct sockaddr_in from;
     socklen_t fl = sizeof from;
     int n = recvfrom(s, pkt, sizeof pkt, 0, (struct sockaddr*)&from, &fl);
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) continue;
+      log_printf("mdns: receive failed errno=%d", errno);
+      break;
+    }
     if (n < 12) continue;
     const u8 *fa = (const u8*)&from.sin_addr;
     log_printf("mdns: reply %d B from %u.%u.%u.%u", n, fa[0], fa[1], fa[2], fa[3]);

@@ -7,6 +7,8 @@
   Wii menu instead of abandoning a live thread.
 - Run mDNS/TCP discovery on a worker while the main thread handles Wiimote,
   display, and logs; HOME can now cancel discovery without blocking input.
+- Throttle the discovery spinner to 250 ms per frame and make the mDNS receive
+  socket nonblocking so a delayed packet cannot trap the discovery worker.
 - Reduced the opacity of Modern UI panels and selection fills so more album art
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
