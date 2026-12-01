@@ -17,8 +17,8 @@ typedef struct {
 #define MDNS_CANCEL   -2   /* poll callback returned 1 (HOME) */
 #define MDNS_SKIP     -3   /* poll callback returned 2 (skip to fallback) */
 
-/* Called every ~100 ms from inside discovery. Discovery runs on the MAIN
- * thread, so this may call WPAD_ScanPads() and draw UI.
+/* Called from the discovery worker during waits. Must only read thread-safe
+ * control state; input and UI work stay on the main thread.
  * Return 0 = keep searching, 1 = cancel (HOME), 2 = skip to fallback (A). */
 typedef int (*mdns_poll_cb)(void);
 

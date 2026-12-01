@@ -23,7 +23,10 @@
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
+#define DISC_STACK_SZ (32 * 1024)
 #define DHCP_TIMEOUT_US 20000000LL
+#define DISC_STALL_US 18000000LL
+#define DISC_CANCEL_GRACE_US 1000000LL
 #define STACK_FILL   0x5A
 #define SAVE_DEBOUNCE_US 2000000
 
@@ -39,6 +42,12 @@ static u8 dhcp_stack[DHCP_STACK_SZ] ATTRIBUTE_ALIGN(32);
 static volatile int dhcp_done;
 static int dhcp_started, dhcp_result;
 static char dhcp_ip[16], dhcp_mask[16], dhcp_gateway[16];
+static lwp_t disc_tid;
+static u8 disc_stack[DISC_STACK_SZ] ATTRIBUTE_ALIGN(32);
+static volatile int disc_done, disc_control;
+static int disc_result;
+static mdns_result_t disc_server;
+static char disc_hint[64];
 static char ip_str[16] = "0.0.0.0";
 static char netmask_str[16] = "255.255.255.0";
 static char resolved_url[256] = "";
@@ -105,7 +114,7 @@ static int dhcp_join(void) {
 }
 
 static void return_to_menu(void) {
-  log_printf("network: abandoning stalled initialization; returning to menu");
+  log_printf("startup: abandoning stalled worker; returning to menu");
   log_flush();
   SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
   for (;;) VIDEO_WaitVSync();
@@ -328,18 +337,18 @@ static u32 stack_free_bytes(void) {
   return i;
 }
 
-/* Discovery runs on the main thread; this callback keeps the Wiimote alive
- * so HOME exits and A skips straight to the fallback. */
+/* The network worker only reads this control word; input and UI stay on main. */
 static s64 disc_start_us;
 static int discovery_poll(void) {
-  WPAD_ScanPads();
-  u32 b = WPAD_ButtonsDown(0);
-  if (b & WPAD_BUTTON_HOME) return 1;
-  if (b & WPAD_BUTTON_A) return 2;
-  ui_search(now_us() - disc_start_us);
-  log_pump();
-  VIDEO_WaitVSync();
-  return 0;
+  return disc_control;
+}
+
+static void *discovery_thread(void *arg) {
+  (void)arg;
+  disc_result = mdns_find_sendspin(&disc_server, 15000, disc_hint, ip_str,
+                                   netmask_str, discovery_poll);
+  disc_done = 1;
+  return NULL;
 }
 
 /* Returns 0 = resolved, 1 = user pressed HOME, 2 = not found without fallback. */
@@ -362,10 +371,63 @@ static int resolve_server(void) {
   ui_boot(5, "A = skip searching    HOME = exit");
   log_printf("discovery: searching for a Sendspin server");
   log_flush();
-  mdns_result_t m;
-  int rc = mdns_find_sendspin(&m, 15000, hint, ip_str, netmask_str,
-                              discovery_poll);
-  if (rc == MDNS_CANCEL) { log_printf("discovery: cancelled (HOME)"); return 1; }
+  snprintf(disc_hint, sizeof disc_hint, "%s", hint);
+  disc_control = 0;
+  disc_done = 0;
+  memset(disc_stack, STACK_FILL, sizeof disc_stack);
+  if (LWP_CreateThread(&disc_tid, discovery_thread, NULL, disc_stack,
+                       sizeof disc_stack, 80) != 0) {
+    log_printf("discovery: could not start worker");
+    return -1;
+  }
+
+  s64 stall_deadline = now_us() + DISC_STALL_US;
+  s64 cancel_deadline = 0;
+  int disc_stalled = 0;
+  while (!disc_done) {
+    VIDEO_WaitVSync();
+    WPAD_ScanPads();
+    u32 buttons = WPAD_ButtonsDown(0);
+    if (buttons & WPAD_BUTTON_HOME) {
+      disc_control = 1;
+      cancel_deadline = now_us() + DISC_CANCEL_GRACE_US;
+      ui_boot(4, "Stopping discovery...");
+      log_printf("discovery: HOME pressed; waiting for worker to stop");
+      log_flush();
+    } else if ((buttons & WPAD_BUTTON_A) && !disc_control) {
+      disc_control = 2;
+      log_printf("discovery: skip requested");
+    }
+    if (cancel_deadline && now_us() >= cancel_deadline && !disc_done)
+      return_to_menu();
+    if (!cancel_deadline && !disc_stalled && now_us() >= stall_deadline) {
+      ui_boot(4, "Discovery stuck.   HOME returns to menu.");
+      log_printf("discovery: worker exceeded %lu second deadline",
+                 (unsigned long)(DISC_STALL_US / 1000000));
+      log_flush();
+      disc_stalled = 1;
+    }
+    if (!disc_stalled && !cancel_deadline)
+      ui_search(now_us() - disc_start_us);
+    disc_led_tick();
+    log_pump();
+  }
+  if (LWP_JoinThread(disc_tid, NULL) != 0) {
+    log_printf("discovery: could not join worker");
+    return_to_menu();
+  }
+  u32 disc_stack_free = 0;
+  while (disc_stack_free < sizeof disc_stack &&
+         disc_stack[disc_stack_free] == STACK_FILL)
+    disc_stack_free++;
+  log_printf("discovery: worker stack free %lu B",
+             (unsigned long)disc_stack_free);
+  int rc = disc_result;
+  mdns_result_t m = disc_server;
+  if (disc_control == 1 || rc == MDNS_CANCEL) {
+    log_printf("discovery: cancelled (HOME)");
+    return 1;
+  }
   if (rc == MDNS_OK) {
     snprintf(resolved_url, sizeof resolved_url, "ws://%s:%d%s", m.host, m.port, m.path);
     snprintf(discovery_info, sizeof discovery_info, "%s: %s",
@@ -402,6 +464,12 @@ static int start_session(void) {
   }
   int resolve_rc = resolve_server();
   if (resolve_rc == 1) return 1;
+  if (resolve_rc < 0) {
+    ss.state = SS_FAILED;
+    ss.thread_done = 1;
+    snprintf(ss.status, sizeof ss.status, "Discovery failed");
+    return -1;
+  }
   if (resolve_rc == 2) {
     ss.state = SS_FAILED;
     ss.thread_done = 1;

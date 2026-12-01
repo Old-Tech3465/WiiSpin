@@ -5,6 +5,8 @@
 - Run DHCP initialization on a monitored worker so the UI and HOME button stay
   responsive; a stalled worker times out visibly and HOME safely returns to the
   Wii menu instead of abandoning a live thread.
+- Run mDNS/TCP discovery on a worker while the main thread handles Wiimote,
+  display, and logs; HOME can now cancel discovery without blocking input.
 - Reduced the opacity of Modern UI panels and selection fills so more album art
   shows through without adding rounded-rectangle drawing overhead.
 - Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
