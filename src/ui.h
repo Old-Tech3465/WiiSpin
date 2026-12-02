@@ -29,7 +29,10 @@ enum {
 #define UI_MUTE        (1u << 2)
 #define UI_RECONNECT   (1u << 3)
 #define UI_PAIR_TOGGLE (1u << 4)
-#define UI_TOKEN_SHOW  (1u << 5)   /* reserved: long token is not shown */
+/* Bit 5 was reserved for the long pairing token, which invariant 10 keeps
+ * hidden. Reused for "the server does not allow this control", so no new bit
+ * is needed and the token stays out of the UI. */
+#define UI_UNAVAILABLE (1u << 5)
 #define UI_LED_TOGGLE  (1u << 6)
 #define UI_LED_TEST    (1u << 7)
 #define UI_DELAY_DOWN  (1u << 8)
@@ -97,6 +100,9 @@ void ui_clear(void);
 void ui_draw(const ui_view_t *v);
 int  ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes);
 int  ui_controller_take(int *command, int *argument);
+/* Label of the control the server refused, or NULL. Clears the pending flag.
+ * ui.c only names what was pressed; main.c owns the message text. */
+const char *ui_unavailable_take(void);
 void ui_draw_live(const viz_view_t *v, u32 code_packed);
 void ui_boot(int row, const char *fmt, ...);
 #endif

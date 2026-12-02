@@ -980,6 +980,13 @@ int main(void) {
     }
     if (act & UI_PAIR_TOGGLE) { do_pair_toggle(msg, sizeof msg, &msg_until); dirty = 1; }
     if (act & UI_STATS) { do_stats(&vv, msg, sizeof msg, &msg_until); dirty = 1; }
+    if (act & UI_UNAVAILABLE) {
+      const char *what = ui_unavailable_take();
+      snprintf(msg, sizeof msg, "%s is not available on this server",
+               what ? what : "That control");
+      msg_until = now_us() + 2500000;
+      dirty = 1;
+    }
     if (act & UI_CONTROLLER) {
       int command, argument;
       if (ui_controller_take(&command, &argument)) {

@@ -1171,6 +1171,30 @@ static int dash_first(const sendspin_t *ss) {
   return -1;
 }
 
+/* Same hue, lower luminance. The buffered segment must read as "more of the
+ * same bar", not as a second colour, so it is the accent scaled down rather
+ * than a different tint. */
+static u32 gx_shade(u32 rgba, int num, int den) {
+  u32 r = ((rgba >> 24) & 0xFF) * (u32)num / (u32)den;
+  u32 g = ((rgba >> 16) & 0xFF) * (u32)num / (u32)den;
+  u32 b = ((rgba >> 8) & 0xFF) * (u32)num / (u32)den;
+  return (r << 24) | (g << 16) | (b << 8) | (rgba & 0xFFu);
+}
+
+/* How much audio is already queued AHEAD of the playhead, in milliseconds.
+ * 48 kHz * 2 bytes * ch = 96*ch bytes per ms. queued_bytes is payload plus
+ * 13 B per chunk of ring accounting, so strip that first - otherwise the bar
+ * claims audio time that is not audio. */
+static int buffered_ahead_ms(const ui_view_t *v) {
+  if (!v->as) return 0;
+  int ch = v->ss->stream_ch;
+  if (ch != 1 && ch != 2) ch = 2;
+  u32 bytes = v->as->queued_bytes;
+  u32 overhead = v->as->queued_chunks * 13u;
+  bytes = bytes > overhead ? bytes - overhead : 0;
+  return (int)(bytes / (u32)(96 * ch));
+}
+
 /* ---- Modern player: one grid, no shared rows ---- */
 static void draw_player_gx(const ui_view_t *v) {
   const sendspin_t *ss = v->ss;
@@ -1236,6 +1260,18 @@ static void draw_player_gx(const ui_view_t *v) {
     fill = (int)(position * PL_TRACK_W / duration);
     if (fill < 0) fill = 0;
     if (fill > PL_TRACK_W) fill = PL_TRACK_W;
+  }
+  /* Buffered-ahead: the bright fill is where you are HEARING, this darker
+   * segment is what the Wii already holds, so a Wi-Fi stall is visible from
+   * the couch without opening Diagnostics. Drawn before the accent so its
+   * rounded cap covers the seam. Suppressed while dragging: the preview is
+   * not the real playhead, so the segment would anchor to the wrong place. */
+  if (duration > 0 && !seek_drag_active) {
+    int bw = (int)((s64)buffered_ahead_ms(v) * PL_TRACK_W / duration);
+    if (bw > PL_TRACK_W - fill) bw = PL_TRACK_W - fill;
+    if (bw > 0)
+      gx_round_rect(PL_PAD + fill, PL_TRACK_Y, bw, PL_TRACK_H, 4,
+                    gx_shade(accent, 45, 100));
   }
   if (fill > 0) gx_round_rect(PL_PAD, PL_TRACK_Y, fill, PL_TRACK_H, 4, accent);
   if (duration > 0) {
@@ -1563,6 +1599,26 @@ void ui_draw_live(const viz_view_t *v, u32 code_packed) {
   draw_level(v);
 }
 
+/* ---- refused controls ----
+ * The server advertises which controller commands it allows. Pressing a
+ * greyed-out control used to do nothing at all, with no explanation. Name
+ * what was pressed and raise UI_UNAVAILABLE; main.c words the message. */
+static const char *unavailable_label;
+
+static u32 unavailable(const char *label) {
+  unavailable_label = label;
+  return UI_UNAVAILABLE | UI_DIRTY;
+}
+
+static const char *playback_row_label(int i) {
+  static const char *labels[10] = {
+    "Playback", "Stop", "Previous", "Next", "Seek", "Group volume",
+    "Group mute", "Repeat", "Shuffle", "Switch group"
+  };
+  if (i < 0 || i >= (int)ARRAY_SIZE(labels)) return "That control";
+  return labels[i];
+}
+
 /* ---- action mapping: one place, used by d-pad and by pointer ---- */
 static u32 value_action(int p, int i, int right, const sendspin_t *ss) {
   int dir = right ? 1 : -1;
@@ -1591,12 +1647,14 @@ static u32 value_action(int p, int i, int right, const sendspin_t *ss) {
       if (argument < 0) argument = 0;
       if (argument > 100) argument = 100;
       if (argument != ss->controller_volume) command = SS_CTL_VOLUME;
+      else return UI_DIRTY;   /* at the limit, not "unavailable" */
     }
     if (command) {
       pending_controller_command = command;
       pending_controller_arg = argument;
       return UI_CONTROLLER;
     }
+    return unavailable(playback_row_label(i));
   }
   return UI_NONE;
 }
@@ -1637,7 +1695,7 @@ static u32 row_action(int p, int i, const sendspin_t *ss) {
       pending_controller_arg = argument;
       return UI_CONTROLLER;
     }
-    return UI_NONE;
+    return unavailable(playback_row_label(i));
   }
   if (p == PAGE_PAIRING) return i == 1 ? UI_PAIR_TOGGLE : UI_NONE;
   if (p == PAGE_AUDIO) return i == 1 ? UI_MUTE : UI_NONE;
@@ -1664,7 +1722,9 @@ static u32 activate_dash_control(int control, const sendspin_t *ss) {
     pending_controller_arg = 0;
     return UI_CONTROLLER | UI_DIRTY;
   }
-  return UI_DIRTY;
+  if (control == 0) return unavailable("Previous");
+  if (control == 2) return unavailable("Next");
+  return unavailable(!strcmp(ss->playback_state, "playing") ? "Pause" : "Play");
 }
 
 static u32 activate_seek(const sendspin_t *ss) {
@@ -1682,7 +1742,7 @@ static u32 activate_seek(const sendspin_t *ss) {
     pending_controller_command = SS_CTL_SEEK_RELATIVE;
     pending_controller_arg = (int)(target - current);
   } else {
-    return UI_DIRTY;
+    return unavailable("Seek");
   }
   return UI_CONTROLLER | UI_DIRTY;
 }
@@ -1873,6 +1933,12 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
     return a | UI_DIRTY;
   }
   return a;
+}
+
+const char *ui_unavailable_take(void) {
+  const char *label = unavailable_label;
+  unavailable_label = NULL;
+  return label;
 }
 
 int ui_controller_take(int *command, int *argument) {
