@@ -10,7 +10,7 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 `visualizer@v1`, `controller@v1`, `artwork@v1`
 
 > **AI-generated code, tested by me.** The code here was written with AI assistance,
-> then reviewed, built and run on two real Wiis by me (Theo). It is not certified,
+> then reviewed, built and run on two real Wiis by me. It is not certified,
 > audited, or official anything — use it at your own risk.
 >
 > **Not tested on Wii U (vWii).** It might work, it might not.
