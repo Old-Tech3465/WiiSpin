@@ -977,9 +977,14 @@ static void gx_text_centred(int cx, int y, int size, u32 color, const char *text
   ui_gx_text(cx - ui_gx_text_width(size, text) / 2, y, size, color, text);
 }
 
-/* Near-black glass. Pure black at 0xF2..0xF7 (95-97% opaque) lets only ~5%
- * of the artwork through. The old 0x0A121A tint at 71-88% alpha composited
- * to grey over bright art. Border and hairline stay deliberately faint. */
+/* Panel opacity presets. Pure black; only alpha differs, so album art reads
+ * through by a controlled amount. Now Playing is deliberately lighter than
+ * Setup. Tune these four numbers and nothing else. */
+#define PANEL_NOW_TOP     0x0000005Au
+#define PANEL_NOW_BOTTOM  0x0000008Cu
+#define PANEL_MENU_TOP    0x000000B4u
+#define PANEL_MENU_BOTTOM 0x000000E0u
+
 static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
                              u32 top, u32 bottom) {
   gx_round_rect(x, y, width, height, radius, 0xFFFFFF18);
@@ -988,14 +993,13 @@ static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
   gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF20);
 }
 
-/* The player keeps the heavier glass; the full-screen setup panel is lighter
- * so the blurred album art actually reads through it. */
 static void gx_glass_panel(int x, int y, int width, int height, int radius) {
-  gx_glass_panel_a(x, y, width, height, radius, 0x0000008C, 0x000000B4);
+  gx_glass_panel_a(x, y, width, height, radius,
+                   PANEL_MENU_TOP, PANEL_MENU_BOTTOM);
 }
 
 static void gx_glass_panel_player(int x, int y, int w, int h, int r) {
-  gx_glass_panel_a(x, y, w, h, r, 0x000000F2, 0x000000F7);
+  gx_glass_panel_a(x, y, w, h, r, PANEL_NOW_TOP, PANEL_NOW_BOTTOM);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,

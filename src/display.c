@@ -57,23 +57,14 @@ void display_init(GXRModeObj *mode, void *xfb) {
 
 void display_get(display_cfg_t *out) { if (out) *out = cur; }
 
-/* Fold the raster limits back into cur, so the on-screen readout shows the
- * travel the hardware actually got instead of a number it silently ignored. */
+/* Normalise the operator's intent ONLY. Never fold the raster limits back
+ * into cur: that made the width stepper rewrite shift_x, and pinned
+ * horizontal at the clamp so + became a no-op while - still moved.
+ * The hardware limit is applied in display_apply(), not here. */
 static void display_clamp(void) {
   cur.width   = clampi(cur.width,   DISPLAY_WIDTH_MIN, DISPLAY_WIDTH_MAX);
   cur.shift_x = clampi(cur.shift_x, DISPLAY_SHIFT_MIN, DISPLAY_SHIFT_MAX);
   cur.shift_y = clampi(cur.shift_y, DISPLAY_Y_MIN,     DISPLAY_Y_MAX);
-  if (!ready) return;
-
-  int w = clampi(base_w + cur.width, 560, VI_LINE_SAMPLES) & ~1;
-  cur.width = w - base_w;
-
-  int centre = base_x - (w - base_w) / 2;
-  int x = clampi(centre + cur.shift_x, 0, VI_LINE_SAMPLES - w) & ~1;
-  cur.shift_x = x - centre;
-
-  int y = clampi(base_y + cur.shift_y, 0, base_y + VI_Y_MARGIN);
-  cur.shift_y = y - base_y;
 }
 
 void display_set(const display_cfg_t *cfg) {
@@ -185,6 +176,14 @@ static void draw_cal(int px, int py, int pv) {
   draw_pattern(accent);
   dpanel(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, 20);
   ui_gx_text(PANEL_X + 16, PANEL_Y + 10, 16, accent, "SCREEN CALIBRATION");
+  if (ready) {
+    char geo[48];
+    snprintf(geo, sizeof geo, "VI %ux%u @%u,%u",
+             (unsigned)vi_mode->viWidth, (unsigned)vi_mode->viHeight,
+             (unsigned)vi_mode->viXOrigin, (unsigned)vi_mode->viYOrigin);
+    ui_gx_text(PANEL_X + PANEL_W - 16 - ui_gx_text_width(11, geo),
+               PANEL_Y + 12, 11, 0x8FA3B4FF, geo);
+  }
 
   for (int i = 0; i < 3; i++) {
     int y = ROW_Y0 + i * ROW_PITCH;
