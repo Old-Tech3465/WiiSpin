@@ -8,3 +8,4 @@ dist/
 combined_output.txt
 context.txt
 .autopatch_backups
+build.log

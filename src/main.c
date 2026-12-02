@@ -361,6 +361,15 @@ static void load_config(void) {
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
+  /* Operator-intent bounds only - the same limits display_clamp() applies.
+   * The 720-sample raster limit stays in display_apply(); never fold it back
+   * into the stored setting. */
+  if (cfg.disp_width < DISPLAY_WIDTH_MIN) cfg.disp_width = DISPLAY_WIDTH_MIN;
+  if (cfg.disp_width > DISPLAY_WIDTH_MAX) cfg.disp_width = DISPLAY_WIDTH_MAX;
+  if (cfg.disp_shift_x < DISPLAY_SHIFT_MIN) cfg.disp_shift_x = DISPLAY_SHIFT_MIN;
+  if (cfg.disp_shift_x > DISPLAY_SHIFT_MAX) cfg.disp_shift_x = DISPLAY_SHIFT_MAX;
+  if (cfg.disp_shift_y < DISPLAY_Y_MIN) cfg.disp_shift_y = DISPLAY_Y_MIN;
+  if (cfg.disp_shift_y > DISPLAY_Y_MAX) cfg.disp_shift_y = DISPLAY_Y_MAX;
 }  
 
 static u32 stack_free_bytes(void) {

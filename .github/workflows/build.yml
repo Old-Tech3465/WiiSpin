@@ -37,7 +37,13 @@ jobs:
       - name: Fetch third-party sources
         run: sh scripts/fetch-deps.sh
       - name: Build boot.dol
-        run: make -j"$(nproc)"
+        run: |
+          set -o pipefail
+          make -j"$(nproc)" 2>&1 | tee build.log
+          if grep -n "warning:" build.log; then
+            echo "Compiler warnings are a regression - see AGENTS.md" >&2
+            exit 1
+          fi
       - name: Package Homebrew Channel layout
         run: |
           mkdir -p dist/apps/WiiSpin
@@ -47,7 +53,6 @@ jobs:
           cp hbc/icon.png     dist/apps/WiiSpin/icon.png
           cp README.md        dist/apps/WiiSpin/README.md
           cp LICENSE          dist/apps/WiiSpin/LICENSE
-          cp THIRD_PARTY_NOTICES.md dist/apps/WiiSpin/THIRD_PARTY_NOTICES.md
       - uses: actions/upload-artifact@v4
         with:
           name: WiiSpin-hbc
