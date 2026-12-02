@@ -233,12 +233,6 @@ is told the new capacity.
 GitHub Actions runs the host checks and Wii build, then uploads the Homebrew
 Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
-```sh
-sh scripts/fetch-deps.sh    # pinned, checksum-verified third-party sources
-sh scripts/run-tests.sh     # host known-answer and flow tests
-make -j"$(nproc)"           # -> wiispin.dol
-```
-
 ## Limits
 
 - Client-initiated only — the Wii doesn't advertise itself or listen for servers.
