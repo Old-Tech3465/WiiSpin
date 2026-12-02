@@ -1,6 +1,6 @@
 # WiiSpin
 
-![alt text](icon/wiispin.svg)
+![WiiSpin](icon/wiispin.svg)
 
 **A Sendspin player for the Nintendo Wii.** Homebrew C on libogc — turns a Wii into a
 clock-synced multi-room speaker, with a spectrum on the TV and the disc-slot LED
@@ -22,9 +22,15 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 ### On-screen interface
 
 Modern mode is the default: a GX-rendered player screen with blurred album art,
-playback status and controls. Choose **Retro** in **B → Appearance** to use the
-original text-console interface. This is a Retro-mode character mock-up, not a
-screenshot:
+playback status, transport controls and a draggable seek bar. Everything is
+driven by the Wiimote pointer or the D-pad. Choose **Retro** in
+**B → Appearance** for the original text-console interface.
+
+The pointer has three poses: **pointing** when idle, a **closed grip** while you
+hold **A**, and an **open palm** over something draggable like the playback bar.
+It rotates with the remote and mirrors near the screen edges.
+
+This is a Retro-mode character mock-up, not a screenshot:
 
 ```text
   WiiSpin 1.8.0                                           [B] Menu
@@ -49,27 +55,30 @@ screenshot:
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
   ##  ##  ##  ##  ##  ##  ##  ##  ##  ##  ##
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
-  +/- volume   1 mute   B menu   HOME menu
+  B setup   HOME exit menu   Use Setup > Playback Controls
 ```
 
 ## What it does
 
 - Encrypted Sendspin connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256` inside plain `ws://`).
 - Sample-accurate playback via raw AI DMA, scheduled against a Kalman clock filter (offset + drift).
-- Modern GX interface with selectable Retro mode, colour themes and blurred album artwork.
+- Modern GX interface with selectable Retro mode, seven colour themes and blurred album artwork.
 - Now playing: title / artist / album, live position bar, group and playback state.
-- UI-based configuration, playback controls, and screen sleep without editing `config.txt`.
+- Playback controls and a draggable seek bar, gated by what the server advertises.
+- **Adjustable playback buffer** so short Wi-Fi dropouts are absorbed instead of heard.
+- **Screen calibration** for TVs that overscan — a full-edge test pattern you adjust until it fits.
+- Every setting changeable on screen; no text-file editing needed.
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
-- A setup prompt for the Sendspin WebSocket URL and automatic reconnect.
+- Screen sleep that blacks the display without interrupting playback.
 - Rotating SD log with a 1 Hz heartbeat for debugging.
 
 ## What you need
 
 - A Wii that runs homebrew, a FAT32 SD card, a Wiimote, stereo audio out.
 - Music Assistant with the Sendspin provider on, or any Sendspin server on port **8927**, path **`/sendspin`**.
-- 2.4 GHz Wi-Fi on the same LAN.
+- 2.4 GHz Wi-Fi with WPA2 or older, on the same LAN.
 
 ## Install
 
@@ -79,14 +88,25 @@ sd:/apps/WiiSpin/icon.png      <- optional (Homebrew Channel)
 sd:/apps/WiiSpin/meta.xml      <- optional
 ```
 
+Or unzip the release archive straight onto the SD card — it already has the
+`apps/WiiSpin/` layout.
+
 Launch from the Homebrew Channel. `config.txt`, `identity.json` and `log.txt` are
 created automatically. First boot: SD → config → entropy → identity → audio DMA →
 DHCP → enter the server URL in Setup → connect.
 
+## First-run setup
+
+1. **B → Server & connection → Server URL.** The keyboard prefills
+   `ws://****:8927/sendspin`; replace the four `*` with your server's IP.
+2. **B → Pairing → Open pairing window**, then pair in Music Assistant (below).
+3. **B → Appearance → Screen calibration** if your TV cuts off the edges.
+4. **B → Audio & sync** to align the Wii with your other speakers.
+
 ## config.txt
 
 Settings can be changed from the on-screen setup menu; editing this file is
-optional. Changes made in the UI are saved to this file automatically.
+optional. Changes made in the UI are saved here automatically.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -100,7 +120,10 @@ optional. Changes made in the UI are saved to this file automatically.
 | `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` \| `cyan` \| `purple` \| `rose` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |
-| `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep. Adjust in **B → Appearance** |
+| `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep |
+| `disp_width` | `0` | TV geometry trim, −60…60. Set by Screen calibration |
+| `disp_shift_x` | `0` | Horizontal picture shift, −40…40. Set by Screen calibration |
+| `disp_shift_y` | `0` | Vertical picture shift, −24…24. Set by Screen calibration |
 
 ## Controls
 
@@ -108,40 +131,61 @@ optional. Changes made in the UI are saved to this file automatically.
 |---|---|---|
 | **+ / −** | Volume ±5 % | same |
 | **1** | Mute | same |
-| **A / B** | Modern: A clicks a control/menu or activates focus; B opens Setup. Retro: B opens Setup; A has no player-screen action | A = action/toggle, B = back |
-| **D-pad ↑ / ↓** | Modern: move focus to Menu / controls; Retro: no player-screen action | Move cursor |
-| **D-pad ← / →** | Modern: move focus between controls; Retro: no player-screen action | Adjust values (`< >` rows) |
-| **Point + hold A** | Drag the playback bar to seek (when supported) | — |
-| **HOME** | Open muted exit menu | Open muted exit menu |
+| **A** | Modern: click a control, or activate the D-pad focus | Select / toggle |
+| **B** | Open Setup | Back one level |
+| **D-pad ↑ ↓** | Modern: move focus between Menu and the transport row | Move cursor |
+| **D-pad ← →** | Modern: move focus between transport buttons | Adjust a value, or press the on-screen `-` / `+` |
+| **Point + hold A** | Drag the playback bar to seek (when supported) | Click any row or stepper |
+| **HOME** | Exit menu | Exit menu |
 
-In the HOME menu, **A** confirms exit to the Wii Menu; **B** resumes playback.
-The client sends `client/goodbye` with reason `shutdown` before closing an
-active session. In the text editor, **HOME** opens Save/Discard; **A** saves,
-**B** discards, and **HOME** again returns to editing.
-While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do anything.
+Focus follows whichever you used last. Pointing highlights only what is under the
+pointer; pressing a D-pad direction reveals the navigation ring; moving the pointer
+off screen clears the highlight. Pressing **A** on empty space does nothing.
 
-Menu pages: **Server & connection** (server URL and player name editors,
-unpaired/reconnect toggles, credential, roles, IP, reconnect) ·
-**Playback controls** (play/pause, stop, previous/next, relative seek, group
-volume/mute, repeat, shuffle, switch group when supported by the server) ·
-**Pairing** · **Audio & sync** (volume, mute, output delay, Wii latency, clock) ·
-**Appearance** (modern/retro mode, theme, spectrum colour, LED, screen sleep,
-LED self-test) · **Diagnostics** (+ write stats to log).
+In the exit menu, **arrows** choose between **RESUME** and **EXIT**, **A** confirms
+and **B** resumes. **EXIT returns to the Homebrew Channel.** The client sends
+`client/goodbye` with reason `shutdown` before closing an active session.
+
+In the text editor, **arrows** move around the keys, **A** types, **+ / −** move the
+caret, **B** deletes before it, and **HOME** opens Save/Discard (arrows choose,
+**A** confirms, **HOME** returns to editing). Pointing at the value line places the
+insertion cursor directly.
+
+While a pairing code is on screen, only volume, mute, **A/B** (cancel) and HOME do
+anything.
+
+Menu pages: **Server & connection** · **Playback controls** · **Pairing** ·
+**Audio & sync** (volume, mute, output delay, Wii latency, buffer, clock) ·
+**Appearance** (UI mode, theme, spectrum colour, LED, screen sleep, LED self-test,
+screen calibration) · **Diagnostics** (+ write stats to log).
 
 Screen sleep only blacks the video output; audio and networking continue. Any
-Wiimote button wakes the display. Text settings use the on-screen keyboard:
-select a key with the pointer in Modern mode, or use the arrow keys in either
-mode, then press **A**. **+ / −** move the caret, **B** deletes before it, and
-**HOME** opens Save/Discard. The Modern keyboard puts a 3×3 number pad on the
-right; the Retro keyboard uses the same layout with arrow-key selection. A
-blank server URL starts as `ws://****:8927/sendspin`; delete the four `*`
-characters and enter the Music Assistant server IP. On the Modern player,
-arrow keys move focus between the transport buttons and Menu; **A** activates
-the focused item.
+Wiimote button wakes the display.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
 album image, decodes it on the main thread, and blurs a small preview for the
 background. Missing or unsupported artwork falls back to black.
+
+## Screen calibration
+
+The Wii has no HDMI and no EDID, so it **cannot ask your TV how big its visible
+area is**. Calibration is manual, like the Wii Menu's own screen adjustment.
+
+**B → Appearance → Screen calibration** (Modern UI only) draws a border flush to
+the raster edge, corner brackets, rulers, a centre crosshair, the 4:3 window and a
+title-safe box. Whatever your TV cuts off disappears.
+
+- **D-pad ← →** width, **↑ ↓** vertical position, **+ / −** horizontal position.
+- Or point at the on-screen `-` / `+` steppers.
+- **A** or **SAVE** keeps it, **B** / **HOME** / **CANCEL** reverts, **1** or
+  **RESET** zeroes it.
+
+Only VI scan-out registers move; the framebuffer size is untouched, so rendering
+quality is unchanged. The panel header shows the effective `VI …` geometry, and
+travel stops at the raster limit rather than letting the picture break.
+
+If your TV has a "Just Scan" / "Screen Fit" / "1:1 pixel" picture mode, try that
+first — it may need no calibration at all.
 
 ## Pairing
 
@@ -163,6 +207,9 @@ Both knobs make the Wii sound **earlier** when you increase them:
 
 Wii behind the others → raise output delay. Wii ahead → lower it, or delay the other player in MA.
 
+For dropouts rather than sync, raise **Buffer**. Reconnect afterwards so the server
+is told the new capacity.
+
 ## Troubleshooting
 
 `sd:/apps/WiiSpin/log.txt` has everything. **Diagnostics → Write stats to log.txt** dumps a snapshot.
@@ -175,14 +222,22 @@ Wii behind the others → raise output delay. Wii ahead → lower it, or delay t
 | `Noise handshake failed` | Stale pairing — re-pair |
 | `Server picked an unsupported format` | Force PCM 48 kHz 16-bit for this player in MA |
 | `audio drop LATE` / `starvation` | Wi-Fi latency or clock drift; check the `clock:` line |
-| `audio drop CAPACITY` | Lower MA's send-ahead or raise `buffer_ms`; the default 3000 ms buffer holds about 563 KiB of stereo PCM |
+| `audio drop CAPACITY` | Raise `buffer_ms` or lower MA's send-ahead; 3000 ms holds about 563 KiB of stereo PCM |
 | `identity.json write FAILED` | SD full or write-protected — pairing won't survive reboot |
 | `disc led: Dolphin detected` | Expected in an emulator |
+| `Calibration needs the Modern UI` | Switch UI mode to Modern first |
+| `art=0/1` in the heartbeat | Artwork role active but no texture decoded; check the `artwork:` lines |
 
 ## Builds
 
 GitHub Actions runs the host checks and Wii build, then uploads the Homebrew
 Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
+
+```sh
+sh scripts/fetch-deps.sh    # pinned, checksum-verified third-party sources
+sh scripts/run-tests.sh     # host known-answer and flow tests
+make -j"$(nproc)"           # -> wiispin.dol
+```
 
 ## Limits
 
@@ -191,7 +246,8 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 - No source or colour roles. Album artwork is supported for the blurred Modern
   background; source-image selection and colour roles are not implemented.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
-- Untested on Wii U. No slot LED in Dolphin.
+- Screen calibration is manual; the console cannot detect the display.
+- Untested on Wii U. No slot LED in Dolphin or on Wii Mini.
 - Keys are seeded from VSync jitter — fine for a LAN music player, **not** a certified CSPRNG.
 - `identity.json` holds your private key and pairing secrets. Back it up; deleting it means re-pairing.
 
@@ -211,10 +267,11 @@ WiiSpin is MIT licensed — see [LICENSE](LICENSE).
 | [Monocypher](https://github.com/LoupVaillant/Monocypher/tree/0d85f98c9d9b0227e42cf795cb527dff372b40a4) — X25519, ChaCha20-Poly1305 | CC0-1.0 OR BSD-2-Clause |
 | [cJSON](https://github.com/DaveGamble/cJSON/tree/acc76239bee01d8e9c858ae2cab296704e52d916) — JSON | MIT |
 | [crypto-algorithms](https://github.com/B-Con/crypto-algorithms/tree/cfbde48414baacf51fc7c74f275190881f037d32) — SHA-1, SHA-256 | Public domain |
+| [stb_image](https://github.com/nothings/stb/tree/6b5799bae8a1fe3792691ef4b72ae26434c3e799) — JPEG/PNG decode | MIT (option used) |
 | `hash512.c` — SHA-512 / HMAC-SHA-512, written in-tree | MIT (this repo) |
 | [devkitPPC / libogc / libfat / wiiuse](https://devkitpro.org/) | See each project's licence |
 
-The full cJSON MIT notice and third-party revision details are in
+The full notices and third-party revision details are in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The release package includes
 that notice file.
 

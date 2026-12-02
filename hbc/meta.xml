@@ -9,17 +9,23 @@
 for Music Assistant.
 
 Noise-encrypted transport (KKpsk2), sample-accurate sync via a Kalman
-clock filter, manual server setup, track metadata and a live spectrum
-analyser on your TV. The disc-slot light fades in time with the beat,
-ramping up before each beat so the peak lands on it.
+clock filter, track metadata, album art and a live spectrum analyser.
+The disc-slot light fades in time with the beat, ramping up before each
+beat so the peak lands on it.
+
+Modern GX interface with blurred album art, or the original Retro text
+mode. Seven colour themes. Point with the Wiimote or use the D-pad; the
+pointer turns with the remote.
+
 Pair with a six-digit code shown on your TV.
+Everything is set up on screen: server URL, playback controls, an
+adjustable audio buffer for Wi-Fi dropouts, screen sleep, and a screen
+calibration pattern for TVs that cut off the edges.
 
-Wiimote: +/- volume, 1 mute, B opens setup, HOME opens the exit menu.
-In the menu: Up/Down move, A selects, B goes back, Left/Right changes
-the highlighted value. Server, Pairing, Audio and sync, Appearance
-and Diagnostics are all in there.
-Seven colour themes: green, amber, blue, mono, cyan, purple and rose.
+Wiimote: +/- volume, 1 mute, A select, B setup, HOME exit menu.
+Arrows move focus or adjust values; point and press A to click.
+HOME exits to the Homebrew Channel.
 
-Enter the server URL and change settings in the on-screen setup menu.
-Requires 2.4 GHz Wi-Fi with WPA2 or older.</long_description>
+Requires 2.4 GHz Wi-Fi with WPA2 or older.
+Tested on two real Wiis. Not tested on Wii U.</long_description>
 </app>

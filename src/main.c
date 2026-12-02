@@ -227,7 +227,8 @@ typedef struct {
 static config_t cfg = {
     "", "Wii Player", 1, 1,
       AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS,
-      UI_THEME_GREEN, UI_MODE_MODERN, 5
+  UI_THEME_GREEN, UI_MODE_MODERN, 5,
+  0, 0, 0   /* disp_width, disp_shift_x, disp_shift_y */
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -625,11 +626,6 @@ int main(void) {
   rmode_obj = *VIDEO_GetPreferredMode(NULL);
   rmode = &rmode_obj;
   CONF_Init();
-  log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
-             rmode->fbWidth, rmode->efbHeight,
-             rmode->viWidth, rmode->viHeight,
-             rmode->viXOrigin, rmode->viYOrigin,
-             CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
   display_init(rmode, xfb);
   CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
@@ -652,6 +648,11 @@ int main(void) {
   }
 
   log_open();
+  log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
+  rmode->fbWidth, rmode->efbHeight,
+  rmode->viWidth, rmode->viHeight,
+  rmode->viXOrigin, rmode->viYOrigin,
+  CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   load_config();
   {
     display_cfg_t d;

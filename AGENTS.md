@@ -82,6 +82,16 @@ buffer instead (see postmortems).
     pointer leaves without a d-pad press. The accent ring is drawn **only** in
     `NAV_DPAD`. A press on empty space must not fall through to a transport
     command.
+13. **VI geometry is raster-bounded.** `viXOrigin + viWidth <= 720`, and vertical
+    travel stays inside the blanking margin. Out-of-raster values stop the VI
+    producing a retrace, which hangs `VIDEO_WaitVSync()` forever. `display_clamp()`
+    normalises operator intent only; `display_apply()` enforces the hardware limit.
+    Never fold the hardware clamp back into the stored setting.
+14. **Pointer pose is read inside the draw call.** `ui_edit_text()` and
+    `display_calibrate()` run their own loops and never call `ui_input()`, so any
+    pose flag cached by a caller freezes on entry.
+15. **Panel opacity lives in `PANEL_NOW_*` / `PANEL_MENU_*`.** One definition of
+    `gx_glass_panel_a`. Tune the four preset constants, not per-call literals.
 
 ## Hardware facts confirmed on real consoles
 
@@ -125,6 +135,12 @@ Do not reintroduce any of these.
 | Skip icons had the bar on the wrong side | `previous ? cx + 9 : cx - 10` | previous `|<`, next `>|` |
 | Pointer-only users could not change any value | value rows responded to Left/Right only | clickable `-` / `+` steppers on every value row |
 | GX panel cost ~900 `GX_Begin`/`End` per frame | rounded rects emitted one primitive per scanline | one batched primitive per rect/circle/gradient; glyph metrics cached at init |
+| Calibration trapped the operator and the picture stopped updating | `viXOrigin + viWidth` exceeded the 720-sample line, so the VI stopped retracing and `VIDEO_WaitVSync()` hung | `x` bounded by `720 - w`; escape checked before any geometry work |
+| Width stepper rewrote the horizontal setting; `+` was a no-op | `display_clamp()` folded the hardware clamp back into `cur` | clamp intent only; apply the raster limit in `display_apply()` |
+| Every calibration click exited the screen | `down` kept `WPAD_BUTTON_A` after a stepper hit, so the save-and-exit branch fired | consume A, re-arm only on a SAVE hit |
+| Keyboard pointer stuck in grip pose | pose flag set by `ui_input()`, which the editor loop never calls | read `WPAD_ButtonsHeld()` inside `ui_draw_pointer()` |
+| Boot video-geometry line missing from `log.txt` | `log_printf()` ran before `log_open()`, so `mu_ready == 0` dropped it | log it after `log_open()` |
+| `redefinition of gx_glass_panel_a` | an older panel body was left in place when the preset version was added | one definition; `grep -c` it |
 
 ## Style and delivery conventions
 

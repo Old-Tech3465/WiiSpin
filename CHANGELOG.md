@@ -2,58 +2,130 @@
 
 ## v1.8.0 — 2026-12-02
 
-- Moved DHCP initialization to a monitored worker so the UI and HOME button stay
-  responsive; a stalled worker times out visibly and HOME safely returns to the
-  Wii menu instead of abandoning a live thread.
-- Removed automatic server discovery; a missing server URL opens Setup, where
-  the user can enter the Sendspin WebSocket URL directly.
-- Added pointer-placeable insertion cursor and in-place editing to the text
-  keyboard, plus a shared muted HOME confirmation menu in both UI modes.
-- Added black Setup/no-art backgrounds, round playback controls with transport
-  icons, and explicit A-button behavior for action versus numeric rows.
-- Refined the keyboard with a QWERTY layout, free-moving pointer selection,
-  a right-side numeric keypad, arrow-key navigation, +/- caret movement,
-  HOME Save/Discard confirmation, and a prefilled
-  `ws://****:8927/sendspin` URL template.
-- Corrected centered playback glyphs, retained blurred artwork behind Modern
-  Setup, and suppressed Retro spectrum updates while the HOME menu is open.
-- Redrew the pointer as an outlined arrow and refreshed it during free movement;
-  D-pad arrows now move dashboard focus and A activates the focused control.
-- Cleared the full GX viewport to opaque black when switching to Retro and sent
-  the Sendspin `client/goodbye` shutdown message before closing the session.
-- HOME in the text editor now prompts to save, discard, or return to editing.
-- Corrected Modern album-art orientation and changed text panels to translucent
-  black.
-- Simplified the Modern player into one translucent background overlay and added
-  IR-pointer hover/click controls for previous, play/pause, and next.
-- Enabled Wii Remote IR reporting at the dashboard's 640x480 coordinate size.
-- Added Modern IR pointer hover/click for setup rows and text-entry keys; the
-  dashboard now opens setup from its on-screen Menu button or the B shortcut.
-- Reduced the opacity of Modern UI panels and selection fills so more album art
-  shows through without adding rounded-rectangle drawing overhead.
-- Fixed GX font atlas alignment and glyph sizing, enlarged setup text, and
-  scaled the 640×480 UI to the active framebuffer dimensions.
-- Added a GX-rendered Modern interface while retaining the original Retro
-  console UI. Added selectable mode and colour themes, a blurred Sendspin
-  album-art background, and an Appearance setting to switch modes.
-- Negotiated `artwork@v1`, validated and reassembled bounded image transfers,
-  and decoded 128×128 album images for the Modern background.
-- Added an adjustable screen-sleep timeout in the Appearance menu. The display
-  goes black after inactivity and wakes on Wiimote input without interrupting
-  playback; the timeout is saved in `config.txt`.
-- Added an on-screen keyboard for the server URL and player
-  name, plus menu toggles for unpaired playback and automatic reconnection.
-  Edited connection settings reconnect so they take effect.
-- Negotiated `controller@v1` and added playback, seek, group volume/mute,
-  repeat, shuffle, and group-switch commands, gated by the server's advertised
-  supported-command list.
-- Corrected the play and next icons to point right, with a leading bar on the
-  next icon. Preserved decoded album artwork across temporary role loss and
-  reconnects so UI changes do not leave the background blank.
-- Refined the Modern interface with glass panels, rounded controls, an
-  original hand-shaped Wii Remote pointer, and a draggable playback seek bar.
-- Added cyan, purple and rose themes alongside the existing four palettes.
+**First public release.** Verified on two original Wii consoles against Music
+Assistant. Earlier entries below are pre-release development history.
 
+### Playback and protocol
+- Sendspin client over plain `ws://` with Noise `KKpsk2_25519_ChaChaPoly_SHA256`
+  inside. Roles: `player@v1`, `metadata@v1`, `visualizer@v1`, `controller@v1`,
+  `artwork@v1`.
+- Sample-accurate output through raw AI DMA (48 kHz / 16-bit, mono or stereo),
+  scheduled against a two-state Kalman clock filter tracking offset and drift.
+- **Controllable playback buffer**, 500–10000 ms (default 3000 ms). The arena is
+  statically sized at 2 MiB and the setting moves the usable ceiling inside it.
+  `min_buffer_ms` is reported at 75 % of the depth so a Wi-Fi blip is absorbed
+  instead of heard. Changing it re-anchors the queue; `buffer_capacity` is
+  advertised at connect, so a reconnect applies it fully.
+- Grouped playback no longer discards audio: the scheduling horizon allows the
+  group's send-ahead, and the ring capacity check is the overflow guard.
+- Six-digit pairing code (CPACE-X25519-SHA512, draft-irtf-cfrg-cpace-21),
+  gesture-gated and commit-and-reveal bound to the Noise handshake. Wrong codes
+  retry with the same digits up to 20 rounds; the window lasts five minutes.
+- `controller@v1` playback, seek, group volume/mute, repeat, shuffle and
+  group-switch, gated by the server's advertised command list.
+- Graceful shutdown sends `client/goodbye` reason `shutdown`; `server/unpair`
+  removes the record, replies `unpaired` and closes.
+
+### Modern interface
+- GX-rendered Modern UI with blurred album artwork behind it, plus the original
+  Retro text-console UI. Selectable in **Appearance**, persisted to `config.txt`.
+- Seven colour themes: green, amber, blue, mono, cyan, purple, rose.
+- **One layout grid.** Every Modern widget rect is a `PL_*` / `MENU_*` constant
+  and the hit test reads the same constant. This fixed overlapping transport
+  buttons, the server name running under MENU, and the seek band swallowing
+  clicks meant for the transport row.
+- **Focus follows the last input device.** Pointer movement highlights only what
+  is under the pointer; a d-pad press reveals the navigation ring; the pointer
+  leaving the screen clears the highlight. A press on empty space no longer
+  falls through to a transport command.
+- Clickable `-` / `+` steppers on every value row, so a pointer-only user can
+  change every setting. **UI mode** is a single-click toggle, not a stepper.
+- Dialogs (exit, save/discard) use the same glass panel and button language as
+  the rest of the UI, and arrow keys move their selection.
+- Panel opacity is two named presets: Now Playing is lighter than Setup so the
+  artwork reads through by a controlled amount.
+- Draggable seek bar with live preview, transport icons corrected
+  (previous `|<`, next `>|`).
+
+### Wii Remote pointer
+- Three poses drawn as a two-pass silhouette: **pointing** idle, **closed grip**
+  while A is held, **open palm** over something draggable (seek bar, text field).
+- Pose is read live inside the draw call. Caching it in a caller froze the grip
+  pose for the whole keyboard session, because the editor and calibration loops
+  do not call `ui_input()`.
+- Rotates with the remote's roll (`orient.roll`), mirrors near the screen edges
+  so it is never clipped, and is lightly low-passed so IR jitter reads as smooth
+  motion. Redraws at full rate while pointing.
+
+### Screen calibration
+- New **Appearance → Screen calibration** (Modern UI). Full-edge test pattern
+  with corner brackets, rulers, centre crosshair, 4:3 window and title-safe box,
+  so whatever the TV cuts off is immediately obvious.
+- Adjusts VI scan-out width and origin only; `fbWidth`/`efbHeight` are untouched,
+  so GX rendering is unaffected. Saved to `config.txt` and applied at boot.
+- The Wii has no HDMI/EDID, so this is operator calibration, not detection.
+- **Hard raster limits.** `viXOrigin + viWidth` is bounded by 720 and vertical
+  travel by the blanking margin. Exceeding them stopped the VI producing a valid
+  retrace, which hung `VIDEO_WaitVSync()` and trapped the calibration loop.
+- Escape is checked before any geometry work: B, HOME or on-screen CANCEL always
+  leave. A belongs to the widget under the pointer and can never fall through to
+  SAVE. The readout shows the effective VI geometry.
+
+### Setup and configuration
+- Everything is configurable on screen; editing `config.txt` is optional.
+- On-screen keyboard for the server URL and player name, with a pointer-placeable
+  insertion cursor, QWERTY layout, numeric keypad, and HOME save/discard.
+- Automatic server discovery removed: a missing URL opens Setup so the operator
+  enters the Sendspin WebSocket URL directly.
+- DHCP moved to a monitored worker so the UI and HOME stay responsive; a stalled
+  worker times out visibly instead of abandoning a live thread.
+- Adjustable screen sleep (0–60 minutes). Only video is blacked; audio and
+  networking continue, and any button wakes it.
+- **Exit returns to the Homebrew Channel**, launching the HBC title directly so
+  it works from a forwarder as well as from HBC, with `exit(0)` as a fallback.
+
+### Disc-slot LED
+- In-tree direct GPIO (bit 5 of `0xCD0000C0`); no third-party binary linked.
+- Fades *into* the beat: tempo learned with an EMA that rejects wild intervals,
+  one beat predicted ahead, 90 ms attack and 200 ms decay (280 ms on downbeats).
+- Software PWM on its own canary-checked LWP worker, stopped and joined on exit
+  with the pin forced low. Never driven from the audio IRQ.
+
+### Performance
+- Rounded rects, circles and gradients each emit **one** GX primitive batch;
+  the old per-scanline path cost ~900 `GX_Begin`/`End` calls for a single panel.
+- Glyph advances and atlas offsets cached at init, so measuring and drawing text
+  never call `SYS_GetFontTexture` per character per frame.
+
+### Diagnostics
+- Rotating SD log with a 1 Hz heartbeat carrying
+  `rx / late / gap / und / dma / heap / stk / dly / viz / vizlate / led / art`.
+- **Diagnostics → Write stats to log.txt** dumps audio, drop, visualizer, heap,
+  stack, credential, artwork and theme state in one press.
+- Artwork residency (`art_ready`) is reported so a black background can be told
+  apart from a missing texture.
+- Boot records the framebuffer and untrimmed VI geometry and the console aspect
+  ratio; every calibration change logs the resulting geometry.
+
+### Packaging and verification
+- Host known-answer tests for SHA-512/HMAC, the CPace draft-21 vector and the
+  Sendspin pairing vectors; flow tests driving a full pairing round against a
+  real CPace initiator; identity backup-recovery and out-of-range-value tests.
+- Third-party sources pinned to immutable commits and SHA-256 verified.
+- CI checks that `version.h`, `meta.xml`, README and this file agree, then builds
+  the DOL and uploads the Homebrew Channel package as `WiiSpin-hbc`.
+- Release zip ships `boot.dol`, `meta.xml`, `config.txt`, `icon.png`, README,
+  LICENSE and third-party notices. Releases are opt-in.
+
+### Known limitations
+- 48 kHz / 16-bit analogue output only; the server resamples. No Opus or FLAC.
+- Client-initiated only: the Wii does not advertise itself or listen for servers.
+- No slot LED on Wii Mini, vWii or Dolphin. **Not tested on Wii U (vWii).**
+- Keys are seeded from timebase jitter across VSyncs — adequate for a LAN player,
+  not a certified CSPRNG.
+- Joining a group can wait before audio starts: Sendspin uses one send-ahead for
+  the whole group, equal to the largest any member requests.
+  
 ## v1.7.0 — 2026-12-01
 
 - Reconnects now join the previous network thread before reusing its shared
