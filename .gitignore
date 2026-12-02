@@ -5,3 +5,6 @@ third_party/
 *.elf
 *.map
 dist/
+combined_output.txt
+context.txt
+.autopatch_backups
