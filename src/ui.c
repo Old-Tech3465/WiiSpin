@@ -1075,6 +1075,53 @@ static s64 seek_target_from_pointer(int pointer_x, const sendspin_t *ss) {
   return target;
 }
 
+/* ---- scrolling title ----------------------------------------------------
+ * Drop-in replacement for gx_text_limited on the title: same signature, so
+ * the call site keeps its existing argument list. A title that fits is drawn
+ * as-is. One that overflows holds at the start, drifts left, holds at the end,
+ * then snaps back - no "..." and no lost words.
+ *
+ * Time-based, not frame-based: the Modern screen redraws at 20 Hz idle and
+ * 60 Hz while pointing, and the scroll speed must not change with it. The
+ * stored copy of the string is the restart key, so a new track starts at the
+ * beginning and an unchanged title keeps its position across redraws.
+ *
+ * Modern only. The Retro grid is repainted at ~4 Hz, far too slow to read a
+ * marquee, so it keeps its bounded single-line row. */
+#define MARQUEE_HOLD_US  1500000
+#define MARQUEE_PX_PER_S 60
+
+static char marquee_text[128];
+static s64 marquee_start_us;
+
+static void draw_title_marquee(int x, int y, int size, u32 color,
+                               const char *text, int max_width) {
+  if (!text || max_width <= 0) return;
+  int text_w = ui_gx_text_width(size, text);
+  if (text_w <= max_width) {
+    marquee_text[0] = 0;
+    ui_gx_text(x, y, size, color, text);
+    return;
+  }
+  if (strcmp(marquee_text, text)) {
+    snprintf(marquee_text, sizeof marquee_text, "%s", text);
+    marquee_start_us = now_us();
+  }
+  int over = text_w - max_width;
+  s64 travel_us = (s64)over * 1000000 / MARQUEE_PX_PER_S;
+  s64 cycle = MARQUEE_HOLD_US + travel_us + MARQUEE_HOLD_US;
+  s64 phase = (now_us() - marquee_start_us) % cycle;
+  int off = 0;
+  if (phase >= MARQUEE_HOLD_US + travel_us) off = over;
+  else if (phase >= MARQUEE_HOLD_US)
+    off = (int)((phase - MARQUEE_HOLD_US) * MARQUEE_PX_PER_S / 1000000);
+  if (off > over) off = over;
+  /* Clip to the band: without this the tail scrolls over the left margin. */
+  ui_gx_clip(x, y - 2, max_width, size + 4);
+  ui_gx_text(x - off, y, size, color, text);
+  ui_gx_clip_reset();
+}
+
 /* ---- Modern player: one grid, no shared rows ---- */
 static void draw_player_gx(const ui_view_t *v) {
   const sendspin_t *ss = v->ss;
@@ -1105,7 +1152,7 @@ static void draw_player_gx(const ui_view_t *v) {
   ui_gx_text(PL_PAD, PL_EYEBROW_Y, 13, accent, "NOW PLAYING");
 
   if (ss->meta_cur.valid) {
-    gx_text_limited(PL_PAD, PL_TITLE_Y, 30, 0xFFFFFFFF,
+    draw_title_marquee(PL_PAD, PL_TITLE_Y, 30, 0xFFFFFFFF,
                     ss->meta_cur.title, PL_TRACK_W);
     gx_text_limited(PL_PAD, PL_ARTIST_Y, 20, 0xE2E8EEFF,
                     dash(ss->meta_cur.artist), PL_TRACK_W);

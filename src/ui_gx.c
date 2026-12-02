@@ -18,6 +18,8 @@ static void *gx_xfb;
 static sys_fontheader *gx_font;
 static GXTexObj gx_font_tex, gx_art_tex;
 static int gx_width, gx_height, gx_ready;
+/* EFB dimensions: GX_SetScissor works in EFB pixels, the UI draws in 640x480. */
+static int gx_fb_w = 640, gx_fb_h = 480;
 static int gx_art_ready;
 
 /* Cached glyph metrics: index is the raw ASCII byte, values are already
@@ -121,6 +123,8 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
   gx_pipe = PIPE_NONE;
   GX_SetCopyClear((GXColor){0, 0, 0, 255}, GX_MAX_Z24);
   GX_SetViewport(0, 0, mode->fbWidth, mode->efbHeight, 0, 1);
+  gx_fb_w = mode->fbWidth;
+  gx_fb_h = mode->efbHeight;
   GX_SetScissor(0, 0, mode->fbWidth, mode->efbHeight);
   GX_SetDispCopySrc(0, 0, mode->fbWidth, mode->efbHeight);
   GX_SetDispCopyDst(mode->fbWidth, mode->xfbHeight);
@@ -183,6 +187,27 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
 }
 
 int ui_gx_ready(void) { return gx_ready; }
+
+void ui_gx_clip(int x, int y, int width, int height) {
+  if (!gx_ready) return;
+  if (x < 0) { width += x; x = 0; }
+  if (y < 0) { height += y; y = 0; }
+  if (width <= 0 || height <= 0) { GX_SetScissor(0, 0, 1, 1); return; }
+  int sx = (int)((s64)x * gx_fb_w / gx_width);
+  int sy = (int)((s64)y * gx_fb_h / gx_height);
+  int sw = (int)((s64)width * gx_fb_w / gx_width);
+  int sh = (int)((s64)height * gx_fb_h / gx_height);
+  if (sx + sw > gx_fb_w) sw = gx_fb_w - sx;
+  if (sy + sh > gx_fb_h) sh = gx_fb_h - sy;
+  if (sw < 1) sw = 1;
+  if (sh < 1) sh = 1;
+  GX_SetScissor((u32)sx, (u32)sy, (u32)sw, (u32)sh);
+}
+
+void ui_gx_clip_reset(void) {
+  if (!gx_ready) return;
+  GX_SetScissor(0, 0, (u32)gx_fb_w, (u32)gx_fb_h);
+}
 
 void ui_gx_fill(int x, int y, int width, int height, u32 rgba) {
   if (!gx_ready || width <= 0 || height <= 0) return;

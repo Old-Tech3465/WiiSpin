@@ -316,9 +316,13 @@ static void config_bool(const char *v, int *dst, const char *key) {
   *dst = parsed;
 }
 
-static void load_config(void) {
-  FILE *f = fopen(CFG_PATH, "r");
-  if (!f) { save_config(); return; }
+/* Parse one config file into cfg. Returns the number of recognised keys, or
+ * -1 when the file cannot be opened. Unknown keys are ignored, not counted,
+ * so a file of pure garbage reports 0 and can be told apart from a good one. */
+static int config_read(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (!f) return -1;
+  int keys = 0;
   char line[512];
   while (fgets(line, sizeof line, f)) {
     char *eq = strchr(line, '=');
@@ -353,14 +357,45 @@ static void load_config(void) {
     else if (!strcmp(k, "disp_width")) config_int(v, &cfg.disp_width, k);
     else if (!strcmp(k, "disp_shift_x")) config_int(v, &cfg.disp_shift_x, k);
     else if (!strcmp(k, "disp_shift_y")) config_int(v, &cfg.disp_shift_y, k);
+    else continue;                     /* unknown key: do not count it */
+    keys++;
   }
   fclose(f);
+  return keys;
+}
+
+/* Load config.txt, falling back to config.txt.bak when the primary is missing
+ * or holds no recognised keys - the shape an interrupted write leaves behind.
+ * A primary with at least one good key is kept, because a hand-written minimal
+ * config is valid and must not be overwritten by a stale backup. Mirrors
+ * identity_load(): the recovered file is promoted, then rewritten cleanly. */
+static void load_config(void) {
+  int keys = config_read(CFG_PATH);
+  int recovered = 0;
+  if (keys <= 0) {
+    int bak = config_read(CFG_BAK_PATH);
+    if (bak > 0) {
+      keys = bak;
+      recovered = 1;
+      log_printf("config: primary unusable, recovered %d keys from %s",
+                 bak, CFG_BAK_PATH);
+    }
+  }
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US) cfg.latency_us = AUDIO_LATENCY_MAX_US;
   if (cfg.buffer_ms < AUDIO_BUF_MIN_MS) cfg.buffer_ms = AUDIO_BUF_MIN_MS;
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
+  if (recovered) {
+    remove(CFG_PATH);
+    if (rename(CFG_BAK_PATH, CFG_PATH) != 0)
+      log_printf("config: could not promote %s; rewriting", CFG_BAK_PATH);
+    save_config();
+    return;
+  }
+  /* -1 = no file yet (first boot), 0 = empty/garbage with no backup. */
+  if (keys <= 0) save_config();
   /* Operator-intent bounds only - the same limits display_clamp() applies.
    * The 720-sample raster limit stays in display_apply(); never fold it back
    * into the stored setting. */

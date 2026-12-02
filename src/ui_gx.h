@@ -13,6 +13,11 @@ void ui_gx_end(void);
 
 /* Primitives. Round rects, circles and gradients each emit ONE GX primitive
  * batch: the old per-scanline GX_Begin/End cost ~900 calls for one panel. */
+/* Scissor a rectangle in the same 640x480 logical space as the primitives,
+ * scaled to the EFB. Used by the scrolling title so glyphs cannot spill past
+ * the band. Always pair with ui_gx_clip_reset() before drawing anything else. */
+void ui_gx_clip(int x, int y, int width, int height);
+void ui_gx_clip_reset(void);
 void ui_gx_fill(int x, int y, int width, int height, u32 rgba);
 void ui_gx_round_rect(int x, int y, int width, int height, int radius, u32 rgba);
 void ui_gx_round_gradient(int x, int y, int width, int height, int radius,
