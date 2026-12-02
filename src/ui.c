@@ -1195,6 +1195,39 @@ static int buffered_ahead_ms(const ui_view_t *v) {
   return (int)(bytes / (u32)(96 * ch));
 }
 
+/* ---- transient OSD chip --------------------------------------------------
+ * Volume / mute / delay feedback that does not steal the footer hint line.
+ * Drawn on the player, setup and pairing-code screens; the editor and
+ * calibration loops own their own button maps, so they do not get it. */
+static void draw_osd_gx(const ui_view_t *v) {
+  char text[32];
+  int w = 216, h = 36;
+  int x = PL_RIGHT - w, y = 64;
+  u32 accent;
+  if (!v || v->osd_kind == UI_OSD_NONE) return;
+  accent = gx_accent();
+  if (v->osd_kind == UI_OSD_VOLUME) {
+    int vol = v->osd_value;
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    gx_glass_panel(x, y, w, h, 12);
+    ui_gx_text(x + 12, y + 9, 15, 0xD2DEE8FF, "VOL");
+    gx_round_rect(x + 52, y + 14, 100, 8, 4, 0x6E8296A0);
+    if (vol > 0) gx_round_rect(x + 52, y + 14, vol, 8, 4, accent);
+    snprintf(text, sizeof text, "%d%%", vol);
+    gx_text_right(x + w - 12, y + 9, 15, 0xFFFFFFFF, text, 48);
+  } else if (v->osd_kind == UI_OSD_MUTE) {
+    gx_glass_panel(x, y, w, h, 12);
+    snprintf(text, sizeof text, "%s", v->osd_value ? "MUTED" : "UNMUTED");
+    ui_gx_text(x + 12, y + 9, 15,
+               v->osd_value ? 0xFF82A7FF : 0xD2DEE8FF, text);
+  } else if (v->osd_kind == UI_OSD_DELAY) {
+    gx_glass_panel(x, y, w, h, 12);
+    snprintf(text, sizeof text, "DELAY %d MS", v->osd_value);
+    ui_gx_text(x + 12, y + 9, 15, 0xD2DEE8FF, text);
+  }
+}
+
 /* ---- Modern player: one grid, no shared rows ---- */
 static void draw_player_gx(const ui_view_t *v) {
   const sendspin_t *ss = v->ss;
@@ -1326,7 +1359,7 @@ static void draw_player_gx(const ui_view_t *v) {
                     PL_TRACK_W);
   }
 
-  if (v->msg && v->msg[0])
+  if (v->msg && v->msg[0] && v->osd_kind == UI_OSD_NONE)
     gx_text_limited(PL_PAD, PL_FOOT_Y, 13, accent, v->msg, PL_TRACK_W);
   else if (show_ring)
     ui_gx_text(PL_PAD, PL_FOOT_Y, 12, 0xD1D8DFFF,
@@ -1335,6 +1368,7 @@ static void draw_player_gx(const ui_view_t *v) {
     ui_gx_text(PL_PAD, PL_FOOT_Y, 12, 0xD1D8DFFF,
                "POINT + A   HOLD A ON THE BAR TO SEEK   B SETUP   HOME MENU");
 
+  draw_osd_gx(v);
   if (v->pointer_valid)
     draw_pointer_gx(px, py, seek_hover || seek_drag_active);
   ui_gx_end();
@@ -1398,7 +1432,7 @@ static void draw_menu_gx(const ui_view_t *v) {
     }
   }
 
-  if (v->msg && v->msg[0])
+  if (v->msg && v->msg[0] && v->osd_kind == UI_OSD_NONE)
     gx_text_limited(24, 414, 16, accent, v->msg, 584);
   else if (page == PAGE_SERVER)
     ui_gx_text(24, 414, 14, 0xA9B6C2FF,
@@ -1408,6 +1442,7 @@ static void draw_menu_gx(const ui_view_t *v) {
   else
     ui_gx_text(24, 414, 15, 0xA9B6C2FF, "POINT + A SELECT    - / + ADJUST");
   ui_gx_text(24, 440, 15, 0xD1D8DFFF, "B BACK    HOME MENU");
+  draw_osd_gx(v);
   if (v->pointer_valid) draw_pointer_gx(px, py, 0);
   ui_gx_end();
 }
@@ -1423,6 +1458,7 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
   if (v->msg && v->msg[0])
     gx_text_limited(56, 354, 18, accent, v->msg, 520);
   ui_gx_text(56, 384, 16, 0xD1D8DFFF, "B CANCELS PAIRING    +/- VOLUME    HOME MENU");
+  draw_osd_gx(v);
   ui_gx_end();
 }
 
@@ -1469,6 +1505,9 @@ static void draw_editor_gx(const char *title, const char *value,
     gx_round_rect(22, 66, 594, 30, 8, 0xDCEBFA28);
   ui_gx_text(24, 70, 19, 0xFFFFFFFF, visible);
   ui_gx_fill(cursor_x, 70, 2, 22, accent);
+  /* Clipped-text markers: the field scrolls, so show when more is hidden. */
+  if (start > 0) ui_gx_text(14, 70, 18, accent, "<");
+  if (value[end]) ui_gx_text(606, 70, 18, accent, ">");
   ui_gx_text(24, 108, 16, 0xA9B6C2FF,
              "POINT + A TYPE   ARROWS MOVE   +/- CURSOR   HOME SAVE/DISCARD");
   ui_gx_text(38, 134, 12, 0xA9B6C2FF, "LETTERS / SYMBOLS");

@@ -54,6 +54,20 @@ static u32 ui_art_cancel_seq, ui_art_clear_seq;
  * The network thread owns identity mutations while connected. config is main-only. */
 static s64 id_save_due, cfg_save_due;
 static int quick_menu_muted;
+
+/* Transient control OSD (volume / mute / delay). The chip is drawn by ui.c;
+ * main.c only stores what happened and when it expires. The Retro console
+ * keeps its text-line feedback via msg; Modern suppresses that footer line
+ * while the chip is up. */
+static int osd_kind = UI_OSD_NONE;
+static int osd_value;
+static s64 osd_until;
+
+static void osd_show(int kind, int value) {
+  osd_kind = kind;
+  osd_value = value;
+  osd_until = now_us() + 2000000;
+}
 static void save_config(void);
 static void id_save_defer(void)  { id_save_due  = now_us() + SAVE_DEBOUNCE_US; }
 static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
@@ -482,6 +496,7 @@ static void do_volume(int delta, char *msg, size_t cap, s64 *until) {
   else { id.volume = v; id_save_defer(); }
   snprintf(msg, cap, "Volume %d%%", v);
   *until = now_us() + 2000000;
+  osd_show(UI_OSD_VOLUME, v);
 }
 
 static void do_mute(char *msg, size_t cap, s64 *until) {
@@ -492,6 +507,7 @@ static void do_mute(char *msg, size_t cap, s64 *until) {
   else { id.muted = m; id_save_defer(); }
   snprintf(msg, cap, "%s", m ? "Muted" : "Unmuted");
   *until = now_us() + 2000000;
+  osd_show(UI_OSD_MUTE, m);
 }
 
 static void do_delay(int delta, char *msg, size_t cap, s64 *until) {
@@ -507,6 +523,7 @@ static void do_delay(int delta, char *msg, size_t cap, s64 *until) {
   else { id.output_delay_ms = d; id_save_defer(); }
   snprintf(msg, cap, "Output delay %d ms", d);
   *until = now_us() + 2000000;
+  osd_show(UI_OSD_DELAY, d);
 }
 
 static void do_latency(int delta, char *msg, size_t cap, s64 *until) {
@@ -1097,6 +1114,9 @@ int main(void) {
 
       ui_view_t view;
       memset(&view, 0, sizeof view);
+      if (osd_until && now_us() >= osd_until) osd_kind = UI_OSD_NONE;
+      view.osd_kind = osd_kind;
+      view.osd_value = osd_value;
       view.ss = &ss; view.id = &id; view.vv = &vv; view.as = &as;
       view.url = cfg.url;
       view.player_name = cfg.name;

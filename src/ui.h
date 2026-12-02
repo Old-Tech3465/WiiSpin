@@ -60,6 +60,13 @@ enum {
 #define UI_HOME_OPEN    (1u << 30)
 #define UI_HOME_CANCEL  (1u << 31)
 
+/* Transient on-screen control feedback: volume, mute and output delay get a
+ * short-lived chip instead of replacing the footer hint line. */
+#define UI_OSD_NONE   0
+#define UI_OSD_VOLUME 1
+#define UI_OSD_MUTE   2
+#define UI_OSD_DELAY  3
+
 typedef struct {
   const sendspin_t *ss;
   const identity_t *id;
@@ -73,6 +80,7 @@ typedef struct {
   int disp_width, disp_shift_x, disp_shift_y;
   int pair_hold, reconnecting, attempts, disconnected;
   int pointer_valid, pointer_x, pointer_y;
+  int osd_kind, osd_value;
   s64 reconnect_secs;
 } ui_view_t;
 
