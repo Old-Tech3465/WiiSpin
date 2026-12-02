@@ -112,6 +112,9 @@ static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 static int menu_open, page, sel;
 static int home_menu;
+/* One-shot latch for the Retro exit dialog's console clear. Reset by
+ * ui_draw() once the dialog closes, so the next opening clears again. */
+static int home_retro_clean;
 static int home_sel;          /* 0 = RESUME, 1 = EXIT */
 static int dash_focus = 1;
 static int nav_mode = NAV_NONE;
@@ -330,17 +333,31 @@ void ui_clear(void) {
   }
 }
 
+/* Boot rows are cached so the Modern screen can repaint ALL of them. GX
+ * redraws the whole panel on every ui_boot() call, so drawing only the newest
+ * row wiped the earlier ones - the version banner disappeared the moment GX
+ * started, leaving a single line on screen. The cache is filled in BOTH modes
+ * so the banner written on the Retro console survives the handover to GX.
+ * Retro needs no cache: row() writes into the console and accumulates. */
+#define BOOT_LINES 8
+static char boot_line[BOOT_LINES][200];
+
 void ui_boot(int r, const char *fmt, ...) {
   char buf[200];
+  int slot = r < 0 ? 0 : (r >= BOOT_LINES ? BOOT_LINES - 1 : r);
   va_list ap; va_start(ap, fmt);
   vsnprintf(buf, sizeof buf, fmt, ap);
   va_end(ap);
+  snprintf(boot_line[slot], sizeof boot_line[slot], "%s", buf);
   if (ui_mode_is_modern()) {
-    int y = 52 + r * 25;
-    if (y > 400) y = 400;
     ui_gx_begin(theme);
     ui_gx_fill(28, 48, 584, 370, 0x00000070);
-    gx_text_limited(52, y, 18, 0xE2E8EEFF, buf, 530);
+    for (int i = 0; i < BOOT_LINES; i++) {
+      if (!boot_line[i][0]) continue;
+      int y = 52 + i * 25;
+      if (y > 400) y = 400;
+      gx_text_limited(52, y, 18, 0xE2E8EEFF, boot_line[i], 530);
+    }
     ui_gx_end();
     return;
   }
@@ -1122,6 +1139,38 @@ static void draw_title_marquee(int x, int y, int size, u32 color,
   ui_gx_clip_reset();
 }
 
+/* ---- transport focus: one rule for draw, click and d-pad ----
+ * dash_command() mirrors the rule the player screen draws with, so a slot is
+ * never enabled in one path and dead in another. dash_step() skips slots the
+ * server does not allow: the accent ring used to park on a greyed-out button
+ * where A did nothing and explained nothing. A pointer click can still set
+ * dash_focus to a disabled slot, but the ring is hidden while pointing and
+ * the next d-pad press steps off it onto a live one. */
+static int dash_command(int control, const sendspin_t *ss) {
+  if (control == 0) return SS_CTL_PREVIOUS;
+  if (control == 1)
+    return !strcmp(ss->playback_state, "playing") ? SS_CTL_PAUSE : SS_CTL_PLAY;
+  return SS_CTL_NEXT;
+}
+
+static int dash_enabled(int control, const sendspin_t *ss) {
+  return (ss->controller_supported & SS_CTL_MASK(dash_command(control, ss))) != 0;
+}
+
+static int dash_step(int from, int dir, const sendspin_t *ss) {
+  for (int i = from + dir; i >= 0 && i < 3; i += dir)
+    if (dash_enabled(i, ss)) return i;
+  return from;
+}
+
+/* -1 when the server allows no transport command at all: the ring then stays
+ * on MENU rather than leaving the operator on a dead button. */
+static int dash_first(const sendspin_t *ss) {
+  for (int i = 0; i < 3; i++)
+    if (dash_enabled(i, ss)) return i;
+  return -1;
+}
+
 /* ---- Modern player: one grid, no shared rows ---- */
 static void draw_player_gx(const ui_view_t *v) {
   const sendspin_t *ss = v->ss;
@@ -1203,7 +1252,7 @@ static void draw_player_gx(const ui_view_t *v) {
   for (int i = 0; i < 3; i++) {
     int x, y, w, h;
     player_ctrl_rect(i, &x, &y, &w, &h);
-    int enabled = (ss->controller_supported & SS_CTL_MASK(controls[i])) != 0;
+    int enabled = dash_enabled(i, ss);
     int hover = v->pointer_valid && in_rect(px, py, x, y, w, h);
     gx_button(x, y, w, h, i == 1 ? 22 : 18, hover,
               show_ring && dash_focus == i, i == 1, enabled, accent);
@@ -1468,7 +1517,12 @@ static void draw_home_menu_gx(const ui_view_t *v) {
 }
 
 static void draw_home_menu_retro(void) {
-  ui_clear();
+  /* Clear ONCE per opening, not per repaint. The main loop redraws Retro
+   * every 15 frames (~4 Hz), so an unconditional clear here erased and
+   * repainted the whole console four times a second and the dialog visibly
+   * flickered. It cannot simply be dropped: the player's rows would show
+   * through around the box. ui_draw() re-arms the latch on close. */
+  if (!home_retro_clean) { ui_clear(); home_retro_clean = 1; }
   box_rule(8);
   box_row(10, ACC, "  EXIT TO HOMEBREW?");
   box_rule(12);
@@ -1483,6 +1537,8 @@ static void draw_home_menu_retro(void) {
 void ui_draw(const ui_view_t *v) {
   char code[8];
   pairing_format_code(v->ss->pair.code_packed, code);
+  /* Dialog closed: allow the next opening to clear the console again. */
+  if (!home_menu) home_retro_clean = 0;
   if (home_menu) {
     if (ui_mode_is_modern()) draw_home_menu_gx(v);
     else draw_home_menu_retro();
@@ -1738,15 +1794,18 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
       }
       if (down & WPAD_BUTTON_UP)   { dash_focus = 3; return a | UI_DIRTY; }
       if (down & WPAD_BUTTON_DOWN) {
-        if (dash_focus == 3) dash_focus = 1;
+        int first = dash_first(ss);
+        if (dash_focus == 3 && first >= 0) dash_focus = first;
         return a | UI_DIRTY;
       }
       if (down & WPAD_BUTTON_LEFT) {
-        if (dash_focus > 0 && dash_focus < 3) dash_focus--;
+        if (dash_focus > 0 && dash_focus < 3)
+          dash_focus = dash_step(dash_focus, -1, ss);
         return a | UI_DIRTY;
       }
       if (down & WPAD_BUTTON_RIGHT) {
-        if (dash_focus >= 0 && dash_focus < 2) dash_focus++;
+        if (dash_focus >= 0 && dash_focus < 2)
+          dash_focus = dash_step(dash_focus, 1, ss);
         return a | UI_DIRTY;
       }
     }
