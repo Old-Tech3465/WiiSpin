@@ -112,6 +112,7 @@ static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 static int menu_open, page, sel;
 static int home_menu;
+static int home_sel;          /* 0 = RESUME, 1 = EXIT */
 static int dash_focus = 1;
 static int nav_mode = NAV_NONE;
 static int last_px = -1, last_py = -1;
@@ -447,6 +448,7 @@ void ui_init(int t, int vc) {
   viz_color = vc ? 1 : 0;
   menu_open = page = sel = 0;
   home_menu = 0;
+  home_sel = 0;
   dash_focus = 1;
   nav_mode = NAV_NONE;
   last_px = last_py = -1;
@@ -982,8 +984,14 @@ static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
                        top, bottom);
   gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF48);
 }
+/* Near-black glass. Pure black at 0xF2..0xF7 (95-97% opaque) lets only ~5%
+ * of the artwork through. The old 0x0A121A tint at 71-88% alpha composited
+ * to grey over bright art. Border and hairline stay deliberately faint. */
 static void gx_glass_panel(int x, int y, int width, int height, int radius) {
-  gx_glass_panel_a(x, y, width, height, radius, 0x0A121AB4, 0x05090EE0);
+  gx_round_rect(x, y, width, height, radius, 0xFFFFFF18);
+  ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2,
+                       0x000000F2, 0x000000F7);
+  gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF20);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,
@@ -1282,7 +1290,7 @@ static void draw_code_gx(const ui_view_t *v, const char *code) {
 static void draw_editor_gx(const char *title, const char *value,
                            size_t cursor, int key_x, int key_y, int uppercase,
                            int pointer_valid, int pointer_x, int pointer_y,
-                           int confirm_exit) {
+                           int confirm_exit, int confirm_sel) {
   u32 accent = gx_accent();
   size_t start = cursor, end;
   char visible[256], prefix[256];
@@ -1347,6 +1355,7 @@ static void draw_editor_gx(const char *title, const char *value,
   }
 
   if (confirm_exit) {
+    int show_sel = nav_mode != NAV_POINTER;
     ui_gx_fill(0, 0, 640, 480, 0x00000060);
     gx_glass_panel(132, 180, 376, 140, 20);
     gx_text_centred(320, 202, 20, 0xFFFFFFFF, "SAVE CHANGES?");
@@ -1354,46 +1363,52 @@ static void draw_editor_gx(const char *title, const char *value,
                      in_rect(pointer_x, pointer_y, 160, 254, 140, 42);
     int discard_hover = pointer_valid &&
                         in_rect(pointer_x, pointer_y, 340, 254, 140, 42);
-    gx_button(160, 254, 140, 42, 12, save_hover, 0, 1, 1, accent);
-    gx_button(340, 254, 140, 42, 12, discard_hover, 0, 0, 1, accent);
-    if (discard_hover)
+    gx_button(160, 254, 140, 42, 12, save_hover,
+              show_sel && confirm_sel == 0, 1, 1, accent);
+    gx_button(340, 254, 140, 42, 12, discard_hover,
+              show_sel && confirm_sel == 1, 0, 1, accent);
+    if (discard_hover || (show_sel && confirm_sel == 1))
       gx_round_rect(342, 256, 136, 38, 10, 0xFF4A4A40);
     gx_text_centred(230, 266, 16, 0xFFFFFFFF, "SAVE");
     gx_text_centred(410, 266, 16, 0xFFFFFFFF, "DISCARD");
     gx_text_centred(320, 304, 13, 0xA9B6C2FF,
-                    "A SAVE   B DISCARD   HOME RETURN");
+                    "ARROWS CHOOSE   A SELECT   B DISCARD");
   }
   if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y, field_hover);
   ui_gx_end();
 }
 
-static void draw_editor_exit_retro(void) {
+static void draw_editor_exit_retro(int sel) {
   box_rule(15);
   box_row(16, ACC, "  SAVE CHANGES?");
-  box_row(18, TXT, "  A = save and exit   B = discard and exit");
-  box_row(19, MUT, "  HOME = return to editing");
+  box_row(17, sel == 0 ? ACC : MUT, "  %s Save and exit", sel == 0 ? ">" : " ");
+  box_row(18, sel == 1 ? ACC : MUT, "  %s Discard and exit", sel == 1 ? ">" : " ");
+  box_row(19, MUT, "  Arrows choose   A select   B discard   HOME return");
   box_rule(20);
 }
 
 static void draw_home_menu_gx(const ui_view_t *v) {
   u32 accent = gx_accent();
+  /* Modal dialogs always show what A will do, unless you are pointing. */
+  int show_sel = nav_mode != NAV_POINTER;
   ui_gx_begin(theme);
   ui_gx_fill(0, 0, 640, 480, 0x00000060);
   gx_glass_panel(110, 178, 420, 170, 22);
   gx_text_centred(320, 200, 24, 0xFFFFFFFF, "EXIT TO HOMEBREW?");
-
   int resume_hover = v->pointer_valid &&
                      in_rect(v->pointer_x, v->pointer_y, 175, 270, 140, 50);
   int exit_hover = v->pointer_valid &&
                    in_rect(v->pointer_x, v->pointer_y, 325, 270, 140, 50);
-  gx_button(175, 270, 140, 50, 14, resume_hover, 0, 1, 1, accent);
-  gx_button(325, 270, 140, 50, 14, exit_hover, 0, 0, 1, accent);
-  if (exit_hover)
+  gx_button(175, 270, 140, 50, 14, resume_hover,
+            show_sel && home_sel == 0, 1, 1, accent);
+  gx_button(325, 270, 140, 50, 14, exit_hover,
+            show_sel && home_sel == 1, 0, 1, accent);
+  if (exit_hover || (show_sel && home_sel == 1))
     gx_round_rect(327, 272, 136, 46, 12, 0xFF4A4A40);
   gx_text_centred(245, 286, 18, 0xFFFFFFFF, "RESUME");
   gx_text_centred(395, 286, 18, 0xFFFFFFFF, "EXIT");
-  gx_text_centred(320, 330, 13, 0xA9B6C2FF, "A EXIT    B RESUME");
-
+  gx_text_centred(320, 330, 13, 0xA9B6C2FF,
+                  "ARROWS CHOOSE   A SELECT   B RESUME");
   if (v->pointer_valid) draw_pointer_gx(v->pointer_x, v->pointer_y, 0);
   ui_gx_end();
 }
@@ -1403,9 +1418,12 @@ static void draw_home_menu_retro(void) {
   box_rule(8);
   box_row(10, ACC, "  EXIT TO HOMEBREW?");
   box_rule(12);
-  box_row(15, TXT, "  A = exit to the Homebrew Channel");
-  box_row(17, TXT, "  B = resume playback");
-  box_rule(19);
+  box_row(15, home_sel == 0 ? ACC : MUT, "  %s Resume playback",
+          home_sel == 0 ? ">" : " ");
+  box_row(17, home_sel == 1 ? ACC : MUT, "  %s Exit to the Homebrew Channel",
+          home_sel == 1 ? ">" : " ");
+  box_row(19, MUT, "  Arrows choose   A select   B resume");
+  box_rule(21);
 }
 
 void ui_draw(const ui_view_t *v) {
@@ -1584,30 +1602,36 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t *ss,
   if (!down && !menu_open && !home_menu && !seek_drag_active) return a;
 
   if (home_menu) {
+    if (down & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT |
+                WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
+      home_sel ^= 1;
+      return a | UI_DIRTY;
+    }
     if (ui_mode_is_modern() && pointer_valid && (down & WPAD_BUTTON_A)) {
-      if (pointer_y >= 270 && pointer_y < 330 &&
-          pointer_x >= 175 && pointer_x < 315) {
+      if (in_rect(pointer_x, pointer_y, 175, 270, 140, 50)) {
         home_menu = 0;
         return UI_HOME_CANCEL | UI_DIRTY;
       }
-      if (pointer_y >= 270 && pointer_y < 330 &&
-          pointer_x >= 325 && pointer_x < 465) {
+      if (in_rect(pointer_x, pointer_y, 325, 270, 140, 50)) {
         home_menu = 0;
         return UI_EXIT | UI_DIRTY;
       }
-      return UI_NONE;
+      return a;   /* empty space does nothing */
     }
-    if (down & WPAD_BUTTON_A) { home_menu = 0; return UI_EXIT | UI_DIRTY; }
+    if (down & WPAD_BUTTON_A) {
+      home_menu = 0;
+      return (home_sel == 1 ? UI_EXIT : UI_HOME_CANCEL) | UI_DIRTY;
+    }
     if (down & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) {
       home_menu = 0;
       return UI_HOME_CANCEL | UI_DIRTY;
     }
-    return UI_NONE;
+    return a;
   }
-
   if (down & WPAD_BUTTON_HOME) {
     seek_drag_active = 0;
     home_menu = 1;
+    home_sel = 0;
     return UI_HOME_OPEN | UI_DIRTY;
   }
   if (down & WPAD_BUTTON_PLUS)  a |= UI_VOL_UP;
@@ -1753,7 +1777,7 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
   size_t cursor;
   int pointer_valid = 0, pointer_x = 0, pointer_y = 0;
   int uppercase = 0;
-  int redraw = 1, confirm_exit = 0;
+  int redraw = 1, confirm_exit = 0, confirm_sel = 0;
   int sleeping = 0;
   int last_pointer_valid = 0, last_pointer_x = 0, last_pointer_y = 0;
   s64 last_activity_us = now_us();
@@ -1772,7 +1796,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
       if (ui_mode_is_modern()) {
         draw_editor_gx(title ? title : "EDIT TEXT", edit, cursor,
                        key_x, key_y, uppercase,
-                       pointer_valid, pointer_x, pointer_y, confirm_exit);
+                             pointer_valid, pointer_x, pointer_y,
+                             confirm_exit, confirm_sel);
       } else {
         ui_clear();
         box_rule(1);
@@ -1817,7 +1842,8 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
         box_row(box_bot - 1, MUT, "  Arrows move around keys; +/- moves the text cursor.");
         box_rule(box_bot);
       }
-      if (confirm_exit && !ui_mode_is_modern()) draw_editor_exit_retro();
+      if (confirm_exit && !ui_mode_is_modern())
+        draw_editor_exit_retro(confirm_sel);
       redraw = 0;
     }
 
@@ -1895,21 +1921,35 @@ int ui_edit_text(const char *title, char *value, size_t cap, int sleep_minutes) 
     redraw = 1;
 
     if (confirm_exit) {
-      if (down & WPAD_BUTTON_HOME) confirm_exit = 0;
-      else if (down & WPAD_BUTTON_A) {
-        if (!pointer_valid) { snprintf(value, cap, "%s", edit); return 1; }
-        if (pointer_y >= 254 && pointer_y < 296 &&
-            pointer_x >= 160 && pointer_x < 300) {
+      if (down & (WPAD_BUTTON_LEFT | WPAD_BUTTON_RIGHT |
+                  WPAD_BUTTON_UP | WPAD_BUTTON_DOWN)) {
+        confirm_sel ^= 1;
+      } else if (down & WPAD_BUTTON_HOME) {
+        confirm_exit = 0;
+      } else if (down & WPAD_BUTTON_A) {
+        if (pointer_valid) {
+          if (in_rect(pointer_x, pointer_y, 160, 254, 140, 42)) {
+            snprintf(value, cap, "%s", edit);
+            return 1;
+          }
+          if (in_rect(pointer_x, pointer_y, 340, 254, 140, 42)) return 0;
+        } else if (confirm_sel == 0) {
           snprintf(value, cap, "%s", edit);
           return 1;
+        } else {
+          return 0;
         }
-        if (pointer_y >= 254 && pointer_y < 296 &&
-            pointer_x >= 340 && pointer_x < 480) return 0;
-      } else if (down & WPAD_BUTTON_B) return 0;
+      } else if (down & WPAD_BUTTON_B) {
+        return 0;
+      }
       continue;
     }
 
-    if (down & WPAD_BUTTON_HOME) { confirm_exit = 1; continue; }
+    if (down & WPAD_BUTTON_HOME) {
+      confirm_exit = 1;
+      confirm_sel = 0;
+      continue;
+    }
     if ((down & WPAD_BUTTON_MINUS) && cursor) cursor--;
     if ((down & WPAD_BUTTON_PLUS) && cursor < strlen(edit)) cursor++;
     if (down & WPAD_BUTTON_B) {

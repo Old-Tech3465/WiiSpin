@@ -84,10 +84,10 @@ void display_geometry(char *out, size_t cap) {
 
 /* ---- local widgets: same language as the Modern setup screens ---- */
 static void dpanel(int x, int y, int w, int h, int r) {
-  ui_gx_round_rect(x, y, w, h, r, 0xDCEBFA36);
+  ui_gx_round_rect(x, y, w, h, r, 0xFFFFFF18);
   ui_gx_round_gradient(x + 2, y + 2, w - 4, h - 4, r - 2,
-                       0x0A121AE0, 0x05090EF0);
-  ui_gx_round_rect(x + 20, y + 3, w - 40, 1, 0, 0xFFFFFF48);
+                       0x000000F2, 0x000000F7);
+  ui_gx_round_rect(x + 20, y + 3, w - 40, 1, 0, 0xFFFFFF20);
 }
 
 static void dbtn(int x, int y, int w, int h, int hover, u32 accent,
@@ -180,7 +180,7 @@ static void draw_cal(int px, int py, int pv) {
   dtextc(BTN_RST + BTN_W / 2, BTN_Y + 8, 15, 0xFFFFFFFF, "RESET");
 
   ui_gx_text(PANEL_X, 452, 13, 0xD1D8DFFF,
-             "D-PAD SIZE/VPOS   +/- HPOS   A SAVE   B CANCEL   1 RESET");
+             "D-PAD ADJUST  A SAVE  B CANCEL  1 RESET  POINT+A FOR BUTTONS");
   if (pv) {
     /* Reuse the shared pointer so the pose rules stay identical. */
     ui_draw_pointer(px, py, 0);
@@ -240,6 +240,11 @@ int display_calibrate(int sleep_minutes) {
     if (down & WPAD_BUTTON_MINUS) { cur.shift_x -= 1; changed = 1; }
 
     if (pv) {
+    /* A with a valid pointer belongs to whatever is under it. Consume the
+     * bit FIRST, then re-arm it only if SAVE was actually hit - otherwise
+     * every stepper click fell through to the save-and-exit below. */
+    if (pv && (down & WPAD_BUTTON_A)) {
+      down &= ~WPAD_BUTTON_A;
       for (int i = 0; i < 3; i++) {
         int y = ROW_Y0 + i * ROW_PITCH;
         int minus = in_rect(px, py, STEP_MX, y, STEP_W, STEP_H);
@@ -260,28 +265,6 @@ int display_calibrate(int sleep_minutes) {
       else if (in_rect(px, py, BTN_CANC, BTN_Y, BTN_W, BTN_H))
         down |= WPAD_BUTTON_B;
     }
-
-    if (down & WPAD_BUTTON_1) {
-      cur.width = cur.shift_x = cur.shift_y = 0;
-      changed = 1;
-    }
-    if (changed) {
-      display_set(&cur);
-      display_apply();
-      redraw = 1;
-    }
-    if (down & WPAD_BUTTON_A) {
-      if (sleeping) { VIDEO_SetBlack(FALSE); VIDEO_Flush(); }
-      log_printf("display: calibration saved (w%+d x%+d y%+d)",
-                 cur.width, cur.shift_x, cur.shift_y);
-      return 1;
-    }
-    if (down & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) {
-      cur = orig;
-      display_apply();
-      if (sleeping) { VIDEO_SetBlack(FALSE); VIDEO_Flush(); }
-      log_printf("display: calibration cancelled, geometry restored");
-      return 0;
     }
   }
 }
