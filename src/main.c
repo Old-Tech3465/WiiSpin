@@ -232,10 +232,12 @@ static config_t cfg = {
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
+#define CFG_TMP_PATH CFG_PATH ".tmp"
+#define CFG_BAK_PATH CFG_PATH ".bak"
 
 static void save_config(void) {
-  FILE *f = fopen(CFG_PATH, "w");
-  if (!f) { log_printf("config: could not write %s", CFG_PATH); return; }
+  FILE *f = fopen(CFG_TMP_PATH, "w");
+  if (!f) { log_printf("config: could not write %s", CFG_TMP_PATH); return; }
   int ok = fprintf(f, "# WiiSpin configuration\n"
     "# Set server_url to your Sendspin WebSocket URL (ws://host:8927/sendspin).\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
@@ -254,8 +256,24 @@ static void save_config(void) {
     ui_theme_name(cfg.ui_theme), ui_mode_name(cfg.ui_mode),
     cfg.viz_color, cfg.disc_light,
     cfg.screen_sleep_min, cfg.disp_width, cfg.disp_shift_x, cfg.disp_shift_y) >= 0;
+  if (fflush(f) != 0) ok = 0;
   if (fclose(f) != 0) ok = 0;
-  if (!ok) log_printf("config: failed while writing %s", CFG_PATH);
+  if (!ok) {
+    remove(CFG_TMP_PATH);
+    log_printf("config: failed while writing %s", CFG_TMP_PATH);
+    return;
+  }
+  /* Same sequence as identity_save(): libfat rename is not assumed to
+   * replace an existing destination, so move the old file aside first. */
+  remove(CFG_BAK_PATH);
+  rename(CFG_PATH, CFG_BAK_PATH);
+  if (rename(CFG_TMP_PATH, CFG_PATH) != 0) {
+    rename(CFG_BAK_PATH, CFG_PATH);
+    remove(CFG_TMP_PATH);
+    log_printf("config: rename to %s failed", CFG_PATH);
+    return;
+  }
+  remove(CFG_BAK_PATH);
 }
 
 static int parse_config_int(const char *v, int *out) {

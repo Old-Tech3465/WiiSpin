@@ -786,7 +786,7 @@ static void handle_artwork(sendspin_t *ss, int type, const u8 *p, u32 len) {
 
   if (flags & 1) {
     if (len != 1) {
-      fatal(ss, "Artwork cancel must be 2 bytes");
+      fatal(ss, "Artwork cancel has unexpected length %lu", (unsigned long)len);
       return;
     }
     if (ss->artwork_inflight && ss->artwork_channel == channel) {
