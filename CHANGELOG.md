@@ -125,6 +125,7 @@ Assistant. Earlier entries below are pre-release development history.
   not a certified CSPRNG.
 - Joining a group can wait before audio starts: Sendspin uses one send-ahead for
   the whole group, equal to the largest any member requests.
+- Sometimes on first boot DHCP doesn't work restarting wii fixes.
   
 ## v1.7.0 — 2026-12-01
 
