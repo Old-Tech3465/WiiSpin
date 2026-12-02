@@ -10,14 +10,17 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 `visualizer@v1`, `controller@v1`, `artwork@v1`
 
 > **AI-generated code, tested by me.** The code here was written with AI assistance,
-> then reviewed, built and run on two real Wiis by me. It is not certified,
-> audited, or official anything — use it at your own risk.
+> then reviewed, built and run on two real Wiis and in Dolphin by me. It is not
+> certified, audited, or official anything — use it at your own risk.
 >
 > **Not tested on Wii U (vWii).** It might work, it might not.
 >
-> **Dolphin should run it**, but there's no slot LED in an emulator — and if you're
-> already on a PC, you're better off running an
-> [official Sendspin client](https://github.com/Sendspin) natively on your own OS.
+> **Dolphin is verified working** — playback, sync, metadata, artwork and the
+> Modern UI all run correctly in the emulator. There is no slot LED there, and
+> the emulator's host networking can add jitter that real hardware does not see.
+> If you are already on a PC, an
+> [official Sendspin client](https://github.com/Sendspin) will still serve you
+> better natively; Dolphin is for development and testing.
 
 ### On-screen interface
 
@@ -242,6 +245,8 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
 - Screen calibration is manual; the console cannot detect the display.
 - Untested on Wii U. No slot LED in Dolphin or on Wii Mini.
+- Dolphin is verified for playback and UI, but its slot LED is absent by design
+  and its networking is the host's, not the Wii's.
 - Keys are seeded from VSync jitter — fine for a LAN music player, **not** a certified CSPRNG.
 - `identity.json` holds your private key and pairing secrets. Back it up; deleting it means re-pairing.
 

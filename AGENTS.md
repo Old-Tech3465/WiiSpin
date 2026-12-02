@@ -95,9 +95,13 @@ buffer instead (see postmortems).
 
 ## Hardware facts confirmed on real consoles
 
-- Tested on **two real Wiis**. **Not tested on Wii U (vWii)** — it may work, but
-  the slot LED is absent. **Dolphin** runs it, but lacks the slot LED (detected
-  by opening `/dev/dolphin`).
+- Tested on **two real Wiis** and **verified in Dolphin** (playback, clock sync,
+  metadata, artwork, Modern and Retro UI). **Not tested on Wii U (vWii)** — it may
+  work, but the slot LED is absent. Dolphin has no slot LED either; it is detected
+  by opening `/dev/dolphin`, and `disc_led_available()` returns 0 there.
+- Dolphin is a valid test target for protocol and UI work. It is **not** a valid
+  target for LED behaviour, and its host networking adds jitter the Wii does not
+  see — judge buffer health by `underrun`, not by `gap`.
 - **Disc-slot LED = bit 5 of `0xCD0000C0`** (uncached PPC mirror of the Hollywood
   GPIO output register `0x0D0000C0`). Single 32-bit read-modify-write, IRQ-guarded,
   touching only bit 5. Verified working.

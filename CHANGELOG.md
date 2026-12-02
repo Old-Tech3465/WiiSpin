@@ -3,7 +3,8 @@
 ## v1.8.0 — 2026-12-02
 
 **First public release.** Verified on two original Wii consoles against Music
-Assistant. Earlier entries below are pre-release development history.
+Assistant, and verified in the Dolphin emulator. Earlier entries below are
+pre-release development history.
 
 ### Playback and protocol
 - Sendspin client over plain `ws://` with Noise `KKpsk2_25519_ChaChaPoly_SHA256`
@@ -121,6 +122,9 @@ Assistant. Earlier entries below are pre-release development history.
 - 48 kHz / 16-bit analogue output only; the server resamples. No Opus or FLAC.
 - Client-initiated only: the Wii does not advertise itself or listen for servers.
 - No slot LED on Wii Mini, vWii or Dolphin. **Not tested on Wii U (vWii).**
+- Dolphin is verified for playback, sync, metadata, artwork and both UIs. Its
+  slot LED is absent by design and its networking is the host's, so buffer
+  timing there is not representative of real hardware.
 - Keys are seeded from timebase jitter across VSyncs — adequate for a LAN player,
   not a certified CSPRNG.
 - Joining a group can wait before audio starts: Sendspin uses one send-ahead for
