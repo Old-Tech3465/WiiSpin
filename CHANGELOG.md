@@ -50,7 +50,7 @@ pre-release development history.
 
 ### Wii Remote pointer
 - Three poses drawn as a two-pass silhouette: **pointing** idle, **closed grip**
-  while A is held, **open palm** over something draggable (seek bar, text field).
+  while A is held, **open palm** over the draggable seek bar (not a text field).
 - Pose is read live inside the draw call. Caching it in a caller froze the grip
   pose for the whole keyboard session, because the editor and calibration loops
   do not call `ui_input()`.

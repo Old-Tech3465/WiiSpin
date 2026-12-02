@@ -144,7 +144,7 @@ static u32 gx_accent(void);
  * caller-set flag froze at whatever it was on entry (the stuck-grip bug).
  *   pointing = idle
  *   grip     = A held
- *   open     = hovering something draggable (seek bar, text field)
+ *   open     = hovering the draggable seek bar (NOT a text field)
  * Two passes per pose: black silhouette PTR_OUT larger, then the white
  * fill inset, so the outline follows the union with no internal seams. */
 #define PTR_OUT 3
@@ -1552,7 +1552,10 @@ static void draw_editor_gx(const char *title, const char *value,
     gx_text_centred(320, 304, 13, 0xA9B6C2FF,
                     "ARROWS CHOOSE   A SELECT   B DISCARD");
   }
-  if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y, field_hover);
+  /* Pointing, not open palm. The value line places a caret on click; it is
+   * not something you drag, so the open hand was the wrong affordance and
+   * read as "grab". field_hover still drives the highlight rect above. */
+  if (pointer_valid) draw_pointer_gx(pointer_x, pointer_y, 0);
   ui_gx_end();
 }
 

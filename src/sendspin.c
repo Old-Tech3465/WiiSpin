@@ -19,6 +19,25 @@ static u8 tx_ct[65536];
  * identity.json writes; pairing writes stay immediate. */
 #define ID_SAVE_DEBOUNCE_US 2000000
 
+/* Advertise slightly LESS than the ring's true size.
+ *
+ * The Dolphin log shows Music Assistant filling to the advertised
+ * buffer_capacity, not to min_buffer_ms: send_ahead lands at roughly
+ * capacity - 50 ms every time (2949/3000, 5949/6000, 9924/10000,
+ * 1449/1500). Advertising the full ring therefore aims the server at
+ * ~99% full, and the 13 B/chunk accounting overhead plus any jitter tips
+ * audio_enqueue over the ceiling: C climbed to 177 at 6000 ms and to 46
+ * within 20 s at 1500 ms, where gap jumped 55200 frames (1.15 s of pad).
+ *
+ * 95% leaves real headroom (~350 ms at 6000 ms, ~125 ms at 1500 ms) while
+ * min_buffer_ms still asks the server to keep 75% queued. We hold slightly
+ * less audio but stop *dropping* it, which is the audible failure.
+ * Divide before multiplying so the u32 cannot overflow. */
+#define AUDIO_ADVERTISE_PERCENT 95
+static u32 advertised_capacity_bytes(void) {
+  return audio_capacity_bytes() / 100u * AUDIO_ADVERTISE_PERCENT;
+}
+
 static void id_save_defer(sendspin_t *ss) {
   ss->id_dirty = 1;
   ss->id_save_due_us = now_us() + ID_SAVE_DEBOUNCE_US;
@@ -1042,7 +1061,7 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
         cJSON_AddNumberToObject(f, "bit_depth", 16);
         cJSON_AddItemToArray(fmts, f);
       }
-      cJSON_AddNumberToObject(sup, "buffer_capacity", audio_capacity_bytes());
+      cJSON_AddNumberToObject(sup, "buffer_capacity", advertised_capacity_bytes());
       cJSON *vsup = cJSON_AddObjectToObject(h, "visualizer@v1_support");
       cJSON_AddNumberToObject(vsup, "buffer_capacity", VIZ_BUF_CAP);
       cJSON *pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
@@ -1056,6 +1075,10 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len) {
       cJSON *ua = cJSON_AddObjectToObject(h, "unpaired_access");
       cJSON_AddBoolToObject(ua, "enabled", ss->allow_unpaired);
       send_json(ss, "client/hello", h);
+      log_printf("hello: buffer_capacity advertised %lu B of %lu B ring (%d%%)",
+                 (unsigned long)advertised_capacity_bytes(),
+                 (unsigned long)audio_capacity_bytes(),
+                 AUDIO_ADVERTISE_PERCENT);
       ss->sent_hello = 1;
       set_status(ss, "Securely connected to %s", ss->server_name);
     }
