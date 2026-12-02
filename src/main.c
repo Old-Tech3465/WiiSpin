@@ -8,6 +8,7 @@
 #include "log.h"
 #include "ui.h"
 #include "ui_gx.h"
+#include "display.h"
 #include "artwork_decode.h"
 #include "version.h"
 #include <console.h>
@@ -18,6 +19,8 @@
 #include <unistd.h>
 #include <errno.h>
 #include <limits.h>
+#include <ogc/conf.h>
+#include <ogc/wiilaunch.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
@@ -26,6 +29,7 @@
 #define SAVE_DEBOUNCE_US 2000000
 
 static void *xfb;
+static GXRModeObj rmode_obj;
 static GXRModeObj *rmode;
 static sendspin_t ss;
 static identity_t id;
@@ -101,10 +105,26 @@ static int dhcp_join(void) {
   return 0;
 }
 
-static void return_to_menu(void) {
-  log_printf("startup: abandoning stalled worker; returning to menu");
+/* Deterministic return to the Homebrew Channel. exit(0)/return-from-main
+ * only works when a loader stub is present; a forwarder launch has none.
+ * Launching the HBC title directly works in both cases. */
+static void return_to_loader(void) {
   log_flush();
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
+  WII_Initialize();
+  if (WII_LaunchTitle(0x000100014F484243ULL) < 0 &&   /* OHBC */
+      WII_LaunchTitle(0x000100014C554C5AULL) < 0 &&   /* LULZ */
+      WII_LaunchTitle(0x000100014A4F4449ULL) < 0 &&   /* JODI */
+      WII_LaunchTitle(0x0001000148415858ULL) < 0)     /* HAXX */
+    exit(0);
+  for (;;) VIDEO_WaitVSync();
+}
+
+static void return_to_menu(void) {
+  log_printf("startup: abandoning stalled worker; returning to loader");
+  log_flush();
+  /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
+   * force_menu = TRUE is what forced the Wii system menu. */
+  return_to_loader();
   for (;;) VIDEO_WaitVSync();
 }
 
@@ -201,12 +221,14 @@ typedef struct {
     int ui_theme;
     int ui_mode;
     int screen_sleep_min;
+    int disp_width, disp_shift_x, disp_shift_y;
 } config_t;
 
 static config_t cfg = {
     "", "Wii Player", 1, 1,
       AUDIO_LATENCY_DEFAULT_US, 1, 1, AUDIO_BUF_DEFAULT_MS,
-      UI_THEME_GREEN, UI_MODE_MODERN, 5
+  UI_THEME_GREEN, UI_MODE_MODERN, 5,
+  0, 0, 0   /* disp_width, disp_shift_x, disp_shift_y */
 };
 
 #define CFG_PATH "sd:/apps/WiiSpin/config.txt"
@@ -217,7 +239,7 @@ static void save_config(void) {
   int ok = fprintf(f, "# WiiSpin configuration\n"
     "# Set server_url to your Sendspin WebSocket URL (ws://host:8927/sendspin).\n"
     "# latency_us      -> Wii DAC/DMA compensation (0 = MA delay is total)\n"
-    "# ui_theme        -> green | amber | blue | mono\n"
+    "# ui_theme        -> green | amber | blue | mono | cyan | purple | rose\n"
     "# ui_mode         -> modern | retro\n"
     "# screen_sleep_min -> 0 = never, otherwise 1-60 minutes\n"
     "# viz_color       -> 1 colour spectrum bars, 0 plain ASCII\n"
@@ -225,12 +247,13 @@ static void save_config(void) {
     "#                    Theme, spectrum colour and LED are in the B menu.\n"
     "server_url=%s\nplayer_name=%s\n"
     "allow_unpaired=%d\nauto_reconnect=%d\nlatency_us=%d\nbuffer_ms=%d\n"
-    "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n",
+    "ui_theme=%s\nui_mode=%s\nviz_color=%d\ndisc_light=%d\nscreen_sleep_min=%d\n"
+    "disp_width=%d\ndisp_shift_x=%d\ndisp_shift_y=%d\n",
     cfg.url, cfg.name, cfg.allow_unpaired,
     cfg.auto_reconnect, cfg.latency_us, cfg.buffer_ms,
     ui_theme_name(cfg.ui_theme), ui_mode_name(cfg.ui_mode),
     cfg.viz_color, cfg.disc_light,
-    cfg.screen_sleep_min) >= 0;
+    cfg.screen_sleep_min, cfg.disp_width, cfg.disp_shift_x, cfg.disp_shift_y) >= 0;
   if (fclose(f) != 0) ok = 0;
   if (!ok) log_printf("config: failed while writing %s", CFG_PATH);
 }
@@ -309,6 +332,9 @@ static void load_config(void) {
     else if (!strcmp(k, "viz_color")) config_bool(v, &cfg.viz_color, k);
     else if (!strcmp(k, "disc_light")) config_bool(v, &cfg.disc_light, k);
     else if (!strcmp(k, "screen_sleep_min")) config_int(v, &cfg.screen_sleep_min, k);
+    else if (!strcmp(k, "disp_width")) config_int(v, &cfg.disp_width, k);
+    else if (!strcmp(k, "disp_shift_x")) config_int(v, &cfg.disp_shift_x, k);
+    else if (!strcmp(k, "disp_shift_y")) config_int(v, &cfg.disp_shift_y, k);
   }
   fclose(f);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
@@ -317,7 +343,7 @@ static void load_config(void) {
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
-}
+}  
 
 static u32 stack_free_bytes(void) {
   u32 i = 0;
@@ -581,9 +607,12 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
   log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s mode=%s art=%d",
     ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged,
     ui_theme_name(ui_theme_get()), ui_mode_name(ui_mode_get()), ss.artwork_role);
+  log_printf("USER STATS: art_ready=%d art_role=%d art_valid=%d art_ts=%lld",
+             ui_gx_art_ready(), ss.artwork_role, ui_art_current_valid,
+             (long long)ui_art_current_ts);
   log_printf("USER STATS: stk=%lu heap=%lu",
-    (unsigned long)stack_free_bytes(),
-    (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
+             (unsigned long)stack_free_bytes(),
+             (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
   log_flush();
   snprintf(msg, cap, "Stats written to log.txt");
   *until = now_us() + 3000000;
@@ -594,8 +623,11 @@ int main(void) {
   WPAD_Init();
   WPAD_SetDataFormat(WPAD_CHAN_0, WPAD_FMT_BTNS_ACC_IR);
   WPAD_SetVRes(WPAD_CHAN_0, 640, 480);
-  rmode = VIDEO_GetPreferredMode(NULL);
+  rmode_obj = *VIDEO_GetPreferredMode(NULL);
+  rmode = &rmode_obj;
+  CONF_Init();
   xfb = MEM_K0_TO_K1(SYS_AllocateFramebuffer(rmode));
+  display_init(rmode, xfb);
   CON_Init(xfb, 20, 20, rmode->fbWidth, rmode->xfbHeight,
            rmode->fbWidth * VI_DISPLAY_PIX_SZ);
   VIDEO_Configure(rmode);
@@ -616,7 +648,23 @@ int main(void) {
   }
 
   log_open();
+  log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
+  rmode->fbWidth, rmode->efbHeight,
+  rmode->viWidth, rmode->viHeight,
+  rmode->viXOrigin, rmode->viYOrigin,
+  CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   load_config();
+  {
+    display_cfg_t d;
+    d.width = cfg.disp_width;
+    d.shift_x = cfg.disp_shift_x;
+    d.shift_y = cfg.disp_shift_y;
+    display_set(&d);
+    display_apply();
+    char geo[96];
+    display_geometry(geo, sizeof geo);
+    log_printf("display: %s", geo);
+  }
   viz_init();
   ui_init(cfg.ui_theme, cfg.viz_color);
   if (ui_gx_init(rmode, xfb) < 0) {
@@ -749,7 +797,11 @@ int main(void) {
     int pointer_valid = wpad && wpad->ir.valid &&
                         pointer_x >= 0 && pointer_x < 640 &&
                         pointer_y >= 0 && pointer_y < 480;
-    u32 act = ui_input(down, ss.pair.code_packed, &ss,
+    /* Redraw at full rate while pointing: the 20 Hz idle cadence is what made
+     * the cursor look jumpy next to the 60 Hz calibration screen. */
+    if (ui_mode_is_modern() && pointer_valid) dirty = 1;
+    u32 held = WPAD_ButtonsHeld(0);
+    u32 act = ui_input(down, held, ss.pair.code_packed, &ss,
                        pointer_valid, pointer_x, pointer_y);
     if (act & UI_DIRTY) dirty = 1;
     if (act & UI_HOME_OPEN) {
@@ -836,6 +888,31 @@ int main(void) {
       disc_led_test();
       snprintf(msg, sizeof msg, "LED test: %s",
                disc_led_ready() ? "1 s pulse" : "unavailable");
+      msg_until = now_us() + 3000000;
+      dirty = 1;
+    }
+    if (act & UI_CALIBRATE) {
+      if (!ui_mode_is_modern()) {
+        snprintf(msg, sizeof msg, "Calibration needs the Modern UI");
+      } else {
+        int saved = display_calibrate(cfg.screen_sleep_min);
+        display_cfg_t d;
+        display_get(&d);
+        last_activity_us = now_us();
+        if (saved) {
+          cfg.disp_width = d.width;
+          cfg.disp_shift_x = d.shift_x;
+          cfg.disp_shift_y = d.shift_y;
+          cfg_save_defer();
+          snprintf(msg, sizeof msg, "Screen calibration saved");
+        } else {
+          snprintf(msg, sizeof msg, "Screen calibration cancelled");
+        }
+        char geo[96];
+        display_geometry(geo, sizeof geo);
+        log_printf("display: %s", geo);
+        ui_clear();
+      }
       msg_until = now_us() + 3000000;
       dirty = 1;
     }
@@ -960,6 +1037,9 @@ int main(void) {
       view.buffer_ms = cfg.buffer_ms;
       view.viz_color = cfg.viz_color; view.disc_light = cfg.disc_light;
       view.screen_sleep_min = cfg.screen_sleep_min;
+      view.disp_width = cfg.disp_width;
+      view.disp_shift_x = cfg.disp_shift_x;
+      view.disp_shift_y = cfg.disp_shift_y;
       view.allow_unpaired = cfg.allow_unpaired;
       view.auto_reconnect = cfg.auto_reconnect;
       view.pair_hold = pair_hold;
@@ -973,7 +1053,7 @@ int main(void) {
 
       if (!next_heartbeat_us || now_us() >= next_heartbeat_us) {
         next_heartbeat_us = now_us() + 1000000;
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d art=%d/%d",
           ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
           (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
           (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -982,7 +1062,8 @@ int main(void) {
           (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
           (unsigned long)vv.rx, (unsigned long)vv.late,
           disc_led_available(), disc_led_enabled(),
-          ss.pair.ui_window, ss.pair.ui_state);
+          ss.pair.ui_window, ss.pair.ui_state,
+          ui_gx_art_ready(), ss.artwork_role);
       }
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);
@@ -1003,6 +1084,8 @@ int main(void) {
   disc_led_shutdown();
   audio_shutdown();
   log_close();
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, TRUE);
+  /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
+   * force_menu = TRUE is what forced the Wii system menu. */
+  return_to_loader();
   return 0;
 }

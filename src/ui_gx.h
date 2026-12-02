@@ -1,18 +1,31 @@
 #ifndef UI_GX_H
 #define UI_GX_H
-
 #include "common.h"
 #include <gccore.h>
 
-int ui_gx_init(GXRModeObj *mode, void *xfb);
-int ui_gx_ready(void);
+int  ui_gx_init(GXRModeObj *mode, void *xfb);
+int  ui_gx_ready(void);
 void ui_gx_set_art(const u32 *pixels, int width, int height);
 void ui_gx_clear_art(void);
+int  ui_gx_art_ready(void);   /* 1 when a decoded album texture is resident */
 void ui_gx_begin(int theme);
 void ui_gx_end(void);
-void ui_gx_fill(int x, int y, int width, int height, u32 rgba);
-void ui_gx_circle(int x, int y, int radius, u32 rgba);
-void ui_gx_text(int x, int y, int size, u32 rgba, const char *text);
-int ui_gx_text_width(int size, const char *text);
 
+/* Primitives. Round rects, circles and gradients each emit ONE GX primitive
+ * batch: the old per-scanline GX_Begin/End cost ~900 calls for one panel. */
+void ui_gx_fill(int x, int y, int width, int height, u32 rgba);
+void ui_gx_round_rect(int x, int y, int width, int height, int radius, u32 rgba);
+void ui_gx_round_gradient(int x, int y, int width, int height, int radius,
+                          u32 top, u32 bottom);
+void ui_gx_circle(int x, int y, int radius, u32 rgba);
+
+/* Pointer transform: translate to (x,y) and rotate by deg (clockwise on
+ * screen). Shapes are then drawn in LOCAL coords around the hotspot. */
+void ui_gx_pointer_transform(int x, int y, f32 deg);
+void ui_gx_pointer_reset(void);
+
+/* Text. Glyph advances and atlas offsets are cached at init, so measuring
+ * and drawing never call into SYS_GetFontTexture per character. */
+void ui_gx_text(int x, int y, int size, u32 rgba, const char *text);
+int  ui_gx_text_width(int size, const char *text);
 #endif

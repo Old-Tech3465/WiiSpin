@@ -1,12 +1,17 @@
 # WiiSpin Player - configuration
 # Enter the Sendspin WebSocket URL in Setup (for example ws://host:8927/sendspin).
-# latency_us      -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
-# ui_theme        -> green | amber | blue | mono   (accent; black fallback if no art)
-# ui_mode         -> modern | retro
+# latency_us       -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
+# buffer_ms        -> playback buffer, 500-10000 ms. Bigger survives longer
+#                     Wi-Fi dropouts. Reconnect after changing it.
+# ui_theme         -> green | amber | blue | mono | cyan | purple | rose
+# ui_mode          -> modern | retro
 # screen_sleep_min -> 0 = never, otherwise 1-60 minutes
-# viz_color       -> 1 colour spectrum bars, 0 plain ASCII
-# disc_light      -> 1 fade the disc-slot LED in time with the beat.
-#                    Direct GPIO, no third-party library.
+# viz_color        -> 1 colour spectrum bars, 0 plain ASCII
+# disc_light       -> 1 fade the disc-slot LED in time with the beat.
+#                     Direct GPIO, no third-party library.
+# disp_width / disp_shift_x / disp_shift_y
+#                  -> TV geometry trim, set by Appearance > Screen calibration
+#                     in the Modern UI. Leave at 0 unless your TV overscans.
 # Settings are also available in the on-screen Setup menu.
 server_url=
 player_name=Wii Player
@@ -19,3 +24,6 @@ ui_theme=green
 viz_color=1
 disc_light=1
 screen_sleep_min=5
+disp_width=0
+disp_shift_x=0
+disp_shift_y=0
