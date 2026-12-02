@@ -987,11 +987,22 @@ static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
 /* Near-black glass. Pure black at 0xF2..0xF7 (95-97% opaque) lets only ~5%
  * of the artwork through. The old 0x0A121A tint at 71-88% alpha composited
  * to grey over bright art. Border and hairline stay deliberately faint. */
-static void gx_glass_panel(int x, int y, int width, int height, int radius) {
+static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
+                             u32 top, u32 bottom) {
   gx_round_rect(x, y, width, height, radius, 0xFFFFFF18);
   ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2,
-                       0x000000F2, 0x000000F7);
+                       top, bottom);
   gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF20);
+}
+
+/* The player keeps the heavier glass; the full-screen setup panel is lighter
+ * so the blurred album art actually reads through it. */
+static void gx_glass_panel(int x, int y, int width, int height, int radius) {
+  gx_glass_panel_a(x, y, width, height, radius, 0x0000008C, 0x000000B4);
+}
+
+static void gx_glass_panel_player(int x, int y, int w, int h, int r) {
+  gx_glass_panel_a(x, y, w, h, r, 0x000000B4, 0x000000E0);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,
@@ -1222,7 +1233,7 @@ static void draw_menu_gx(const ui_view_t *v) {
   if (sel < 0) sel = 0;
 
   ui_gx_begin(theme);
-  gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
+  gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
   ui_gx_text(24, 28, 18, accent, "WIISPIN  //  SETUP");
   gx_text_limited(24, 58, 24, 0xFFFFFFFF, page_title(page), 470);
 

@@ -606,7 +606,9 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
   log_printf("USER STATS: pair_window=%d pair_state=%d hold=%d staged=%d theme=%s mode=%s art=%d",
     ss.pair.ui_window, ss.pair.ui_state, pair_hold, ss.psk_staged,
     ui_theme_name(ui_theme_get()), ui_mode_name(ui_mode_get()), ss.artwork_role);
-  log_printf("USER STATS: stk=%lu heap=%lu",
+  log_printf("USER STATS: art_ready=%d art_role=%d art_valid=%d art_ts=%lld",
+             ui_gx_art_ready(), ss.artwork_role, ui_art_current_valid,
+             (long long)ui_art_current_ts);
     (unsigned long)stack_free_bytes(),
     (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
   log_flush();
@@ -1049,7 +1051,7 @@ int main(void) {
 
       if (!next_heartbeat_us || now_us() >= next_heartbeat_us) {
         next_heartbeat_us = now_us() + 1000000;
-        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d",
+        log_printf("HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu led=%d/%d pair=%d/%d art=%d/%d",
           ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
           (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
           (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -1058,7 +1060,8 @@ int main(void) {
           (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
           (unsigned long)vv.rx, (unsigned long)vv.late,
           disc_led_available(), disc_led_enabled(),
-          ss.pair.ui_window, ss.pair.ui_state);
+          ss.pair.ui_window, ss.pair.ui_state,
+          ui_gx_art_ready(), ss.artwork_role);
       }
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free", (unsigned long)stk);

@@ -329,6 +329,8 @@ void ui_gx_set_art(const u32 *pixels, int width, int height) {
 
 void ui_gx_clear_art(void) { gx_art_ready = 0; }
 
+int ui_gx_art_ready(void) { return gx_art_ready; }
+
 void ui_gx_begin(int theme) {
   (void)theme;   /* accent is applied by the widgets, the base stays black */
   if (!gx_ready) return;

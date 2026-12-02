@@ -7,6 +7,7 @@ int  ui_gx_init(GXRModeObj *mode, void *xfb);
 int  ui_gx_ready(void);
 void ui_gx_set_art(const u32 *pixels, int width, int height);
 void ui_gx_clear_art(void);
+int  ui_gx_art_ready(void);   /* 1 when a decoded album texture is resident */
 void ui_gx_begin(int theme);
 void ui_gx_end(void);
 

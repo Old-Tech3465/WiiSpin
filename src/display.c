@@ -22,6 +22,15 @@
 #define BTN_CANC 264
 #define BTN_RST  376
 
+/* HARD RASTER LIMITS. The VI drives 720 active samples per line. If
+ * viXOrigin + viWidth exceeds that, or viYOrigin + viHeight runs past the
+ * field, the VI stops producing a valid retrace and VIDEO_WaitVSync()
+ * hangs forever - which locked the calibration loop with no way out.
+ * x is therefore bounded by (720 - w), never by a fixed constant.
+ * 20 lines of vertical travel is inside the blanking on NTSC and PAL. */
+#define VI_LINE_SAMPLES 720
+#define VI_Y_MARGIN     20
+
 static GXRModeObj *vi_mode;
 static void *vi_xfb;
 static int base_w, base_x, base_y;
@@ -48,23 +57,45 @@ void display_init(GXRModeObj *mode, void *xfb) {
 
 void display_get(display_cfg_t *out) { if (out) *out = cur; }
 
+/* Fold the raster limits back into cur, so the on-screen readout shows the
+ * travel the hardware actually got instead of a number it silently ignored. */
+static void display_clamp(void) {
+  cur.width   = clampi(cur.width,   DISPLAY_WIDTH_MIN, DISPLAY_WIDTH_MAX);
+  cur.shift_x = clampi(cur.shift_x, DISPLAY_SHIFT_MIN, DISPLAY_SHIFT_MAX);
+  cur.shift_y = clampi(cur.shift_y, DISPLAY_Y_MIN,     DISPLAY_Y_MAX);
+  if (!ready) return;
+
+  int w = clampi(base_w + cur.width, 560, VI_LINE_SAMPLES) & ~1;
+  cur.width = w - base_w;
+
+  int centre = base_x - (w - base_w) / 2;
+  int x = clampi(centre + cur.shift_x, 0, VI_LINE_SAMPLES - w) & ~1;
+  cur.shift_x = x - centre;
+
+  int y = clampi(base_y + cur.shift_y, 0, base_y + VI_Y_MARGIN);
+  cur.shift_y = y - base_y;
+}
+
 void display_set(const display_cfg_t *cfg) {
   if (!cfg) return;
-  cur.width   = clampi(cfg->width,   DISPLAY_WIDTH_MIN, DISPLAY_WIDTH_MAX);
-  cur.shift_x = clampi(cfg->shift_x, DISPLAY_SHIFT_MIN, DISPLAY_SHIFT_MAX);
-  cur.shift_y = clampi(cfg->shift_y, DISPLAY_Y_MIN,     DISPLAY_Y_MAX);
+  cur = *cfg;
+  display_clamp();
 }
 
 void display_reset(void) {
   cur.width = cur.shift_x = cur.shift_y = 0;
+  display_clamp();
   display_apply();
 }
 
 void display_apply(void) {
   if (!ready) return;
-  int w = clampi(base_w + cur.width, 560, 720) & ~1;
-  int x = clampi(base_x - (w - base_w) / 2 + cur.shift_x, 0, 120) & ~1;
-  int y = clampi(base_y + cur.shift_y, 0, 64);
+  /* Recomputed defensively: cur is already normalised, but this function is
+   * also reachable from boot and from the cancel path. */
+  int w = clampi(base_w + cur.width, 560, VI_LINE_SAMPLES) & ~1;
+  int x = clampi(base_x - (w - base_w) / 2 + cur.shift_x,
+                 0, VI_LINE_SAMPLES - w) & ~1;
+  int y = clampi(base_y + cur.shift_y, 0, base_y + VI_Y_MARGIN);
   vi_mode->viWidth   = (u16)w;
   vi_mode->viXOrigin = (u16)x;
   vi_mode->viYOrigin = (u16)y;
@@ -86,7 +117,7 @@ void display_geometry(char *out, size_t cap) {
 static void dpanel(int x, int y, int w, int h, int r) {
   ui_gx_round_rect(x, y, w, h, r, 0xFFFFFF18);
   ui_gx_round_gradient(x + 2, y + 2, w - 4, h - 4, r - 2,
-                       0x000000F2, 0x000000F7);
+                       0x000000C8, 0x000000E0);
   ui_gx_round_rect(x + 20, y + 3, w - 40, 1, 0, 0xFFFFFF20);
 }
 
@@ -135,7 +166,6 @@ static void draw_pattern(u32 accent) {
   ui_gx_fill(300, 240, 40, 1, 0xFFFFFFAA);
   ui_gx_fill(320, 220, 1, 40, 0xFFFFFFAA);
 
-  /* 4:3 content window inside a 16:9 raster, and a 10% title-safe box. */
   ui_gx_fill(80, 0, 1, 480, 0x6E8296AA);
   ui_gx_fill(559, 0, 1, 480, 0x6E8296AA);
   ui_gx_fill(64, 48, 512, 1, 0x6E829688);
@@ -180,11 +210,8 @@ static void draw_cal(int px, int py, int pv) {
   dtextc(BTN_RST + BTN_W / 2, BTN_Y + 8, 15, 0xFFFFFFFF, "RESET");
 
   ui_gx_text(PANEL_X, 452, 13, 0xD1D8DFFF,
-             "D-PAD ADJUST  A SAVE  B CANCEL  1 RESET  POINT+A FOR BUTTONS");
-  if (pv) {
-    /* Reuse the shared pointer so the pose rules stay identical. */
-    ui_draw_pointer(px, py, 0);
-  }
+             "D-PAD ADJUST   A SAVE   B/HOME CANCEL   1 RESET");
+  if (pv) ui_draw_pointer(px, py, 0);
   ui_gx_end();
 }
 
@@ -231,40 +258,70 @@ int display_calibrate(int sleep_minutes) {
     log_pump();
     if (!down) continue;
 
+    int a_press = (down & WPAD_BUTTON_A) != 0;
+    int hit_save = pv && in_rect(px, py, BTN_SAVE, BTN_Y, BTN_W, BTN_H);
+    int hit_canc = pv && in_rect(px, py, BTN_CANC, BTN_Y, BTN_W, BTN_H);
+    int hit_rst  = pv && in_rect(px, py, BTN_RST,  BTN_Y, BTN_W, BTN_H);
+    int step_row = -1, step_dir = 0;
+    if (pv) {
+      for (int i = 0; i < 3; i++) {
+        int y = ROW_Y0 + i * ROW_PITCH;
+        if (in_rect(px, py, STEP_MX, y, STEP_W, STEP_H)) {
+          step_row = i; step_dir = -1;
+        } else if (in_rect(px, py, STEP_PX, y, STEP_W, STEP_H)) {
+          step_row = i; step_dir = 1;
+        }
+      }
+    }
+
+    /* 1. ESCAPE FIRST. B / HOME / on-screen CANCEL leave immediately, before
+     *    any geometry work, so nothing below can trap the operator. */
+    if ((down & (WPAD_BUTTON_B | WPAD_BUTTON_HOME)) || (a_press && hit_canc)) {
+      cur = orig;
+      VIDEO_WaitVSync();
+      display_apply();
+      if (sleeping) { VIDEO_SetBlack(FALSE); VIDEO_Flush(); }
+      log_printf("display: calibration cancelled, geometry restored");
+      return 0;
+    }
+
+    /* 2. SAVE. With no pointer, A is the save key. With a pointer, A only
+     *    saves when it actually landed on SAVE. */
+    if (a_press && (hit_save || !pv)) {
+      if (sleeping) { VIDEO_SetBlack(FALSE); VIDEO_Flush(); }
+      log_printf("display: calibration saved (w%+d x%+d y%+d)",
+                 cur.width, cur.shift_x, cur.shift_y);
+      return 1;
+    }
+
+    /* 3. Adjustments. A on a stepper / RESET / empty space adjusts or does
+     *    nothing - it can never fall through to SAVE. */
     int changed = 0;
-    if (down & WPAD_BUTTON_LEFT)  { cur.width -= 2; changed = 1; }
-    if (down & WPAD_BUTTON_RIGHT) { cur.width += 2; changed = 1; }
+    if (down & WPAD_BUTTON_LEFT)  { cur.width   -= 2; changed = 1; }
+    if (down & WPAD_BUTTON_RIGHT) { cur.width   += 2; changed = 1; }
     if (down & WPAD_BUTTON_UP)    { cur.shift_y -= 1; changed = 1; }
     if (down & WPAD_BUTTON_DOWN)  { cur.shift_y += 1; changed = 1; }
     if (down & WPAD_BUTTON_PLUS)  { cur.shift_x += 1; changed = 1; }
     if (down & WPAD_BUTTON_MINUS) { cur.shift_x -= 1; changed = 1; }
-
-    if (pv) {
-    /* A with a valid pointer belongs to whatever is under it. Consume the
-     * bit FIRST, then re-arm it only if SAVE was actually hit - otherwise
-     * every stepper click fell through to the save-and-exit below. */
-    if (pv && (down & WPAD_BUTTON_A)) {
-      down &= ~WPAD_BUTTON_A;
-      for (int i = 0; i < 3; i++) {
-        int y = ROW_Y0 + i * ROW_PITCH;
-        int minus = in_rect(px, py, STEP_MX, y, STEP_W, STEP_H);
-        int plus  = in_rect(px, py, STEP_PX, y, STEP_W, STEP_H);
-        if (!minus && !plus) continue;
-        int d = plus ? 1 : -1;
-        if (i == 0) cur.width   += d * 2;
-        if (i == 1) cur.shift_x += d;
-        if (i == 2) cur.shift_y += d;
-        changed = 1;
-      }
-      if (in_rect(px, py, BTN_RST, BTN_Y, BTN_W, BTN_H)) {
-        cur.width = cur.shift_x = cur.shift_y = 0;
-        changed = 1;
-      }
-      if (in_rect(px, py, BTN_SAVE, BTN_Y, BTN_W, BTN_H))
-        down |= WPAD_BUTTON_A;
-      else if (in_rect(px, py, BTN_CANC, BTN_Y, BTN_W, BTN_H))
-        down |= WPAD_BUTTON_B;
+    if (a_press && step_row >= 0) {
+      if (step_row == 0) cur.width   += step_dir * 2;
+      if (step_row == 1) cur.shift_x += step_dir;
+      if (step_row == 2) cur.shift_y += step_dir;
+      changed = 1;
     }
+    if ((a_press && hit_rst) || (down & WPAD_BUTTON_1)) {
+      cur.width = cur.shift_x = cur.shift_y = 0;
+      changed = 1;
+    }
+
+    if (changed) {
+      display_clamp();
+      VIDEO_WaitVSync();          /* reprogram on a field boundary */
+      display_apply();
+      char geo[96];
+      display_geometry(geo, sizeof geo);
+      log_printf("display: %s", geo);
+      redraw = 1;
     }
   }
 }
