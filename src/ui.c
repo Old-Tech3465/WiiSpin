@@ -124,7 +124,7 @@ static const char *text_keys[7][8] = {
   {"q", "w", "e", "r", "t", "7", "8", "9"},
   {"y", "u", "i", "o", "p", "4", "5", "6"},
   {"a", "s", "d", "f", "g", "1", "2", "3"},
-  {"h", "j", "k", "l", "z", "@", ".", "0"},
+  {"h", "j", "k", "l", "z", "@", "0", "."},
   {"x", "c", "v", "b", "n", "/", ":", "_"},
   {"m", "-", "?", "!", "=", "&", "+", "space"},
   {"SHIFT", "CLEAR", "DEL", "SAVE", "[", "]", "#", "%"}
@@ -977,13 +977,6 @@ static void gx_text_centred(int cx, int y, int size, u32 color, const char *text
   ui_gx_text(cx - ui_gx_text_width(size, text) / 2, y, size, color, text);
 }
 
-static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
-                             u32 top, u32 bottom) {
-  gx_round_rect(x, y, width, height, radius, 0xDCEBFA36);
-  ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2,
-                       top, bottom);
-  gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF48);
-}
 /* Near-black glass. Pure black at 0xF2..0xF7 (95-97% opaque) lets only ~5%
  * of the artwork through. The old 0x0A121A tint at 71-88% alpha composited
  * to grey over bright art. Border and hairline stay deliberately faint. */
@@ -1002,7 +995,7 @@ static void gx_glass_panel(int x, int y, int width, int height, int radius) {
 }
 
 static void gx_glass_panel_player(int x, int y, int w, int h, int r) {
-  gx_glass_panel_a(x, y, w, h, r, 0x000000B4, 0x000000E0);
+  gx_glass_panel_a(x, y, w, h, r, 0x000000F2, 0x000000F7);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,
@@ -1087,8 +1080,7 @@ static void draw_player_gx(const ui_view_t *v) {
   int show_ring = nav_mode == NAV_DPAD;
 
   ui_gx_begin(theme);
-  gx_glass_panel_a(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26,
-                   0x0A121A66, 0x05090E96);
+  gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
 
   /* Header: brand | version | server ......... [MENU] */
   ui_gx_text(PL_PAD, 30, 22, accent, "WIISPIN");
@@ -1233,7 +1225,7 @@ static void draw_menu_gx(const ui_view_t *v) {
   if (sel < 0) sel = 0;
 
   ui_gx_begin(theme);
-  gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
+  gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
   ui_gx_text(24, 28, 18, accent, "WIISPIN  //  SETUP");
   gx_text_limited(24, 58, 24, 0xFFFFFFFF, page_title(page), 470);
 

@@ -609,8 +609,9 @@ static void do_stats(const viz_view_t *vv, char *msg, size_t cap, s64 *until) {
   log_printf("USER STATS: art_ready=%d art_role=%d art_valid=%d art_ts=%lld",
              ui_gx_art_ready(), ss.artwork_role, ui_art_current_valid,
              (long long)ui_art_current_ts);
-    (unsigned long)stack_free_bytes(),
-    (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
+  log_printf("USER STATS: stk=%lu heap=%lu",
+             (unsigned long)stack_free_bytes(),
+             (unsigned long)((char*)SYS_GetArena1Hi() - (char*)SYS_GetArena1Lo()));
   log_flush();
   snprintf(msg, cap, "Stats written to log.txt");
   *until = now_us() + 3000000;
