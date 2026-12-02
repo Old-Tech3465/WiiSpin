@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <ogc/conf.h>
+#include <ogc/wiilaunch.h>
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
@@ -104,12 +105,26 @@ static int dhcp_join(void) {
   return 0;
 }
 
+/* Deterministic return to the Homebrew Channel. exit(0)/return-from-main
+ * only works when a loader stub is present; a forwarder launch has none.
+ * Launching the HBC title directly works in both cases. */
+static void return_to_loader(void) {
+  log_flush();
+  WII_Initialize();
+  if (WII_LaunchTitle(0x000100014F484243ULL) < 0 &&   /* OHBC */
+      WII_LaunchTitle(0x000100014C554C5AULL) < 0 &&   /* LULZ */
+      WII_LaunchTitle(0x000100014A4F4449ULL) < 0 &&   /* JODI */
+      WII_LaunchTitle(0x0001000148415858ULL) < 0)     /* HAXX */
+    exit(0);
+  for (;;) VIDEO_WaitVSync();
+}
+
 static void return_to_menu(void) {
   log_printf("startup: abandoning stalled worker; returning to loader");
   log_flush();
   /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
    * force_menu = TRUE is what forced the Wii system menu. */
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+  return_to_loader();
   for (;;) VIDEO_WaitVSync();
 }
 
@@ -778,6 +793,9 @@ int main(void) {
     int pointer_valid = wpad && wpad->ir.valid &&
                         pointer_x >= 0 && pointer_x < 640 &&
                         pointer_y >= 0 && pointer_y < 480;
+    /* Redraw at full rate while pointing: the 20 Hz idle cadence is what made
+     * the cursor look jumpy next to the 60 Hz calibration screen. */
+    if (ui_mode_is_modern() && pointer_valid) dirty = 1;
     u32 held = WPAD_ButtonsHeld(0);
     u32 act = ui_input(down, held, ss.pair.code_packed, &ss,
                        pointer_valid, pointer_x, pointer_y);
@@ -1063,6 +1081,6 @@ int main(void) {
   log_close();
   /* force_menu = 0: honour the loader's return stub (Homebrew Channel).
    * force_menu = TRUE is what forced the Wii system menu. */
-  SYS_ResetSystem(SYS_RETURNTOMENU, 0, 0);
+  return_to_loader();
   return 0;
 }

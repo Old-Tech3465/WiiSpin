@@ -4,6 +4,7 @@
 #include <ogc/cache.h>
 #include <ogc/system.h>
 #include <string.h>
+#include <math.h>
 
 #define GX_FIFO_SIZE (256 * 1024)
 #define ART_SIZE 64
@@ -387,6 +388,27 @@ int ui_gx_text_width(int size, const char *text) {
   }
   return width;
 }
+
+void ui_gx_pointer_transform(int x, int y, f32 deg) {
+  if (!gx_ready) return;
+  f32 rad = deg * 3.14159265f / 180.0f;
+  f32 c = cosf(rad), s = sinf(rad);
+  Mtx m;
+  guMtxIdentity(m);
+  /* y-down screen: [c -s; s c] reads as clockwise for positive deg. */
+  m[0][0] = c;  m[0][1] = -s; m[0][3] = (f32)x;
+  m[1][0] = s;  m[1][1] = c;  m[1][3] = (f32)y;
+  m[2][2] = 1.0f;
+  GX_LoadPosMtxImm(m, GX_PNMTX0);
+}
+
+void ui_gx_pointer_reset(void) {
+  if (!gx_ready) return;
+  Mtx m;
+  guMtxIdentity(m);
+  GX_LoadPosMtxImm(m, GX_PNMTX0);
+}
+
 
 void ui_gx_end(void) {
   if (!gx_ready) return;

@@ -144,15 +144,15 @@ static u32 gx_accent(void);
  * Two passes per pose: black silhouette PTR_OUT larger, then the white
  * fill inset, so the outline follows the union with no internal seams. */
 #define PTR_OUT 3
+static int ptr_fx, ptr_fy;
+static int ptr_sm_init, ptr_sm_x, ptr_sm_y;
 
-static int ptr_mx, ptr_my, ptr_fx, ptr_fy;
-
+/* Local coords around the hotspot; the GX matrix does translate+rotate. */
 static void ptr_rect(int dx, int dy, int w, int h, int r, u32 c) {
-  int x = ptr_fx ? ptr_mx - dx - w : ptr_mx + dx;
-  int y = ptr_fy ? ptr_my - dy - h : ptr_my + dy;
-  ui_gx_round_rect(x, y, w, h, r, c);
+  if (ptr_fx) dx = -dx - w;
+  if (ptr_fy) dy = -dy - h;
+  ui_gx_round_rect(dx, dy, w, h, r, c);
 }
-
 static void ptr_out(int dx, int dy, int w, int h, int r) {
   ptr_rect(dx - PTR_OUT, dy - PTR_OUT,
            w + 2 * PTR_OUT, h + 2 * PTR_OUT, r + PTR_OUT, 0x000000FF);
@@ -166,10 +166,17 @@ void ui_draw_pointer(int x, int y, int open_hover) {
   int grip = (WPAD_ButtonsHeld(0) & WPAD_BUTTON_A) != 0;
   int pose = grip ? 1 : (open_hover ? 2 : 0);
 
-  ptr_mx = x;
-  ptr_my = y;
-  ptr_fx = x > 640 - 44;
-  ptr_fy = y > 480 - 48;
+  /* Light low-pass so IR jitter reads as smooth motion, not jumps. */
+  if (!ptr_sm_init) { ptr_sm_x = x; ptr_sm_y = y; ptr_sm_init = 1; }
+  else { ptr_sm_x = (ptr_sm_x + x) / 2; ptr_sm_y = (ptr_sm_y + y) / 2; }
+  int sx = ptr_sm_x, sy = ptr_sm_y;
+  ptr_fx = sx > 640 - 44;
+  ptr_fy = sy > 480 - 48;
+
+  f32 roll = 0.0f;
+  WPADData *w = WPAD_Data(0);
+  if (w) roll = w->orient.roll;   /* twist about the pointing axis */
+  ui_gx_pointer_transform(sx, sy, roll);
 
   if (pose == 0) {
     ptr_rect(-6, 20, 34, 24, 9, SHADOW);
@@ -223,6 +230,7 @@ void ui_draw_pointer(int x, int y, int open_hover) {
     ptr_rect(4, 24, 4, 12, 1, BADGE);
     ptr_rect(1, 24, 3, 4, 1, BADGE);
   }
+  ui_gx_pointer_reset();
 }
 
 u32 ui_accent_rgba(void) { return gx_accent(); }
@@ -230,7 +238,6 @@ u32 ui_accent_rgba(void) { return gx_accent(); }
 static void draw_pointer_gx(int x, int y, int open_hover) {
   ui_draw_pointer(x, y, open_hover);
 }
-
 /* Shared hit-test. Every Modern screen uses this; keep it above the first
  * caller so the implicit-declaration error (GCC 14+) cannot come back. */
 static int in_rect(int px, int py, int x, int y, int w, int h) {
@@ -607,7 +614,7 @@ static const char *page_title(int p) {
 static int row_is_value(int p, int i) {
   if (p == PAGE_AUDIO) return i == 0 || i == 2 || i == 3 || i == 4;
   if (p == PAGE_PLAYBACK) return i == 4 || i == 5;
-  if (p == PAGE_APPEARANCE) return i == 0 || i == 1 || i == 4;
+  if (p == PAGE_APPEARANCE) return i == 1 || i == 4;
   return 0;
 }
 
@@ -617,7 +624,7 @@ static int row_is_action(int p, int i) {
   if (p == PAGE_PLAYBACK) return i <= 3 || i >= 6;
   if (p == PAGE_PAIRING) return i == 1;
   if (p == PAGE_AUDIO) return i == 1;
-  if (p == PAGE_APPEARANCE) return i == 2 || i == 3 || i == 5 || i == 6;
+  if (p == PAGE_APPEARANCE) return i == 0 || i == 2 || i == 3 || i == 5 || i == 6;
   if (p == PAGE_DIAG) return i == 5;
   return 0;
 }
@@ -968,11 +975,15 @@ static void gx_text_centred(int cx, int y, int size, u32 color, const char *text
   ui_gx_text(cx - ui_gx_text_width(size, text) / 2, y, size, color, text);
 }
 
-static void gx_glass_panel(int x, int y, int width, int height, int radius) {
+static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
+                             u32 top, u32 bottom) {
   gx_round_rect(x, y, width, height, radius, 0xDCEBFA36);
   ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2,
-                       0x0A121AB4, 0x05090EE0);
+                       top, bottom);
   gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF48);
+}
+static void gx_glass_panel(int x, int y, int width, int height, int radius) {
+  gx_glass_panel_a(x, y, width, height, radius, 0x0A121AB4, 0x05090EE0);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,
@@ -1057,7 +1068,8 @@ static void draw_player_gx(const ui_view_t *v) {
   int show_ring = nav_mode == NAV_DPAD;
 
   ui_gx_begin(theme);
-  gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
+  gx_glass_panel_a(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26,
+                   0x0A121A66, 0x05090E96);
 
   /* Header: brand | version | server ......... [MENU] */
   ui_gx_text(PL_PAD, 30, 22, accent, "WIISPIN");
@@ -1434,7 +1446,6 @@ static u32 value_action(int p, int i, int right, const sendspin_t *ss) {
     return UI_NONE;
   }
   if (p == PAGE_APPEARANCE) {
-    if (i == 0) return right ? UI_MODE_NEXT : UI_MODE_PREV;
     if (i == 1) return right ? UI_THEME_NEXT : UI_THEME_PREV;
     if (i == 4) return right ? UI_SLEEP_UP : UI_SLEEP_DOWN;
     return UI_NONE;
@@ -1503,6 +1514,7 @@ static u32 row_action(int p, int i, const sendspin_t *ss) {
   if (p == PAGE_PAIRING) return i == 1 ? UI_PAIR_TOGGLE : UI_NONE;
   if (p == PAGE_AUDIO) return i == 1 ? UI_MUTE : UI_NONE;
   if (p == PAGE_APPEARANCE) {
+    if (i == 0) return UI_MODE_NEXT;   /* two modes: next == toggle */
     if (i == 2) return UI_VIZ_TOGGLE;
     if (i == 3) return UI_LED_TOGGLE;
     if (i == 5) return UI_LED_TEST;

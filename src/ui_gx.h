@@ -18,6 +18,11 @@ void ui_gx_round_gradient(int x, int y, int width, int height, int radius,
                           u32 top, u32 bottom);
 void ui_gx_circle(int x, int y, int radius, u32 rgba);
 
+/* Pointer transform: translate to (x,y) and rotate by deg (clockwise on
+ * screen). Shapes are then drawn in LOCAL coords around the hotspot. */
+void ui_gx_pointer_transform(int x, int y, f32 deg);
+void ui_gx_pointer_reset(void);
+
 /* Text. Glyph advances and atlas offsets are cached at init, so measuring
  * and drawing never call into SYS_GetFontTexture per character. */
 void ui_gx_text(int x, int y, int size, u32 rgba, const char *text);
