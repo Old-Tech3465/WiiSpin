@@ -55,6 +55,12 @@ static u32 ui_art_cancel_seq, ui_art_clear_seq;
 static s64 id_save_due, cfg_save_due;
 static int quick_menu_muted;
 
+/* buffer_capacity is only advertised in client/hello, so a depth change needs
+ * a reconnect to take effect. Debounced with the same window as the config
+ * save, so sweeping the stepper causes ONE reconnect, not one per press.
+ * Main thread only. */
+static s64 buffer_reconnect_due;
+
 /* Transient control OSD (volume / mute / delay). The chip is drawn by ui.c;
  * main.c only stores what happened and when it expires. The Retro console
  * keeps its text-line feedback via msg; Modern suppresses that footer line
@@ -548,11 +554,15 @@ static void do_buffer(int delta, char *msg, size_t cap, s64 *until) {
     cfg.buffer_ms = ms;
     audio_set_buffer_ms(ms);
     cfg_save_defer();
-    /* min_buffer_ms goes out now; buffer_capacity only on the next hello. */
+    /* min_buffer_ms goes out now; buffer_capacity only on the next hello,
+     * so arm a debounced reconnect to re-advertise the new depth. Without
+     * this, shrinking below the server's in-flight send-ahead drops chunks
+     * (CAPACITY) until the operator reconnects by hand. */
     if (!ss.thread_done) ss.cmd_state_refresh = 1;
+    buffer_reconnect_due = now_us() + SAVE_DEBOUNCE_US;
     log_printf("menu buffer %d ms (%lu B)", ms,
                (unsigned long)audio_bytes_for_ms(ms));
-    snprintf(msg, cap, "Buffer %d ms - reconnect for full effect", ms);
+    snprintf(msg, cap, "Buffer %d ms - reconnecting to apply", ms);
     *until = now_us() + 3000000;
 }
 
@@ -602,6 +612,9 @@ static int edit_config_string(const char *title, char *value, size_t cap,
 }
 
 static void request_reconnect(int *manual, s64 *next_try) {
+  /* Any reconnect re-advertises capacity, so a pending buffer reconnect is
+   * now redundant. Clearing it here covers every caller. */
+  buffer_reconnect_due = 0;
   *manual = 1;
   if (!ss.thread_done) {
     ss.stop_req = 1;
@@ -1043,6 +1056,18 @@ int main(void) {
     if (ss.state == SS_READY && !was_ready) { attempts = 0; was_ready = 1; }
     if (ss.state != SS_READY) was_ready = 0;
     if (user_exit && ss.thread_done) break;
+
+    /* A settled buffer change reconnects once to re-advertise capacity.
+     * Skipped while exiting, while a pairing window holds output, or while
+     * there is no server URL to reconnect to. */
+    if (buffer_reconnect_due && now_us() >= buffer_reconnect_due) {
+      buffer_reconnect_due = 0;
+      if (!user_exit && !pair_hold && !waiting_for_server) {
+        log_printf("buffer: depth changed, reconnecting to re-advertise capacity");
+        request_reconnect(&manual, &next_try);
+        dirty = 1;
+      }
+    }
 
     int reconnecting = 0;
     if (ss.thread_done && !user_exit &&
