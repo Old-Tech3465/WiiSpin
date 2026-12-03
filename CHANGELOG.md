@@ -1,5 +1,48 @@
 # Changelog
 
+## v1.8.1 — unreleased
+Post-release protocol and interface work. Dolphin is the test target for
+everything below; none of it has been re-verified on a real Wii yet.
+### Playback and protocol
+- **The advertised audio buffer is 95 % of the ring.** Music Assistant fills
+  to `buffer_capacity`, not to `min_buffer_ms`, so advertising the whole ring
+  aimed the server at ~99 % full and the 13 B/chunk accounting overhead tipped
+  `audio_enqueue` into CAPACITY drops. 95 % leaves real headroom at every
+  depth; `min_buffer_ms` still asks the server to keep 75 % queued.
+- **The visualizer advertises what it can actually hold.** `buffer_capacity`
+  was a hardcoded 4096 while the ring holds `VIZ_RING - 1` = 127 frames, so
+  the server was invited to overflow us. It is now derived from `VIZ_RING`.
+### Modern interface
+- **Scrolling title.** A title wider than the track bar holds, drifts left,
+  holds at the end and snaps back, clipped to its own band. Time-based, so
+  the scroll speed does not change with the redraw rate.
+- **Buffered-ahead segment on the progress bar.** The darker accent run after
+  the playhead is audio the Wii already holds, so a Wi-Fi stall is visible
+  from the couch without opening Diagnostics. Hidden while dragging, because
+  the seek preview is not the real playhead.
+- Transient volume / mute / delay chip instead of replacing the footer hint.
+- **A refused control names itself.** Pressing a greyed-out transport button
+  or menu row reports "Next is not available on this server" instead of doing
+  nothing silently, and that message outranks a transient chip.
+- D-pad focus steps over transport slots the server does not allow, instead
+  of parking the accent ring on a dead button.
+- The text editor marks clipped text with `<` / `>` markers, and uses the
+  pointing pose over the value line. The open palm is for the seek bar only.
+### Fixes
+- **The Retro exit dialog no longer flickers.** Its console clear is latched
+  once per opening rather than running on every ~4 Hz repaint.
+- Boot lines are cached, so the handover to GX repaints all of them instead
+  of leaving only the newest line on screen.
+- `config.txt` is written through a temporary file with a `config.txt.bak`
+  recovery path, and a recovered backup is clamped to the operator-intent
+  bounds *before* it is promoted and rewritten.
+### Packaging and verification
+- CI fails on any new compiler warning. The gate is written in POSIX sh:
+  container jobs run under the image's `/bin/sh`, which has no `pipefail`.
+- The Homebrew Channel package ships `THIRD_PARTY_NOTICES.md` again.
+- README and AGENTS.md record Dolphin as a verified target for playback and
+  UI, and explicitly not for LED behaviour or buffer timing.
+
 ## v1.8.0 — 2026-12-02
 
 **First public release.** Verified on two original Wii consoles against Music

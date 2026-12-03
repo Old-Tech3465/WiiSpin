@@ -1003,6 +1003,13 @@ int main(void) {
       const char *what = ui_unavailable_take();
       snprintf(msg, sizeof msg, "%s is not available on this server",
                what ? what : "That control");
+      /* A refusal outranks a transient volume/mute/delay chip. Both Modern
+       * footers hide v->msg while osd_kind != UI_OSD_NONE, so a chip left up
+       * by a recent +/- press would swallow this message and the greyed-out
+       * control would feel dead again - the exact thing this message exists
+       * to prevent. */
+      osd_kind = UI_OSD_NONE;
+      osd_until = 0;
       msg_until = now_us() + 2500000;
       dirty = 1;
     }
