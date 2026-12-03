@@ -125,7 +125,7 @@ optional. Changes made in the UI are saved here automatically.
 | `allow_unpaired` | `1` | `0` = require pairing before playback |
 | `auto_reconnect` | `1` | Reconnect after a drop |
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
-| `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Reconnect after changing |
+| `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Changing it reconnects automatically ~2 s after you stop adjusting, so the new capacity is advertised |
 | `ui_mode` | `modern` | `modern` GX interface \| `retro` text-console interface |
 | `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` \| `cyan` \| `purple` \| `rose` |
 | `viz_color` | `1` | Colour bars, `0` = plain ASCII |
@@ -232,7 +232,7 @@ is told the new capacity.
 | `Noise handshake failed` | Stale pairing — re-pair |
 | `Server picked an unsupported format` | Force PCM 48 kHz 16-bit for this player in MA |
 | `audio drop LATE` / `starvation` | Wi-Fi latency or clock drift; check the `clock:` line |
-| `audio drop CAPACITY` | Raise `buffer_ms` or lower MA's send-ahead; 3000 ms holds about 563 KiB of stereo PCM |
+| `audio drop CAPACITY` | A burst during a buffer down-sweep is expected until the automatic reconnect re-advertises capacity. If it persists afterwards, raise `buffer_ms` or lower MA's send-ahead; 3000 ms holds about 563 KiB of stereo PCM |
 | `identity.json write FAILED` | SD full or write-protected — pairing won't survive reboot |
 | `disc led: Dolphin detected` | Expected in an emulator |
 | `Calibration needs the Modern UI` | Switch UI mode to Modern first |
