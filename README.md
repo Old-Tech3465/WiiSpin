@@ -1,6 +1,6 @@
 # WiiSpin
 
-![WiiSpin](icon/wiispin.svg)
+![WiiSpin](images/wiispin.svg)
 
 **A Sendspin player for the Nintendo Wii.** Homebrew C on libogc — turns a Wii into a
 clock-synced multi-room speaker, with a spectrum on the TV and the disc-slot LED
@@ -33,7 +33,12 @@ The pointer has three poses: **pointing** when idle, a **closed grip** while you
 hold **A**, and an **open palm** over something draggable like the playback bar.
 It rotates with the remote and mirrors near the screen edges.
 
-This is a Retro-mode character mock-up, not a screenshot:
+**This is a Modern-mode screenshot:**
+
+![Modern-mode](images/Modern-now-playing.png)
+
+
+**This is a Retro-mode character mock-up, not a screenshot:**
 
 ```text
   WiiSpin 1.8.0                                           [B] Menu
@@ -60,6 +65,8 @@ This is a Retro-mode character mock-up, not a screenshot:
  LOUD [############--------]  BEAT *B  PEAK [**   ]    220 Hz
   B setup   HOME exit menu   Use Setup > Playback Controls
 ```
+
+
 
 ## What it does
 
