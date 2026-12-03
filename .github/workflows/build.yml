@@ -38,8 +38,12 @@ jobs:
         run: sh scripts/fetch-deps.sh
       - name: Build boot.dol
         run: |
-          set -o pipefail
-          make -j"$(nproc)" 2>&1 | tee build.log
+          # Container jobs run under the image's /bin/sh (dash on Ubuntu),
+          # which has no pipefail and no bashisms. POSIX sh only here.
+          rc=0
+          make -j"$(nproc)" >build.log 2>&1 || rc=$?
+          cat build.log
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           if grep -n "warning:" build.log; then
             echo "Compiler warnings are a regression - see AGENTS.md" >&2
             exit 1
