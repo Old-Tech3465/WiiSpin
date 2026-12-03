@@ -5,8 +5,12 @@
 #define VIZ_MAX_BINS  32
 #define VIZ_DEF_BINS  26
 #define VIZ_RATE_MAX  30
-#define VIZ_BUF_CAP   4096
 #define VIZ_RING      128
+/* Advertise what we can actually hold. viz_push() rejects anything beyond
+ * VIZ_RING-1 queued frames, so telling the server 4096 only invites it to
+ * overflow us: a climbing "viz drop" with vizlate=0 in the Dolphin log is
+ * exactly that. */
+#define VIZ_BUF_CAP   (VIZ_RING - 1)
 
 #define VIZ_T_LOUDNESS 16
 #define VIZ_T_BEAT     17

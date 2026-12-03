@@ -401,6 +401,17 @@ static void load_config(void) {
   if (cfg.buffer_ms > AUDIO_BUF_MAX_MS) cfg.buffer_ms = AUDIO_BUF_MAX_MS;
   if (cfg.screen_sleep_min < 0) cfg.screen_sleep_min = 0;
   if (cfg.screen_sleep_min > 60) cfg.screen_sleep_min = 60;
+  /* Operator-intent bounds only - the same limits display_clamp() applies.
+   * The 720-sample raster limit stays in display_apply(); never fold it back
+   * into the stored setting. This must run BEFORE the recovery early-return
+   * below: a promoted config.txt.bak otherwise keeps unclamped values and
+   * save_config() writes them straight back. */
+  if (cfg.disp_width < DISPLAY_WIDTH_MIN) cfg.disp_width = DISPLAY_WIDTH_MIN;
+  if (cfg.disp_width > DISPLAY_WIDTH_MAX) cfg.disp_width = DISPLAY_WIDTH_MAX;
+  if (cfg.disp_shift_x < DISPLAY_SHIFT_MIN) cfg.disp_shift_x = DISPLAY_SHIFT_MIN;
+  if (cfg.disp_shift_x > DISPLAY_SHIFT_MAX) cfg.disp_shift_x = DISPLAY_SHIFT_MAX;
+  if (cfg.disp_shift_y < DISPLAY_Y_MIN) cfg.disp_shift_y = DISPLAY_Y_MIN;
+  if (cfg.disp_shift_y > DISPLAY_Y_MAX) cfg.disp_shift_y = DISPLAY_Y_MAX;
   if (recovered) {
     remove(CFG_PATH);
     if (rename(CFG_BAK_PATH, CFG_PATH) != 0)
@@ -410,16 +421,7 @@ static void load_config(void) {
   }
   /* -1 = no file yet (first boot), 0 = empty/garbage with no backup. */
   if (keys <= 0) save_config();
-  /* Operator-intent bounds only - the same limits display_clamp() applies.
-   * The 720-sample raster limit stays in display_apply(); never fold it back
-   * into the stored setting. */
-  if (cfg.disp_width < DISPLAY_WIDTH_MIN) cfg.disp_width = DISPLAY_WIDTH_MIN;
-  if (cfg.disp_width > DISPLAY_WIDTH_MAX) cfg.disp_width = DISPLAY_WIDTH_MAX;
-  if (cfg.disp_shift_x < DISPLAY_SHIFT_MIN) cfg.disp_shift_x = DISPLAY_SHIFT_MIN;
-  if (cfg.disp_shift_x > DISPLAY_SHIFT_MAX) cfg.disp_shift_x = DISPLAY_SHIFT_MAX;
-  if (cfg.disp_shift_y < DISPLAY_Y_MIN) cfg.disp_shift_y = DISPLAY_Y_MIN;
-  if (cfg.disp_shift_y > DISPLAY_Y_MAX) cfg.disp_shift_y = DISPLAY_Y_MAX;
-}  
+}
 
 static u32 stack_free_bytes(void) {
   u32 i = 0;
