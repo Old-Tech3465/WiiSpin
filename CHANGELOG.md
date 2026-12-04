@@ -53,6 +53,14 @@ everything below; none of it has been re-verified on a real Wii yet.
   handshake stay pending until the transport is up instead of being dropped.
 - A metadata update with an invalid timestamp no longer blanks Now Playing.
 - Removed a dead editor return path in main.c that would have latched mute.
+- **Role state survives an activate that omits `active_roles`.** Music
+  Assistant sends `server/activate` with `activities:["playback"]` and no
+  `active_roles` when playback starts. Deriving the role flags from the
+  per-message array zeroed player/metadata/visualizer/controller/artwork on
+  that message: audio was dropped as "no stream/clock", the spectrum closed,
+  the clock stopped probing and every controller command including seek
+  became unavailable. Flags now come from the retained role list; role names
+  are still matched exactly.
 ### Packaging and verification
 - CI fails on any new compiler warning. The gate is written in POSIX sh:
   container jobs run under the image's `/bin/sh`, which has no `pipefail`.

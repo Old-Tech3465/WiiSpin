@@ -667,6 +667,35 @@ static int goodbye(sendspin_t *ss, const char *reason)
     return send_json(ss, "client/goodbye", g);
 }
 
+/* Exact role membership against the serialized active_roles array kept in
+ * ss->roles. Whole quoted tokens only, so "player@v1" cannot match a future
+ * "player@v10".
+ *
+ * ss->roles is the PERSISTENT role state: server/activate without an
+ * active_roles field leaves it untouched, which is how Music Assistant says
+ * "activities changed, roles unchanged". Deriving the flags from the
+ * per-message pointer instead deactivates the player on that message. */
+static int roles_has(const char *json_roles, const char *name)
+{
+    if (!json_roles)
+        return 0;
+    size_t n = strlen(name);
+    const char *p = json_roles;
+    for (;;)
+    {
+        const char *start = strchr(p, '"');
+        if (!start)
+            return 0;
+        start++;
+        const char *end = strchr(start, '"');
+        if (!end)
+            return 0;
+        if ((size_t)(end - start) == n && !memcmp(start, name, n))
+            return 1;
+        p = end + 1;
+    }
+}
+
 static void handle_activate(sendspin_t *ss, const cJSON *p)
 {
     const cJSON *acts = cJSON_GetObjectItem(p, "activities");
@@ -706,8 +735,9 @@ static void handle_activate(sendspin_t *ss, const cJSON *p)
         snprintf(ss->roles, sizeof ss->roles, "[]");
     }
     ss->awaiting_activate = 0;
-    log_printf("activate: pairing=%d playback=%d roles=%s cred=%s",
-               pairing, playback, ss->roles, ss->category);
+    log_printf("activate: pairing=%d playback=%d roles=%s (%s) cred=%s",
+               pairing, playback, ss->roles, roles ? "array" : "kept",
+               ss->category);
 
     int playback_capable = !strcmp(ss->sess.category, "lt") || ss->allow_unpaired;
     if (!strcmp(ss->sess.category, "lt") && pairing)
@@ -731,29 +761,15 @@ static void handle_activate(sendspin_t *ss, const cJSON *p)
     if (!playback_capable)
         snprintf(ss->roles, sizeof ss->roles, "[]");
 
-    /* Exact role names from the array, not substrings of its JSON print:
-     * "player@v1" must not match a future "player@v10". */
-    int player = 0, meta = 0, viz = 0, controller = 0, artwork = 0;
-    if (roles)
-    {
-        const cJSON *r;
-        cJSON_ArrayForEach(r, roles)
-        {
-            if (!cJSON_IsString(r))
-                continue;
-            const char *rn = r->valuestring;
-            if (!strcmp(rn, "player@v1"))
-                player = 1;
-            else if (!strcmp(rn, "metadata@v1"))
-                meta = 1;
-            else if (!strcmp(rn, "visualizer@v1"))
-                viz = 1;
-            else if (!strcmp(rn, "controller@v1"))
-                controller = 1;
-            else if (!strcmp(rn, "artwork@v1"))
-                artwork = 1;
-        }
-    }
+    /* Derive the flags from ss->roles, which survives an activate that omits
+     * active_roles. Scanning the per-message `roles` pointer zeroed every
+     * role on a playback-only activate: audio dropped as "no stream/clock",
+     * the spectrum closed, the clock stopped and seek became unavailable. */
+    int player = roles_has(ss->roles, "player@v1");
+    int meta = roles_has(ss->roles, "metadata@v1");
+    int viz = roles_has(ss->roles, "visualizer@v1");
+    int controller = roles_has(ss->roles, "controller@v1");
+    int artwork = roles_has(ss->roles, "artwork@v1");
 
     const cJSON *pi = cJSON_GetObjectItem(p, "pairing");
     if (pairing)
@@ -1251,6 +1267,9 @@ static void handle_server_state(sendspin_t *ss, const cJSON *p)
         if (cJSON_IsTrue(shuffle) || cJSON_IsFalse(shuffle))
             ss->controller_shuffle = cJSON_IsTrue(shuffle);
         ss->controller_supported = supported;
+        log_printf("controller: mask=%04x seek_max=%lld ms vol=%d mute=%d",
+                   (unsigned)supported, (long long)ss->controller_seek_max_ms,
+                   ss->controller_volume, ss->controller_muted);
     }
     const cJSON *m = cJSON_GetObjectItem(p, "metadata");
     if (!m)
