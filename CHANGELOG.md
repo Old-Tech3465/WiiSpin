@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.8.1 — unreleased
+## v1.8.1 — 2026-12-04
 Post-release protocol and interface work. Dolphin is the test target for
 everything below; none of it has been re-verified on a real Wii yet.
 ### Playback and protocol

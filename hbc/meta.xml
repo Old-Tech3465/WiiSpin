@@ -2,8 +2,8 @@
 <app version="1">
   <name>WiiSpin</name>
   <coder>Theo</coder>
-  <version>1.8.0</version>
-  <release_date>20261202</release_date>
+  <version>1.8.1</version>
+  <release_date>20261204</release_date>
   <short_description>Multiroom audio with beat-synced slot light</short_description>
   <long_description>Turns your Wii into a Sendspin multiroom audio endpoint
 for Music Assistant.
