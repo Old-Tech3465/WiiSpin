@@ -165,33 +165,59 @@ static void ui_art_clear_current(s64 timestamp) {
   ui_art_current_valid = 0;
   ui_art_current_ts = timestamp;
   ui_gx_clear_art();
+  ui_art_album[0] = 0;
 }
 
-static char last_meta_title[128];
+static char ui_art_album[128];
 static int track_changed_pending;
 static s64 art_grace_deadline_us;
-static s64 resident_art_apply_us;
 
-static void ui_art_apply_pending(void) {
-  s64 now = now_us();
-  for (;;) {
-    int image_due = ui_art_pending_valid && ui_art_pending_ts <= now;
-    int clear_due = ui_art_clear_pending && ui_art_clear_ts <= now;
-    if (!image_due && !clear_due) break;
-    if (image_due && (!clear_due || ui_art_pending_ts <= ui_art_clear_ts)) {
-      if (ui_art_pending_ts >= ui_art_current_ts) {
-        memcpy(ui_art_current, ui_art_pending, sizeof ui_art_current);
-        ui_art_current_valid = 1;
-        ui_art_current_ts = ui_art_pending_ts;
-        ui_gx_set_art(ui_art_current, ARTWORK_PREVIEW_WIDTH,
-                      ARTWORK_PREVIEW_HEIGHT);
-      }
-      ui_art_pending_valid = 0;
-    } else {
-      ui_art_clear_current(ui_art_clear_ts);
-      ui_art_clear_pending = 0;
-    }
+/* Track the album of the resident artwork. Servers only announce artwork when
+ * the album changes, not per-track, so we keep the cover as long as we're
+ * still playing from the same album. */
+static void ui_art_update_album(void) {
+  if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
+    snprintf(ui_art_album, sizeof ui_art_album, "%s", ss.meta_cur.album);
+  } else {
+    ui_art_album[0] = 0;
   }
+}
+
+/* Artwork state machine:
+ * When the album changes and no new artwork arrives within 3 s, clear the
+ * resident artwork. Tracks within the same album keep their cover. */
+if (ui_art_pending_valid) {
+  /* New artwork applying: update the tracked album and cancel grace. */
+  ui_art_update_album();
+  track_changed_pending = 0;
+  art_grace_deadline_us = 0;
+} else if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
+  int same_album =
+      (ui_art_album[0] && strcmp(ss.meta_cur.album, ui_art_album) == 0);
+  if (!same_album) {
+    /* Album changed: start or continue grace period. */
+    if (!track_changed_pending) {
+      track_changed_pending = 1;
+      art_grace_deadline_us = now_us() + 3000000;
+    } else if (art_grace_deadline_us && now_us() >= art_grace_deadline_us) {
+      if (ui_art_current_valid) {
+        log_printf(
+            "artwork: cleared stale cover (album changed, no new art in 3 s)");
+        ui_art_clear_current(now_us());
+      }
+      track_changed_pending = 0;
+      art_grace_deadline_us = 0;
+      ui_art_album[0] = 0;
+    }
+  } else {
+    /* Same album: cancel any pending grace, keep the cover. */
+    track_changed_pending = 0;
+    art_grace_deadline_us = 0;
+  }
+} else {
+  /* No valid metadata: reset state. */
+  track_changed_pending = 0;
+  art_grace_deadline_us = 0;
 }
 
 static void process_artwork(void) {
