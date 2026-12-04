@@ -4,11 +4,14 @@
 Post-release protocol and interface work. Dolphin is the test target for
 everything below; none of it has been re-verified on a real Wii yet.
 ### Playback and protocol
-- **The advertised audio buffer is 95 % of the ring.** Music Assistant fills
+- **The advertised audio buffer is 90 % of the ring.** Music Assistant fills
   to `buffer_capacity`, not to `min_buffer_ms`, so advertising the whole ring
   aimed the server at ~99 % full and the 13 B/chunk accounting overhead tipped
-  `audio_enqueue` into CAPACITY drops. 95 % leaves real headroom at every
-  depth; `min_buffer_ms` still asks the server to keep 75 % queued.
+  `audio_enqueue` into CAPACITY drops. 90 % leaves real headroom at every
+  depth; `min_buffer_ms` still asks the server to keep 75 % queued. A 6000 ms
+  Dolphin session still took an 8-chunk catch-up burst at 95 % — 300 ms of
+  headroom against a ~500 ms burst — which left a 200 ms hole the playhead
+  padded 5.6 s later. 90 % doubles the headroom to ~600 ms.
 - **The visualizer advertises what it can actually hold.** `buffer_capacity`
   was a hardcoded 4096 while the ring holds `VIZ_RING - 1` = 127 frames, so
   the server was invited to overflow us. It is now derived from `VIZ_RING`.

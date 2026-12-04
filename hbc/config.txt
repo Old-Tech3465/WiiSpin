@@ -2,7 +2,7 @@
 # Enter the Sendspin WebSocket URL in Setup (for example ws://host:8927/sendspin).
 # latency_us       -> Wii DAC/DMA compensation (0 = MA's delay slider is the total)
 # buffer_ms        -> playback buffer, 500-10000 ms. Bigger survives longer
-#                     Wi-Fi dropouts. Reconnect after changing it.
+#                     Wi-Fi dropouts. Changing it auto-reconnects after ~2 s.
 # ui_theme         -> green | amber | blue | mono | cyan | purple | rose
 # ui_mode          -> modern | retro
 # screen_sleep_min -> 0 = never, otherwise 1-60 minutes

@@ -29,11 +29,11 @@ static u8 tx_ct[65536];
  * audio_enqueue over the ceiling: C climbed to 177 at 6000 ms and to 46
  * within 20 s at 1500 ms, where gap jumped 55200 frames (1.15 s of pad).
  *
- * 95% leaves real headroom (~350 ms at 6000 ms, ~125 ms at 1500 ms) while
+ * 90% leaves real headroom (~600 ms at 6000 ms, ~150 ms at 1500 ms) while
  * min_buffer_ms still asks the server to keep 75% queued. We hold slightly
  * less audio but stop *dropping* it, which is the audible failure.
  * Divide before multiplying so the u32 cannot overflow. */
-#define AUDIO_ADVERTISE_PERCENT 95
+#define AUDIO_ADVERTISE_PERCENT 90
 static u32 advertised_capacity_bytes(void) {
   return audio_capacity_bytes() / 100u * AUDIO_ADVERTISE_PERCENT;
 }
