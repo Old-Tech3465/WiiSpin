@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.9.0 — unreleased
+## v1.9.0 — 2026-12-04
 
 ### Modern interface
 - **Now Playing card.** Album-art thumbnail beside the metadata; a Wii-disc
@@ -28,6 +28,18 @@
   loop plain when off or repeating-all and adds the "1" bar only in
   repeat-one. The glyph no longer previews the command A would send, which
   made it appear one state ahead.
+
+### Fixes
+- **Stale album art.** Servers announce artwork per media item but send
+  nothing for media without art, so the previous cover stayed on screen.
+  When album/artist changes and no new artwork is pending, the texture now
+  clears after a 1.5 s grace (a re-announce cancels it); tracks within the
+  same album keep their art.
+- **Visualizer frames in groups.** Group mixes can timestamp visualizer
+  frames at or behind arrival time, which made every frame "late" and killed
+  the spectrum. Mildly stale frames (up to 1.5 s) are now clamped to "now"
+  and rendered; only older frames are dropped, and the real lateness is
+  logged (throttled) so the slack can be tuned.
 
 ### Notes
 - The album-art thumbnail renders from the full-resolution decode as a

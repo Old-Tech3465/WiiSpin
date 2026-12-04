@@ -173,8 +173,10 @@ Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display.
 
 Artwork uses the Sendspin `artwork@v1` role. The client requests a 128×128 PNG
-album image, decodes it on the main thread, and blurs a small preview for the
-background. Missing or unsupported artwork falls back to black.
+album image and decodes it on the main thread: a crisp thumbnail in the Now
+Playing card and a blurred preview for the background. Missing or unsupported
+artwork shows a Wii-disc placeholder. When the album changes and the server
+sends no new artwork, the old cover clears after a short grace period.
 
 ## Screen calibration
 
@@ -259,7 +261,7 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
 ---
 
-Current version: **1.8.1** — the number on the player screen, and what the Wii reports
+Current version: **1.9.0** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence
