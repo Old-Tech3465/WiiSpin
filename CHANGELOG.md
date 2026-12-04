@@ -23,6 +23,11 @@
 - **Redrawn shuffle and repeat glyphs**: 2 px strokes with proper arrowheads
   and a break at the crossing, replacing the 3 px staircase blocks.
 - **Group chip hugs its label** instead of spanning a fixed 300 px pill.
+- **Transport icons reflect live state.** Shuffle shows straight
+  pass-through arrows when off and crossing arrows when on; repeat shows the
+  loop plain when off or repeating-all and adds the "1" bar only in
+  repeat-one. The glyph no longer previews the command A would send, which
+  made it appear one state ahead.
 
 ### Notes
 - The album-art thumbnail renders from the full-resolution decode as a

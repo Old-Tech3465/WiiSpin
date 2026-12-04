@@ -1582,9 +1582,12 @@ static void gx_arrow_left(int tx, int ty, u32 color) {
 /* Transport icons, all GX primitives so themes cannot break them.
  * Skip bars stay on the OUTSIDE of the direction of travel:
  * previous = |<   next = >|
- * shuffle  = two crossing arrows
- * repeat   = loop ring; repeat-one adds a centre "1" bar */
-static void draw_transport_icon(int command, int cx, int cy, u32 color) {
+ * `state` is the LIVE controller state, not the command A would send:
+ *   shuffle: 0 = straight pass-through arrows, 1 = crossing arrows
+ *   repeat : 0 = plain loop, 1 = loop + "1", 2 = plain loop
+ * The caller supplies the accent colour whenever state != 0. */
+static void draw_transport_icon(int slot, int command, int cx, int cy,
+                                u32 color, int state) {
   if (command == SS_CTL_PAUSE) {
     ui_gx_fill(cx - 7, cy - 8, 4, 16, color);
     ui_gx_fill(cx + 3, cy - 8, 4, 16, color);
@@ -1616,31 +1619,36 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     ui_gx_fill(cx + 7, cy - 8, 3, 16, color);
     return;
   }
-  if (command == SS_CTL_SHUFFLE || command == SS_CTL_UNSHUFFLE) {
-    /* Two crossing paths; the down-right one breaks at the crossing so
-     * the other reads as passing over it. */
-    gx_line(cx - 11, cy + 6, cx + 4, cy - 6, 2, color);
-    gx_line(cx + 4, cy - 6, cx + 9, cy - 6, 2, color);
-    gx_line(cx - 11, cy - 6, cx - 5, cy - 2, 2, color);
-    gx_line(cx + 1, cy + 2, cx + 4, cy + 6, 2, color);
-    gx_line(cx + 4, cy + 6, cx + 9, cy + 6, 2, color);
+  if (slot == SLOT_SHUFFLE) {
+    if (state) {
+      /* On: two crossing paths; the down-right one breaks at the
+       * crossing so the other reads as passing over it. */
+      gx_line(cx - 11, cy + 6, cx + 4, cy - 6, 2, color);
+      gx_line(cx + 4, cy - 6, cx + 9, cy - 6, 2, color);
+      gx_line(cx - 11, cy - 6, cx - 5, cy - 2, 2, color);
+      gx_line(cx + 1, cy + 2, cx + 4, cy + 6, 2, color);
+      gx_line(cx + 4, cy + 6, cx + 9, cy + 6, 2, color);
+    } else {
+      /* Off: tracks pass straight through, nothing crosses. */
+      gx_line(cx - 11, cy - 6, cx + 9, cy - 6, 2, color);
+      gx_line(cx - 11, cy + 6, cx + 9, cy + 6, 2, color);
+    }
     gx_arrow_right(cx + 9, cy - 6, color);
     gx_arrow_right(cx + 9, cy + 6, color);
     return;
   }
-  /* Circulation loop with two arrowheads; gaps where the heads sit. */
+  /* Repeat: circulation loop with two arrowheads; gaps where they sit. */
   gx_line(cx - 8, cy - 6, cx + 4, cy - 6, 2, color);
   gx_line(cx + 8, cy - 6, cx + 8, cy + 6, 2, color);
   gx_line(cx + 8, cy + 6, cx - 4, cy + 6, 2, color);
   gx_line(cx - 8, cy + 6, cx - 8, cy - 6, 2, color);
   gx_arrow_right(cx + 8, cy - 6, color);
   gx_arrow_left(cx - 8, cy + 6, color);
-  if (command == SS_CTL_REPEAT_ONE) {
+  if (state == 1) {
     ui_gx_fill(cx - 1, cy - 3, 2, 6, color);
     gx_line(cx - 3, cy - 1, cx - 1, cy - 3, 1, color);
   }
 }
-
 static int seek_supported(const sendspin_t* ss) {
   return (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK)) ||
          (ss->controller_supported & SS_CTL_MASK(SS_CTL_SEEK_RELATIVE));
@@ -1966,8 +1974,13 @@ static void draw_player_gx(const ui_view_t* v) {
                  (slot == SLOT_REPEAT && ss->controller_repeat != 0);
     gx_button(x, y, w, h, primary ? 22 : (w < 50 ? 12 : 18), hover,
               show_ring && dash_focus == slot, primary, 1, accent);
-    draw_transport_icon(slot_command(slot, ss), x + w / 2, y + h / 2,
-                        active ? accent : 0xFFFFFFFF);
+    int state = 0;
+    if (slot == SLOT_SHUFFLE)
+      state = ss->controller_shuffle;
+    else if (slot == SLOT_REPEAT)
+      state = ss->controller_repeat;
+    draw_transport_icon(slot, slot_command(slot, ss), x + w / 2, y + h / 2,
+                        active ? accent : 0xFFFFFFFF, state);
   }
 
   /* Status row: group chip left, state + local volume right. Output delay
