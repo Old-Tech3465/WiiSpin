@@ -167,15 +167,10 @@ static void ui_art_clear_current(s64 timestamp) {
   ui_gx_clear_art();
 }
 
-static char ui_art_key[160];
-static s64 ui_art_clear_deadline_us;
-/* Album|artist the resident artwork belongs to. Servers announce art per
- * media item but send nothing for media without art, so a changed album with
- * no re-announce is the only signal that the old cover is now wrong. */
-static void ui_art_meta_key(char* out, size_t cap) {
-  snprintf(out, cap, "%.70s|%.70s", ss.meta_cur.valid ? ss.meta_cur.album : "",
-           ss.meta_cur.valid ? ss.meta_cur.artist : "");
-}
+static char last_meta_title[128];
+static int track_changed_pending;
+static s64 art_grace_deadline_us;
+static s64 resident_art_apply_us;
 
 static void ui_art_apply_pending(void) {
   s64 now = now_us();
@@ -240,34 +235,46 @@ static void process_artwork(void) {
     sendspin_art_release(&ss, slot);
   }
   ui_art_apply_pending();
-  /* Stale artwork: the server announces art per media item but sends
-   * nothing for media without art, so a changed album with no re-announce
-   * is the only signal that the old cover is wrong. Clear only when the
-   * resident cover BOTH belongs to a different album/artist AND predates
-   * the current media's start - so a cover that arrived before its own
-   * metadata update survives, and tracks within one album keep theirs.
-   * A re-announce cancels the grace by applying a newer cover. */
-  if (ui_art_pending_valid) {
-    ui_art_meta_key(ui_art_key, sizeof ui_art_key);
-  } else if (ui_art_current_valid) {
-    char key[160];
-    ui_art_meta_key(key, sizeof key);
-    int same_media = ss.meta_cur.valid && strcmp(key, ui_art_key) == 0;
-    int art_predates = ss.meta_cur.valid &&
-                       ui_art_current_ts < ss.meta_cur.local_ts_us - 500000;
-    if (!ss.meta_cur.valid || same_media || !art_predates) {
-      ui_art_clear_deadline_us = 0;
-    } else if (!ui_art_clear_deadline_us) {
-      ui_art_clear_deadline_us = now_us() + 1500000;
-    } else if (now_us() >= ui_art_clear_deadline_us) {
-      log_printf(
-          "artwork: cleared stale cover (%lld ms older than media)",
-          (long long)((ss.meta_cur.local_ts_us - ui_art_current_ts) / 1000));
-      ui_art_clear_current(now_us());
-      ui_art_clear_deadline_us = 0;
+  /* Track-change latch for artwork management.
+   * Servers often fetch artwork for the NEXT track while the current one is
+   * still playing, so associating art with the active metadata fails.
+   * Instead, we watch for title changes and apply a grace period. */
+  if (ss.meta_cur.valid && ss.meta_cur.title[0]) {
+    if (strcmp(ss.meta_cur.title, last_meta_title) != 0) {
+      snprintf(last_meta_title, sizeof last_meta_title, "%s",
+               ss.meta_cur.title);
+      track_changed_pending = 1;
+      art_grace_deadline_us = now_us() + 3000000; /* 3s grace */
     }
-  } else {
-    ui_art_clear_deadline_us = 0;
+  }
+
+  /* Track when the resident artwork was actually applied, independent of
+   * whatever timestamp the server sent. */
+  static int last_art_valid_state;
+  if (ui_art_current_valid && !last_art_valid_state) {
+    resident_art_apply_us = now_us();
+  }
+  last_art_valid_state = ui_art_current_valid;
+
+  /* Stale artwork state machine.
+   * If a new track starts and no new artwork arrives within 3 s, clear the
+   * resident artwork ONLY if it is "old" (applied >15 s ago). Fresh artwork
+   * is kept, because it was almost certainly fetched for this very track
+   * just before the metadata update landed. */
+  if (ui_art_pending_valid) {
+    track_changed_pending = 0;
+    art_grace_deadline_us = 0;
+  } else if (track_changed_pending && art_grace_deadline_us &&
+             now_us() >= art_grace_deadline_us) {
+    s64 art_age_us = now_us() - resident_art_apply_us;
+    if (ui_art_current_valid && art_age_us > 15000000) {
+      log_printf(
+          "artwork: cleared stale cover (track changed, art is %lld s old)",
+          (long long)(art_age_us / 1000000));
+      ui_art_clear_current(now_us());
+    }
+    track_changed_pending = 0;
+    art_grace_deadline_us = 0;
   }
 }
 

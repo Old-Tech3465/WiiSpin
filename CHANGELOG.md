@@ -30,13 +30,11 @@
   made it appear one state ahead.
 
 ### Fixes
-- **Stale album art.** Servers announce artwork per media item but send
-  nothing for media without art, so the previous cover stayed on screen.
-  A resident cover now clears (1.5 s grace) only when its album/artist
-  differs from the current metadata *and* its own timestamp predates the
-  current media's start; covers that arrive before their metadata update,
-  and tracks within the same album, keep their art. A re-announce cancels
-  the grace.
+- **Stale album art.** Servers often fetch artwork for the next track while
+  the current one is still playing, which made timestamp and album matching
+  unreliable. The client now watches for track title changes: if no new
+  artwork arrives within 3 s of a title change, the resident cover is cleared
+  only if it was applied more than 15 s ago. Fresh covers are kept.
 - **Visualizer frames in groups.** Group mixes can timestamp visualizer
   frames at or behind arrival time, which made every frame "late" and killed
   the spectrum. Mildly stale frames (up to 1.5 s) are now clamped to "now"
