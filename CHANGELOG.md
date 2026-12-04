@@ -18,6 +18,11 @@
 - **Status row.** Group name and group volume on the left, playback state
   and local volume on the right. Output delay moved out of the player
   screen (Setup → Audio & sync).
+- **Group-volume popup is near-opaque** and suppresses pointer hover on
+  everything underneath it; buttons under the dim no longer light up.
+- **Redrawn shuffle and repeat glyphs**: 2 px strokes with proper arrowheads
+  and a break at the crossing, replacing the 3 px staircase blocks.
+- **Group chip hugs its label** instead of spanning a fixed 300 px pill.
 
 ### Notes
 - The album-art thumbnail renders from the full-resolution decode as a

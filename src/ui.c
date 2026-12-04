@@ -1553,6 +1553,32 @@ static void gx_button(int x, int y, int w, int h, int r, int hover, int focus,
     gx_round_rect(x + 2, y + 2, w - 4, h - 4, r - 2, 0xFFFFFF22);
 }
 
+/* Thin straight stroke for transport glyphs: one quad per 2 px step along
+ * the dominant axis. Diagonals stay smooth instead of stair-stepping in
+ * 3 px blocks, which is what made shuffle and repeat hard to read. */
+static void gx_line(int x0, int y0, int x1, int y1, int thick, u32 color) {
+  int dx = x1 - x0, dy = y1 - y0;
+  int steps = abs(dx) > abs(dy) ? abs(dx) : abs(dy);
+  if (steps == 0) {
+    ui_gx_fill(x0, y0, thick, thick, color);
+    return;
+  }
+  for (int i = 0; i <= steps; i += 2) {
+    int x = x0 + dx * i / steps;
+    int y = y0 + dy * i / steps;
+    ui_gx_fill(x, y, thick, thick, color);
+  }
+  ui_gx_fill(x1, y1, thick, thick, color);
+}
+static void gx_arrow_right(int tx, int ty, u32 color) {
+  gx_line(tx - 4, ty - 3, tx, ty, 2, color);
+  gx_line(tx - 4, ty + 3, tx, ty, 2, color);
+}
+static void gx_arrow_left(int tx, int ty, u32 color) {
+  gx_line(tx + 4, ty - 3, tx, ty, 2, color);
+  gx_line(tx + 4, ty + 3, tx, ty, 2, color);
+}
+
 /* Transport icons, all GX primitives so themes cannot break them.
  * Skip bars stay on the OUTSIDE of the direction of travel:
  * previous = |<   next = >|
@@ -1591,25 +1617,28 @@ static void draw_transport_icon(int command, int cx, int cy, u32 color) {
     return;
   }
   if (command == SS_CTL_SHUFFLE || command == SS_CTL_UNSHUFFLE) {
-    /* Two crossing diagonal arrows, staircase quads. */
-    for (int i = 0; i < 8; i++) {
-      ui_gx_fill(cx - 11 + i * 3, cy + 7 - i * 2, 3, 3, color);
-      ui_gx_fill(cx - 11 + i * 3, cy - 8 + i * 2, 3, 3, color);
-    }
-    /* Arrowheads on the right ends. */
-    ui_gx_fill(cx + 9, cy - 10, 5, 3, color);
-    ui_gx_fill(cx + 9, cy + 7, 5, 3, color);
+    /* Two crossing paths; the down-right one breaks at the crossing so
+     * the other reads as passing over it. */
+    gx_line(cx - 11, cy + 6, cx + 4, cy - 6, 2, color);
+    gx_line(cx + 4, cy - 6, cx + 9, cy - 6, 2, color);
+    gx_line(cx - 11, cy - 6, cx - 5, cy - 2, 2, color);
+    gx_line(cx + 1, cy + 2, cx + 4, cy + 6, 2, color);
+    gx_line(cx + 4, cy + 6, cx + 9, cy + 6, 2, color);
+    gx_arrow_right(cx + 9, cy - 6, color);
+    gx_arrow_right(cx + 9, cy + 6, color);
     return;
   }
-  /* Repeat loop ring. */
-  ui_gx_fill(cx - 9, cy - 8, 18, 3, color); /* top */
-  ui_gx_fill(cx - 9, cy + 5, 18, 3, color); /* bottom */
-  ui_gx_fill(cx - 9, cy - 5, 3, 10, color); /* left down-stroke */
-  ui_gx_fill(cx + 6, cy - 5, 3, 10, color); /* right up-stroke */
-  ui_gx_fill(cx + 3, cy - 11, 3, 3, color); /* arrowhead */
-  ui_gx_fill(cx + 6, cy - 12, 3, 3, color);
-  if (command == SS_CTL_REPEAT_ONE)
-    ui_gx_fill(cx - 1, cy - 3, 3, 6, color); /* the "1" */
+  /* Circulation loop with two arrowheads; gaps where the heads sit. */
+  gx_line(cx - 8, cy - 6, cx + 4, cy - 6, 2, color);
+  gx_line(cx + 8, cy - 6, cx + 8, cy + 6, 2, color);
+  gx_line(cx + 8, cy + 6, cx - 4, cy + 6, 2, color);
+  gx_line(cx - 8, cy + 6, cx - 8, cy - 6, 2, color);
+  gx_arrow_right(cx + 8, cy - 6, color);
+  gx_arrow_left(cx - 8, cy + 6, color);
+  if (command == SS_CTL_REPEAT_ONE) {
+    ui_gx_fill(cx - 1, cy - 3, 2, 6, color);
+    gx_line(cx - 3, cy - 1, cx - 1, cy - 3, 1, color);
+  }
 }
 
 static int seek_supported(const sendspin_t* ss) {
@@ -1765,7 +1794,13 @@ static void draw_vol_popup_gx(const ui_view_t* v) {
   if (vol > 100) vol = 100;
 
   ui_gx_fill(0, 0, 640, 480, 0x00000060);
-  gx_glass_panel(VP_X, VP_Y, VP_W, VP_H, 20);
+  /* Near-opaque panel: the glass preset let the seek bar and transport row
+   * show through at exactly the slider's height, which read as a doubled
+   * bar behind the popup. */
+  gx_round_rect(VP_X, VP_Y, VP_W, VP_H, 20, 0xFFFFFF18);
+  ui_gx_round_gradient(VP_X + 2, VP_Y + 2, VP_W - 4, VP_H - 4, 18, 0x000000E4,
+                       0x000000F6);
+  gx_round_rect(VP_X + 20, VP_Y + 3, VP_W - 40, 1, 0, 0xFFFFFF20);
   ui_gx_text(VP_X + 24, VP_Y + 18, 20, accent, "GROUP VOLUME");
   gx_text_limited(VP_X + 24, VP_Y + 46, 15, 0xC6D0DAFF, dash(ss->group_name),
                   VP_W - 48);
@@ -1802,6 +1837,21 @@ static void draw_vol_popup_gx(const ui_view_t* v) {
                   "CLOSE");
 }
 
+/* The group chip hugs its label instead of spanning a fixed 300 px pill, so
+ * the status row carries no big empty bar. Draw and hit test share this. */
+static int group_chip_width(const sendspin_t* ss) {
+  char line[96];
+  if (ss->controller_volume >= 0)
+    snprintf(line, sizeof line, "GROUP  %s   %d%%", dash(ss->group_name),
+             ss->controller_volume);
+  else
+    snprintf(line, sizeof line, "GROUP  %s", dash(ss->group_name));
+  int w = ui_gx_text_width(14, line) + 28;
+  if (w < 120) w = 120;
+  if (w > PL_CHIP_W) w = PL_CHIP_W;
+  return w;
+}
+
 /* ---- Modern player: v1.9.0 layout ---- */
 static void draw_player_gx(const ui_view_t* v) {
   const sendspin_t* ss = v->ss;
@@ -1810,6 +1860,11 @@ static void draw_player_gx(const ui_view_t* v) {
   int px = v->pointer_x, py = v->pointer_y;
   int show_ring = nav_mode == NAV_DPAD;
   int hm = ss->meta_cur.valid;
+
+  /* While the group-volume popup is up, nothing underneath may react to
+   * the pointer. Clicks were already blocked, but hover tints still showed
+   * through the dim and made dead buttons look alive. */
+  int hover_live = v->pointer_valid && !vol_popup_open;
 
   ui_gx_begin(theme);
   gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
@@ -1823,7 +1878,7 @@ static void draw_player_gx(const ui_view_t* v) {
   if (server_right - server_left > 60)
     gx_text_right(server_right, 36, 14, 0xC8D6E2FF, ss->server_name,
                   server_right - server_left);
-  int menu_hover = v->pointer_valid && in_menu_button(px, py);
+  int menu_hover = hover_live && in_menu_button(px, py);
   gx_button(PL_MENU_X, PL_MENU_Y, PL_MENU_W, PL_MENU_H, 11, menu_hover,
             show_ring && dash_focus == SLOT_MENU, 0, 1, accent);
   gx_text_centred(PL_MENU_X + PL_MENU_W / 2, PL_MENU_Y + 9, 15, 0xFFFFFFFF,
@@ -1862,7 +1917,7 @@ static void draw_player_gx(const ui_view_t* v) {
   s64 duration = ss->meta_cur.duration_ms;
   s64 position = seek_drag_active ? seek_preview_ms : sendspin_position_ms(ss);
   int can_seek = seek_ready(ss);
-  int seek_hover = v->pointer_valid && can_seek && py >= PL_SEEK_Y0 &&
+  int seek_hover = hover_live && can_seek && py >= PL_SEEK_Y0 &&
                    py <= PL_SEEK_Y1 && px >= PL_PAD - 10 && px <= PL_RIGHT + 10;
   if (position >= 0)
     fmt_time(position, t0, sizeof t0);
@@ -1905,7 +1960,7 @@ static void draw_player_gx(const ui_view_t* v) {
     int x, y, w, h;
     if (!slot_enabled(slot, ss)) continue;
     slot_rect(slot, &x, &y, &w, &h);
-    int hover = v->pointer_valid && in_rect(px, py, x, y, w, h);
+    int hover = hover_live && in_rect(px, py, x, y, w, h);
     int primary = slot == SLOT_PLAY;
     int active = (slot == SLOT_SHUFFLE && ss->controller_shuffle) ||
                  (slot == SLOT_REPEAT && ss->controller_repeat != 0);
@@ -1918,12 +1973,14 @@ static void draw_player_gx(const ui_view_t* v) {
   /* Status row: group chip left, state + local volume right. Output delay
    * moved out of the player screen in v1.9.0 (Setup > Audio & sync). */
   int chip_on = slot_enabled(SLOT_GROUP, ss);
+  int chip_w = group_chip_width(ss);
   int chip_focus = show_ring && dash_focus == SLOT_GROUP;
   int chip_hover =
-      v->pointer_valid && chip_on &&
-      in_rect(px, py, PL_CHIP_X, PL_STATUS_Y, PL_CHIP_W, PL_CHIP_H);
-  gx_round_rect(PL_CHIP_X, PL_STATUS_Y, PL_CHIP_W, PL_CHIP_H, 15,
-                (chip_hover || chip_focus) ? 0xDCEBFA40 : 0xFFFFFF14);
+      hover_live && chip_on &&
+      in_rect(pointer_x, pointer_y, PL_CHIP_X, PL_STATUS_Y,
+              group_chip_width(ss), PL_CHIP_H)
+          gx_round_rect(PL_CHIP_X, PL_STATUS_Y, chip_w, PL_CHIP_H, 15,
+                        (chip_hover || chip_focus) ? 0xDCEBFA40 : 0xFFFFFF14);
   if (chip_on && chip_focus)
     gx_round_rect(PL_CHIP_X, PL_STATUS_Y, PL_CHIP_W, PL_CHIP_H, 15, accent);
   if (ss->controller_volume >= 0)
@@ -1967,6 +2024,10 @@ static void draw_player_gx(const ui_view_t* v) {
   else
     ui_gx_text(PL_PAD, PL_FOOT_Y, 12, 0xD1D8DFFF,
                "POINT + A   HOLD A ON THE BAR TO SEEK   B SETUP   HOME MENU");
+
+  int vp_slider_hover =
+      vol_popup_open && v->pointer_valid &&
+      in_rect(px, py, VP_SLIDER_X - 8, VP_SLIDER_Y - 12, VP_SLIDER_W + 16, 34);
 
   draw_osd_gx(v);
   if (vol_popup_open) draw_vol_popup_gx(v);
