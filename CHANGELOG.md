@@ -15,6 +15,13 @@ everything below; none of it has been re-verified on a real Wii yet.
 - **The visualizer advertises what it can actually hold.** `buffer_capacity`
   was a hardcoded 4096 while the ring holds `VIZ_RING - 1` = 127 frames, so
   the server was invited to overflow us. It is now derived from `VIZ_RING`.
+- `client/hello` carries `client_id`, completing the documented field list.
+- A server that accepts the socket but never sends `server/activate` is dropped
+  after 30 s instead of holding the session open indefinitely.
+- The audio chunk-duration guard no longer ends the session on a legal chunk
+  larger than the *typical* 150 ms; the bound is now 1 s.
+- The controller command mask, seek maximum, group volume and mute state are
+  logged when the server advertises them.
 ### Modern interface
 - **Scrolling title.** A title wider than the track bar holds, drifts left,
   holds at the end and snaps back, clipped to its own band. Time-based, so
@@ -61,6 +68,8 @@ everything below; none of it has been re-verified on a real Wii yet.
   the clock stopped probing and every controller command including seek
   became unavailable. Flags now come from the retained role list; role names
   are still matched exactly.
+- A fragment with both the "more" and "end" bits set is rejected as a protocol
+  violation.
 ### Packaging and verification
 - CI fails on any new compiler warning. The gate is written in POSIX sh:
   container jobs run under the image's `/bin/sh`, which has no `pipefail`.
