@@ -738,8 +738,6 @@ static int edit_config_string(const char *title, char *value, size_t cap,
 		return 0;
 	snprintf(old, sizeof old, "%s", value);
 	int rc = ui_edit_text(title, value, cap, cfg.screen_sleep_min);
-	if (rc == -2)
-		return -2;
 	if (rc <= 0)
 		return 0;
 	int url_prefix_only = title && !strcmp(title, "SERVER URL") &&
@@ -1207,12 +1205,6 @@ int main(void)
 			last_activity_us = now_us();
 			if (changed)
 			{
-				quick_menu_muted = 1;
-				audio_set_gain(0, 1);
-				dirty = 1;
-			}
-			else if (changed)
-			{
 				snprintf(msg, sizeof msg, "Server URL saved; reconnecting");
 				msg_until = now_us() + 3000000;
 				request_reconnect(&manual, &next_try);
@@ -1225,12 +1217,6 @@ int main(void)
 											 msg, sizeof msg, &msg_until);
 			last_activity_us = now_us();
 			if (changed)
-			{
-				quick_menu_muted = 1;
-				audio_set_gain(0, 1);
-				dirty = 1;
-			}
-			else if (changed)
 			{
 				snprintf(msg, sizeof msg, "Player name saved; reconnecting");
 				msg_until = now_us() + 3000000;
