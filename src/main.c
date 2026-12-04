@@ -160,6 +160,22 @@ static void exit_during_network_init(void) {
   log_close();
 }
 
+static char ui_art_album[128];
+static int track_changed_pending;
+static s64 art_grace_deadline_us;
+static s64 last_art_current_ts;
+
+/* Track the album of the resident artwork. Servers only announce artwork when
+ * the album changes, not per-track, so we keep the cover as long as we're
+ * still playing from the same album. */
+static void ui_art_update_album(void) {
+  if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
+    snprintf(ui_art_album, sizeof ui_art_album, "%s", ss.meta_cur.album);
+  } else {
+    ui_art_album[0] = 0;
+  }
+}
+
 static void ui_art_clear_current(s64 timestamp) {
   if (timestamp < ui_art_current_ts) return;
   ui_art_current_valid = 0;
@@ -261,44 +277,42 @@ static void process_artwork(void) {
     sendspin_art_release(&ss, slot);
   }
   ui_art_apply_pending();
-  /* Track-change latch for artwork management.
-   * Servers often fetch artwork for the NEXT track while the current one is
-   * still playing, so associating art with the active metadata fails.
-   * Instead, we watch for title changes and apply a grace period. */
-  if (ss.meta_cur.valid && ss.meta_cur.title[0]) {
-    if (strcmp(ss.meta_cur.title, last_meta_title) != 0) {
-      snprintf(last_meta_title, sizeof last_meta_title, "%s",
-               ss.meta_cur.title);
-      track_changed_pending = 1;
-      art_grace_deadline_us = now_us() + 3000000; /* 3s grace */
-    }
-  }
 
-  /* Track when the resident artwork was actually applied, independent of
-   * whatever timestamp the server sent. */
-  static int last_art_valid_state;
-  if (ui_art_current_valid && !last_art_valid_state) {
-    resident_art_apply_us = now_us();
-  }
-  last_art_valid_state = ui_art_current_valid;
-
-  /* Stale artwork state machine.
-   * If a new track starts and no new artwork arrives within 3 s, clear the
-   * resident artwork ONLY if it is "old" (applied >15 s ago). Fresh artwork
-   * is kept, because it was almost certainly fetched for this very track
-   * just before the metadata update landed. */
-  if (ui_art_pending_valid) {
+  /* Artwork state machine:
+   * When the album changes and no new artwork arrives within 3 s, clear the
+   * resident artwork. Tracks within the same album keep their cover. */
+  if (ui_art_current_ts != last_art_current_ts && ui_art_current_valid) {
+    /* New artwork applied */
+    last_art_current_ts = ui_art_current_ts;
+    ui_art_update_album();
     track_changed_pending = 0;
     art_grace_deadline_us = 0;
-  } else if (track_changed_pending && art_grace_deadline_us &&
-             now_us() >= art_grace_deadline_us) {
-    s64 art_age_us = now_us() - resident_art_apply_us;
-    if (ui_art_current_valid && art_age_us > 15000000) {
-      log_printf(
-          "artwork: cleared stale cover (track changed, art is %lld s old)",
-          (long long)(art_age_us / 1000000));
-      ui_art_clear_current(now_us());
+  } else if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
+    int same_album =
+        (ui_art_album[0] && strcmp(ss.meta_cur.album, ui_art_album) == 0);
+    if (!same_album) {
+      /* Album changed: start or continue grace period. */
+      if (!track_changed_pending) {
+        track_changed_pending = 1;
+        art_grace_deadline_us = now_us() + 3000000;
+      } else if (art_grace_deadline_us && now_us() >= art_grace_deadline_us) {
+        if (ui_art_current_valid) {
+          log_printf(
+              "artwork: cleared stale cover (album changed, no new art in 3 "
+              "s)");
+          ui_art_clear_current(now_us());
+        }
+        track_changed_pending = 0;
+        art_grace_deadline_us = 0;
+        ui_art_album[0] = 0;
+      }
+    } else {
+      /* Same album: cancel any pending grace, keep the cover. */
+      track_changed_pending = 0;
+      art_grace_deadline_us = 0;
     }
+  } else {
+    /* No valid metadata: reset state. */
     track_changed_pending = 0;
     art_grace_deadline_us = 0;
   }
