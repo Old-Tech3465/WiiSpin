@@ -1,5 +1,82 @@
 # Changelog
 
+## v1.8.1 — 2026-12-04
+Post-release protocol and interface work. Dolphin is the test target for
+everything below; none of it has been re-verified on a real Wii yet.
+### Playback and protocol
+- **The advertised audio buffer is 90 % of the ring.** Music Assistant fills
+  to `buffer_capacity`, not to `min_buffer_ms`, so advertising the whole ring
+  aimed the server at ~99 % full and the 13 B/chunk accounting overhead tipped
+  `audio_enqueue` into CAPACITY drops. 90 % leaves real headroom at every
+  depth; `min_buffer_ms` still asks the server to keep 75 % queued. A 6000 ms
+  Dolphin session still took an 8-chunk catch-up burst at 95 % — 300 ms of
+  headroom against a ~500 ms burst — which left a 200 ms hole the playhead
+  padded 5.6 s later. 90 % doubles the headroom to ~600 ms.
+- **The visualizer advertises what it can actually hold.** `buffer_capacity`
+  was a hardcoded 4096 while the ring holds `VIZ_RING - 1` = 127 frames, so
+  the server was invited to overflow us. It is now derived from `VIZ_RING`.
+- `client/hello` carries `client_id`, completing the documented field list.
+- A server that accepts the socket but never sends `server/activate` is dropped
+  after 30 s instead of holding the session open indefinitely.
+- The audio chunk-duration guard no longer ends the session on a legal chunk
+  larger than the *typical* 150 ms; the bound is now 1 s.
+- The controller command mask, seek maximum, group volume and mute state are
+  logged when the server advertises them.
+### Modern interface
+- **Scrolling title.** A title wider than the track bar holds, drifts left,
+  holds at the end and snaps back, clipped to its own band. Time-based, so
+  the scroll speed does not change with the redraw rate.
+- **Buffered-ahead segment on the progress bar.** The darker accent run after
+  the playhead is audio the Wii already holds, so a Wi-Fi stall is visible
+  from the couch without opening Diagnostics. Hidden while dragging, because
+  the seek preview is not the real playhead.
+- Transient volume / mute / delay chip instead of replacing the footer hint.
+- **A refused control names itself.** Pressing a greyed-out transport button
+  or menu row reports "Next is not available on this server" instead of doing
+  nothing silently, and that message outranks a transient chip.
+- D-pad focus steps over transport slots the server does not allow, instead
+  of parking the accent ring on a dead button.
+- The text editor marks clipped text with `<` / `>` markers, and uses the
+  pointing pose over the value line. The open palm is for the seek bar only.
+- **Setup rows are one table per page.** Kind, action bits, optional handler
+  and formatter live in a single `menu_item_t` entry; draw, hit test, d-pad
+  and pointer read the same table. Adding an option is one line.
+- **Setup pages scroll.** The visible row count is derived from the footer
+  geometry, so a long page can no longer overlap the message line. A themed
+  scrollbar appears when a page overflows; clicking its track jumps rows.
+- **Seek step** option in Playback controls (5 / 10 / 30 / 60 s) drives the
+  seek steppers instead of a hardcoded 10 s.
+### Fixes
+- **The Retro exit dialog no longer flickers.** Its console clear is latched
+  once per opening rather than running on every ~4 Hz repaint.
+- Boot lines are cached, so the handover to GX repaints all of them instead
+  of leaving only the newest line on screen.
+- `config.txt` is written through a temporary file with a `config.txt.bak`
+  recovery path, and a recovered backup is clamped to the operator-intent
+  bounds *before* it is promoted and rewritten.
+- Active roles are matched by exact name from the array, not by substring of
+  its JSON print (`player@v1` no longer matches `player@v10`).
+- Volume / mute / delay / controller / pairing gestures pressed during the
+  handshake stay pending until the transport is up instead of being dropped.
+- A metadata update with an invalid timestamp no longer blanks Now Playing.
+- Removed a dead editor return path in main.c that would have latched mute.
+- **Role state survives an activate that omits `active_roles`.** Music
+  Assistant sends `server/activate` with `activities:["playback"]` and no
+  `active_roles` when playback starts. Deriving the role flags from the
+  per-message array zeroed player/metadata/visualizer/controller/artwork on
+  that message: audio was dropped as "no stream/clock", the spectrum closed,
+  the clock stopped probing and every controller command including seek
+  became unavailable. Flags now come from the retained role list; role names
+  are still matched exactly.
+- A fragment with both the "more" and "end" bits set is rejected as a protocol
+  violation.
+### Packaging and verification
+- CI fails on any new compiler warning. The gate is written in POSIX sh:
+  container jobs run under the image's `/bin/sh`, which has no `pipefail`.
+- The Homebrew Channel package ships `THIRD_PARTY_NOTICES.md` again.
+- README and AGENTS.md record Dolphin as a verified target for playback and
+  UI, and explicitly not for LED behaviour or buffer timing.
+
 ## v1.8.0 — 2026-12-02
 
 **First public release.** Verified on two original Wii consoles against Music

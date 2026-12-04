@@ -10,11 +10,11 @@ A Sendspin multiroom-audio client for the Nintendo Wii, in C99 against libogc /
 devkitPPC. It is homebrew, not a hosted application: there is no OS, no libc
 entropy pool, no MMU protection, and a fixed memory map.
 
-Repo: `Theowilmans/Wii-Sendspin-Client`.
+Repo: `Old-Tech3465/Wii-Sendspin-Client`.
 
 ## Build and verification
 
-There is **no local Android-style toolchain assumption** — CI is the source of
+There is **no local toolchain assumption** — CI is the source of
 truth. Every push builds in `devkitpro/devkitppc:20261102` via
 `.github/workflows/build.yml`, which runs:
 
@@ -25,10 +25,6 @@ make -j"$(nproc)"           # -> wiispin.dol, packaged as dist/apps/WiiSpin/
 
 The artifact is `WiiSpin-hbc`. **The build must stay warning-free.** A new
 warning is a regression, not noise.
-
-`third_party/` is gitignored and populated by `fetch-deps.sh`. Do not commit
-fetched sources. There are currently **no vendored binaries** — keep it that way
-unless there is a strong reason.
 
 ## Threading model
 
@@ -136,7 +132,7 @@ Do not reintroduce any of these.
 | Clicking a transport button started a seek drag | seek hit band overlapped the button circles and was tested first | seek band ends above the transport row; rects match what is drawn |
 | A on empty screen space toggled play/pause | `ui_input` fell through to `activate_dash_control(dash_focus)` when nothing was hit | pointer press on empty space returns without a command |
 | Focus ring stuck on a button while pointing | `focused = dash_focus == i` drawn unconditionally | `nav_mode` gates the ring; pointer movement hides it |
-| Skip icons had the bar on the wrong side | `previous ? cx + 9 : cx - 10` | previous `|<`, next `>|` |
+| Skip icons had the bar on the wrong side | `previous ? cx + 9 : cx - 10` | previous `<`, next `>` |
 | Pointer-only users could not change any value | value rows responded to Left/Right only | clickable `-` / `+` steppers on every value row |
 | GX panel cost ~900 `GX_Begin`/`End` per frame | rounded rects emitted one primitive per scanline | one batched primitive per rect/circle/gradient; glyph metrics cached at init |
 | Calibration trapped the operator and the picture stopped updating | `viXOrigin + viWidth` exceeded the 720-sample line, so the VI stopped retracing and `VIDEO_WaitVSync()` hung | `x` bounded by `720 - w`; escape checked before any geometry work |
@@ -149,7 +145,6 @@ Do not reintroduce any of these.
 ## Style and delivery conventions
 
 - **C99**, `-g -O2 -Wall`, no exceptions, no new warnings.
-- Two-space indent, `snake_case`, `static` for anything file-local.
 - Prefer bounded `snprintf` with explicit precisions so GCC can prove the output
   fits.
 - **Deliver whole files with changes, not fragments or diffs.** Partial edits
@@ -158,6 +153,7 @@ Do not reintroduce any of these.
 - **Explain what you are doing and why.** Note anything not verified on hardware.
 - Do not add a dependency without either fetching it in `scripts/fetch-deps.sh`
   or vendoring the source into `src/`. Do not commit prebuilt `.a` files.
+- Make a small git comment with every file change batch.
 
 ## Adding or changing a feature
 
@@ -167,7 +163,9 @@ Do not reintroduce any of these.
 4. Ask for `sd:/apps/WiiSpin/log.txt` (and `log.1.txt`) after the hardware
    test. The heartbeat carries `rx / late / gap / und / dma / heap / stk / dly /
    viz / vizlate / led`, which is usually enough to diagnose without guessing.
-5. Only then commit.
+5. Only then commit. and add the change to CHANGELOG.md if the latest version
+   has a release date, Don't add anything to it make a new version with release
+   date set to unreleased.
 
 ## Things that are NOT verified
 
@@ -182,6 +180,3 @@ Be explicit about these rather than asserting they work:
 - Tempo prediction across abrupt tempo changes: the EMA needs a beat or two to
   catch up, and the ±35 % gate plus one-beat-only rule limits the damage to a
   single slightly-early pulse.
-- The rebuilt Modern player grid and the batched GX primitives have **not** been
-  run on hardware yet. Check the frame pacing and the `heap`/`stk` heartbeat
-  values after the first test.
