@@ -949,8 +949,11 @@ static void handle_audio(sendspin_t *ss, const u8 *p, u32 len)
         return;
     }
     int ch = ss->stream_ch;
+    /* 15-150 ms is the TYPICAL range, not a limit. Only reject chunks so
+     * large they cannot be a real PCM frame; killing the session on a
+     * legal 200 ms chunk is stricter than the spec. */
     if (plen == 0 || plen % (2 * ch) || ts < 0 ||
-        (s64)plen * 1000000 / (48000LL * 2 * ch) > 150000)
+        (s64)plen * 1000000 / (48000LL * 2 * ch) > 1000000)
     {
         fatal(ss, "Invalid PCM chunk (len=%lu ch=%d)", (unsigned long)plen, ch);
         return;
@@ -1376,6 +1379,9 @@ static void handle_app(sendspin_t *ss, const u8 *buf, u32 len)
         if (!ss->sent_hello)
         {
             cJSON *h = cJSON_CreateObject();
+            /* Identity is already bound by Noise, but client/hello lists
+             * client_id as a field; send it so the envelope is complete. */
+            cJSON_AddStringToObject(h, "client_id", ss->id->client_id);
             cJSON_AddStringToObject(h, "name", ss->name);
             cJSON *di = cJSON_AddObjectToObject(h, "device_info");
             cJSON_AddStringToObject(di, "product_name", "Nintendo Wii");
@@ -1570,6 +1576,13 @@ static void on_binary(void *ctx, const u8 *data, u32 len)
         if (flags & 0xFC)
         {
             fatal(ss, "Reserved fragment bits");
+            return;
+        }
+        /* "more" and "end" are mutually exclusive: a fragment cannot be
+         * both the first and the last of a sequence. */
+        if ((flags & 0x03) == 0x03)
+        {
+            fatal(ss, "Fragment has both more and end set");
             return;
         }
         if (flags & 2)
@@ -1800,6 +1813,10 @@ void *sendspin_thread(void *arg)
     ws_send_text(&ss->ws, ss->client_init_raw);
     ss->state = SS_HANDSHAKE;
     set_status(ss, "WebSocket connected; starting Noise handshake");
+    /* Bring-up budget: first message to server/activate. A server that
+     * accepts the socket but never activates must not hold the session
+     * open forever; fatal() hands it to the normal reconnect policy. */
+    s64 bringup_deadline_us = now_us() + 30000000;
 
     while (!ss->stop_req && !ss->fatal)
     {
@@ -1863,6 +1880,11 @@ void *sendspin_thread(void *arg)
             log_printf("metadata: applied scheduled '%s'", ss->meta_cur.title);
         }
         s64 loop_now = now_us();
+        if (ss->first_activation && loop_now > bringup_deadline_us)
+        {
+            fatal(ss, "Server did not activate within 30 s");
+            break;
+        }
         if (ss->clock_needed && ss->outstanding_tx >= 0 &&
             loop_now - ss->outstanding_tx > 2000000)
         {
