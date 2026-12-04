@@ -1981,7 +1981,7 @@ static void draw_player_gx(const ui_view_t* v) {
   gx_round_rect(PL_CHIP_X, PL_STATUS_Y, chip_w, PL_CHIP_H, 15,
                 (chip_hover || chip_focus) ? 0xDCEBFA40 : 0xFFFFFF14);
   if (chip_on && chip_focus)
-    gx_round_rect(PL_CHIP_X, PL_STATUS_Y, PL_CHIP_W, PL_CHIP_H, 15, accent);
+    gx_round_rect(PL_CHIP_X, PL_STATUS_Y, chip_w, PL_CHIP_H, 15, accent);
   if (ss->controller_volume >= 0)
     snprintf(line, sizeof line, "GROUP  %s   %d%%", dash(ss->group_name),
              ss->controller_volume);
