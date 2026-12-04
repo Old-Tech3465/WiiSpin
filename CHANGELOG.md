@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.9.0 — unreleased
+
+### Modern interface
+- **Now Playing card.** Album-art thumbnail beside the metadata; a Wii-disc
+  placeholder renders when no artwork is available. Title marquee width
+  follows the narrower metadata column.
+- **Five-slot contextual transport.** Shuffle and repeat join
+  previous/play/next. A slot exists only when the server advertises its
+  commands, so a small capability mask collapses the row to the classic
+  trio. Shuffle and repeat light up in the accent colour when active;
+  repeat-one shows a centre bar.
+- **Group volume popup.** Clicking the group chip opens a group-master
+  slider with pointer drag and d-pad ±5, plus a group mute toggle. Sendspin
+  has no per-player volume command, so the popup is deliberately
+  group-level only.
+- **Status row.** Group name and group volume on the left, playback state
+  and local volume on the right. Output delay moved out of the player
+  screen (Setup → Audio & sync).
+
+### Notes
+- The album-art thumbnail renders from the full-resolution decode as a
+  128x128 RGBA8 GX texture with alpha-rounded corners; the blurred
+  full-screen background is unchanged.
+
 ## v1.8.1 — 2026-12-04
 Post-release protocol and interface work. Dolphin is the test target for
 everything below; none of it has been re-verified on a real Wii yet.

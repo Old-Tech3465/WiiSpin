@@ -1,24 +1,34 @@
 #include "ui_gx.h"
-#include "ui.h"
+
 #include <malloc.h>
+#include <math.h>
 #include <ogc/cache.h>
 #include <ogc/system.h>
 #include <string.h>
-#include <math.h>
+
+#include "ui.h"
 
 #define GX_FIFO_SIZE (256 * 1024)
 #define ART_SIZE 64
+/* Crisp thumbnail for the Now Playing card. RGBA8 so the rounded corners
+ * carry real alpha; 128*128*4 = 64 KB static, no heap involved. */
+#define THUMB_SIZE 128
+/* Corner radius in texture space. The display scales 128 -> 108 with a
+ * 12 px radius, so ~15 texels keeps the round edge just outside the frame. */
+#define THUMB_RADIUS 15
 #define UI_WIDTH 640
 #define UI_HEIGHT 480
 #define GRAD_BANDS 32
 
 static u8 gx_fifo[GX_FIFO_SIZE] ATTRIBUTE_ALIGN(32);
 static u16 gx_art[ART_SIZE * ART_SIZE] ATTRIBUTE_ALIGN(32);
-static void *gx_xfb;
-static sys_fontheader *gx_font;
-static GXTexObj gx_font_tex, gx_art_tex;
+static u8 gx_thumb[THUMB_SIZE * THUMB_SIZE * 4] ATTRIBUTE_ALIGN(32);
+static void* gx_xfb;
+static sys_fontheader* gx_font;
+static GXTexObj gx_font_tex, gx_art_tex, gx_thumb_tex;
 static int gx_width, gx_height, gx_ready;
-/* EFB dimensions: GX_SetScissor works in EFB pixels, the UI draws in 640x480. */
+/* EFB dimensions: GX_SetScissor works in EFB pixels, the UI draws in 640x480.
+ */
 static int gx_fb_w = 640, gx_fb_h = 480;
 static int gx_art_ready;
 
@@ -30,7 +40,7 @@ static int gx_cell_h = 16;
 /* Pipeline latch: GX state is only re-sent when it actually changes. */
 #define PIPE_NONE 0
 #define PIPE_FLAT 1
-#define PIPE_TEX  2
+#define PIPE_TEX 2
 static int gx_pipe = PIPE_NONE;
 
 static void gx_color(u32 rgba) { GX_Color1u32(rgba); }
@@ -49,7 +59,7 @@ static void gx_flat_pipeline(void) {
   gx_pipe = PIPE_FLAT;
 }
 
-static void gx_tex_pipeline(GXTexObj *texture) {
+static void gx_tex_pipeline(GXTexObj* texture) {
   if (gx_pipe != PIPE_TEX) {
     GX_SetNumTexGens(1);
     GX_SetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR0A0);
@@ -66,14 +76,14 @@ static void gx_emit_span(int x, int y, int w, int h, u32 rgba) {
   gx_vertex((s16)x, (s16)(y + h), rgba, 0, 0);
 }
 
-static void gx_textured_quad(GXTexObj *texture, int x, int y, int width,
+static void gx_textured_quad(GXTexObj* texture, int x, int y, int width,
                              int height, int tex_width, int tex_height) {
   gx_tex_pipeline(texture);
   GX_Begin(GX_QUADS, GX_VTXFMT0, 4);
   gx_vertex((s16)x, (s16)y, 0xFFFFFFFF, 0, 0);
   gx_vertex((s16)(x + width), (s16)y, 0xFFFFFFFF, (s16)tex_width, 0);
-  gx_vertex((s16)(x + width), (s16)(y + height), 0xFFFFFFFF,
-            (s16)tex_width, (s16)tex_height);
+  gx_vertex((s16)(x + width), (s16)(y + height), 0xFFFFFFFF, (s16)tex_width,
+            (s16)tex_height);
   gx_vertex((s16)x, (s16)(y + height), 0xFFFFFFFF, 0, (s16)tex_height);
   GX_End();
 }
@@ -83,22 +93,32 @@ static int glyph_char(unsigned char c) {
   return c;
 }
 
-static unsigned char gx_next_glyph(const unsigned char **text) {
+static unsigned char gx_next_glyph(const unsigned char** text) {
   unsigned char c = **text;
-  if (c < 0x80) { (*text)++; return c; }
-  int bytes = (c & 0xE0) == 0xC0 ? 2 :
-              (c & 0xF0) == 0xE0 ? 3 :
-              (c & 0xF8) == 0xF0 ? 4 : 1;
-  if (bytes == 1) { (*text)++; return '?'; }
+  if (c < 0x80) {
+    (*text)++;
+    return c;
+  }
+  int bytes = (c & 0xE0) == 0xC0   ? 2
+              : (c & 0xF0) == 0xE0 ? 3
+              : (c & 0xF8) == 0xF0 ? 4
+                                   : 1;
+  if (bytes == 1) {
+    (*text)++;
+    return '?';
+  }
   for (int i = 1; i < bytes; i++) {
-    if (!(*text)[i] || (((*text)[i] & 0xC0) != 0x80)) { (*text)++; return '?'; }
+    if (!(*text)[i] || (((*text)[i] & 0xC0) != 0x80)) {
+      (*text)++;
+      return '?';
+    }
   }
   *text += bytes;
   return '?';
 }
 
 static void gx_cache_font(void) {
-  void *sheet;
+  void* sheet;
   int x, y, advance;
   gx_cell_h = gx_font->cell_height > 0 ? gx_font->cell_height : 16;
   for (int c = 0; c < 128; c++) {
@@ -109,10 +129,10 @@ static void gx_cache_font(void) {
   }
 }
 
-int ui_gx_init(GXRModeObj *mode, void *xfb) {
+int ui_gx_init(GXRModeObj* mode, void* xfb) {
   Mtx model;
   Mtx44 projection;
-  void *texels;
+  void* texels;
   u32 texture_size, font_size;
   if (!mode || !xfb) return -1;
   if (gx_ready) return 0;
@@ -153,9 +173,13 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
   GX_SetCurrentMtx(GX_PNMTX0);
   guOrtho(projection, 0, gx_height, 0, gx_width, 0, 1);
   GX_LoadProjectionMtx(projection, GX_ORTHOGRAPHIC);
-  font_size = SYS_GetFontEncoding() == 0 ? SYS_FONTSIZE_ANSI : SYS_FONTSIZE_SJIS;
+  font_size =
+      SYS_GetFontEncoding() == 0 ? SYS_FONTSIZE_ANSI : SYS_FONTSIZE_SJIS;
   gx_font = memalign(32, font_size);
-  if (!gx_font) { gx_ready = 0; return -1; }
+  if (!gx_font) {
+    gx_ready = 0;
+    return -1;
+  }
   if (!SYS_InitFont(gx_font)) {
     free(gx_font);
     gx_font = NULL;
@@ -169,18 +193,24 @@ int ui_gx_init(GXRModeObj *mode, void *xfb) {
     return -1;
   }
   gx_cache_font();
-  GX_InitTexObj(&gx_font_tex, texels, gx_font->sheet_width, gx_font->sheet_height,
-                gx_font->sheet_format, GX_CLAMP, GX_CLAMP, GX_FALSE);
+  GX_InitTexObj(&gx_font_tex, texels, gx_font->sheet_width,
+                gx_font->sheet_height, gx_font->sheet_format, GX_CLAMP,
+                GX_CLAMP, GX_FALSE);
   GX_InitTexObjLOD(&gx_font_tex, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f,
                    GX_TRUE, GX_TRUE, GX_ANISO_1);
-  texture_size = GX_GetTexBufferSize(gx_font->sheet_width, gx_font->sheet_height,
-                                     gx_font->sheet_format, GX_FALSE, 0);
+  texture_size =
+      GX_GetTexBufferSize(gx_font->sheet_width, gx_font->sheet_height,
+                          gx_font->sheet_format, GX_FALSE, 0);
   DCStoreRange(texels, texture_size);
   GX_InvalidateTexAll();
   GX_LoadTexObj(&gx_font_tex, GX_TEXMAP0);
-  GX_InitTexObj(&gx_art_tex, gx_art, ART_SIZE, ART_SIZE, GX_TF_RGB565,
+  GX_InitTexObj(&gx_art_tex, gx_art, ART_SIZE, ART_SIZE, GX_TF_RGB565, GX_CLAMP,
+                GX_CLAMP, GX_FALSE);
+  GX_InitTexObjLOD(&gx_art_tex, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f, GX_TRUE,
+                   GX_TRUE, GX_ANISO_1);
+  GX_InitTexObj(&gx_thumb_tex, gx_thumb, THUMB_SIZE, THUMB_SIZE, GX_TF_RGBA8,
                 GX_CLAMP, GX_CLAMP, GX_FALSE);
-  GX_InitTexObjLOD(&gx_art_tex, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f,
+  GX_InitTexObjLOD(&gx_thumb_tex, GX_LINEAR, GX_LINEAR, 0.0f, 0.0f, 0.0f,
                    GX_TRUE, GX_TRUE, GX_ANISO_1);
   gx_ready = 1;
   return 0;
@@ -190,9 +220,18 @@ int ui_gx_ready(void) { return gx_ready; }
 
 void ui_gx_clip(int x, int y, int width, int height) {
   if (!gx_ready) return;
-  if (x < 0) { width += x; x = 0; }
-  if (y < 0) { height += y; y = 0; }
-  if (width <= 0 || height <= 0) { GX_SetScissor(0, 0, 1, 1); return; }
+  if (x < 0) {
+    width += x;
+    x = 0;
+  }
+  if (y < 0) {
+    height += y;
+    y = 0;
+  }
+  if (width <= 0 || height <= 0) {
+    GX_SetScissor(0, 0, 1, 1);
+    return;
+  }
   int sx = (int)((s64)x * gx_fb_w / gx_width);
   int sy = (int)((s64)y * gx_fb_h / gx_height);
   int sw = (int)((s64)width * gx_fb_w / gx_width);
@@ -220,8 +259,10 @@ void ui_gx_fill(int x, int y, int width, int height, u32 rgba) {
 /* Horizontal inset of one scanline of a rounded rectangle. */
 static int gx_row_inset(int row, int height, int radius) {
   int dy = 0;
-  if (row < radius) dy = radius - row;
-  else if (row >= height - radius) dy = row - (height - radius - 1);
+  if (row < radius)
+    dy = radius - row;
+  else if (row >= height - radius)
+    dy = row - (height - radius - 1);
   if (dy <= 0) return 0;
   int dx = 0;
   while (dx < radius && (dx + 1) * (dx + 1) + dy * dy <= radius * radius) dx++;
@@ -235,7 +276,8 @@ static int gx_clamp_radius(int w, int h, int r) {
   return r;
 }
 
-void ui_gx_round_rect(int x, int y, int width, int height, int radius, u32 rgba) {
+void ui_gx_round_rect(int x, int y, int width, int height, int radius,
+                      u32 rgba) {
   if (!gx_ready || width <= 0 || height <= 0) return;
   radius = gx_clamp_radius(width, height, radius);
   int mid = height - 2 * radius;
@@ -309,7 +351,31 @@ void ui_gx_circle(int x, int y, int radius, u32 rgba) {
   GX_End();
 }
 
-void ui_gx_set_art(const u32 *pixels, int width, int height) {
+/* Rounded-corner alpha for the thumbnail, computed in texture space.
+ * Two-pixel falloff keeps the edge smooth under LINEAR filtering. */
+static int gx_thumb_alpha(int x, int y, int size, int r) {
+  int dx = 0, dy = 0;
+  if (r <= 0) return 255;
+  if (x < r)
+    dx = r - x;
+  else if (x >= size - r)
+    dx = x - (size - r) + 1;
+  if (y < r)
+    dy = r - y;
+  else if (y >= size - r)
+    dy = y - (size - r) + 1;
+  if (dx <= 0 && dy <= 0) return 255;
+  int outer = r + 1;
+  int dist2 = dx * dx + dy * dy;
+  if (dist2 >= outer * outer) return 0;
+  int dist = (int)(sqrtf((float)dist2) + 0.5f);
+  int alpha = (outer - dist) * 255 / 2;
+  if (alpha < 0) return 0;
+  if (alpha > 255) return 255;
+  return alpha;
+}
+
+void ui_gx_set_art(const u32* pixels, int width, int height) {
   static u32 source[ART_SIZE * ART_SIZE] ATTRIBUTE_ALIGN(32);
   if (!gx_ready || !pixels || width <= 0 || height <= 0) {
     gx_art_ready = 0;
@@ -340,14 +406,35 @@ void ui_gx_set_art(const u32 *pixels, int width, int height) {
           samples++;
         }
       }
-      r /= samples; g /= samples; b /= samples;
+      r /= samples;
+      g /= samples;
+      b /= samples;
       u16 rgb565 = (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
       int tx = x & 3, ty = y & 3;
       int tile = ((y >> 2) * (ART_SIZE >> 2) + (x >> 2)) * 16;
       gx_art[tile + ty * 4 + tx] = rgb565;
     }
   }
+  /* Crisp thumbnail: same vertical flip as the blurred background so the two
+   * layers always agree, sampled from the full-resolution decode. RGBA8
+   * tiles store AR pairs in the first half and GB pairs in the second. */
+  for (int y = 0; y < THUMB_SIZE; y++) {
+    int sy = (int)((s64)y * height / THUMB_SIZE);
+    for (int x = 0; x < THUMB_SIZE; x++) {
+      int sx = (int)((s64)x * width / THUMB_SIZE);
+      u32 p = pixels[(height - 1 - sy) * width + sx];
+      int a = gx_thumb_alpha(x, y, THUMB_SIZE, THUMB_RADIUS);
+      a = a * (int)(p & 0xFF) / 255; /* honour source alpha too */
+      int tile = ((y >> 2) * (THUMB_SIZE >> 2) + (x >> 2)) * 64;
+      int i = (y & 3) * 4 + (x & 3);
+      gx_thumb[tile + i * 2 + 0] = (u8)a;
+      gx_thumb[tile + i * 2 + 1] = (u8)((p >> 24) & 0xFF);
+      gx_thumb[tile + 32 + i * 2 + 0] = (u8)((p >> 16) & 0xFF);
+      gx_thumb[tile + 32 + i * 2 + 1] = (u8)((p >> 8) & 0xFF);
+    }
+  }
   DCStoreRange(gx_art, sizeof gx_art);
+  DCStoreRange(gx_thumb, sizeof gx_thumb);
   GX_InvalidateTexAll();
   gx_art_ready = 1;
 }
@@ -356,20 +443,27 @@ void ui_gx_clear_art(void) { gx_art_ready = 0; }
 
 int ui_gx_art_ready(void) { return gx_art_ready; }
 
+int ui_gx_art_thumb(int x, int y, int size) {
+  if (!gx_ready || !gx_art_ready || size <= 0) return 0;
+  gx_textured_quad(&gx_thumb_tex, x, y, size, size, THUMB_SIZE, THUMB_SIZE);
+  return 1;
+}
+
 void ui_gx_begin(int theme) {
-  (void)theme;   /* accent is applied by the widgets, the base stays black */
+  (void)theme; /* accent is applied by the widgets, the base stays black */
   if (!gx_ready) return;
   if (gx_art_ready)
-    gx_textured_quad(&gx_art_tex, 0, 0, gx_width, gx_height, ART_SIZE, ART_SIZE);
+    gx_textured_quad(&gx_art_tex, 0, 0, gx_width, gx_height, ART_SIZE,
+                     ART_SIZE);
   else
     ui_gx_fill(0, 0, gx_width, gx_height, 0x000000FF);
   ui_gx_fill(0, 0, gx_width, gx_height, 0x00000070);
 }
 
-void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
+void ui_gx_text(int x, int y, int size, u32 rgba, const char* text) {
   int count = 0, cursor_x = x;
   if (!gx_ready || !text || size <= 0) return;
-  const unsigned char *p = (const unsigned char *)text;
+  const unsigned char* p = (const unsigned char*)text;
   while (*p) {
     unsigned char c = gx_next_glyph(&p);
     if (c != '\n' && c != '\r') count++;
@@ -377,7 +471,7 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
   if (!count) return;
   gx_tex_pipeline(&gx_font_tex);
   GX_Begin(GX_QUADS, GX_VTXFMT0, (u16)(count * 4));
-  p = (const unsigned char *)text;
+  p = (const unsigned char*)text;
   while (*p) {
     unsigned char c = gx_next_glyph(&p);
     if (c == '\n' || c == '\r') continue;
@@ -391,8 +485,8 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
                 (s16)(sx + advance), (s16)sy);
       gx_vertex((s16)(cursor_x + scaled_advance), (s16)(y + size), rgba,
                 (s16)(sx + advance), (s16)(sy + gx_cell_h));
-      gx_vertex((s16)cursor_x, (s16)(y + size), rgba,
-                (s16)sx, (s16)(sy + gx_cell_h));
+      gx_vertex((s16)cursor_x, (s16)(y + size), rgba, (s16)sx,
+                (s16)(sy + gx_cell_h));
     } else {
       gx_vertex(0, 0, rgba, 0, 0);
       gx_vertex(0, 0, rgba, 0, 0);
@@ -404,10 +498,10 @@ void ui_gx_text(int x, int y, int size, u32 rgba, const char *text) {
   GX_End();
 }
 
-int ui_gx_text_width(int size, const char *text) {
+int ui_gx_text_width(int size, const char* text) {
   int width = 0;
   if (!gx_ready || !text || size <= 0) return 0;
-  const unsigned char *p = (const unsigned char *)text;
+  const unsigned char* p = (const unsigned char*)text;
   while (*p) {
     unsigned char c = gx_next_glyph(&p);
     if (c != '\n' && c != '\r')
@@ -423,8 +517,12 @@ void ui_gx_pointer_transform(int x, int y, f32 deg) {
   Mtx m;
   guMtxIdentity(m);
   /* y-down screen: [c -s; s c] reads as clockwise for positive deg. */
-  m[0][0] = c;  m[0][1] = -s; m[0][3] = (f32)x;
-  m[1][0] = s;  m[1][1] = c;  m[1][3] = (f32)y;
+  m[0][0] = c;
+  m[0][1] = -s;
+  m[0][3] = (f32)x;
+  m[1][0] = s;
+  m[1][1] = c;
+  m[1][3] = (f32)y;
   m[2][2] = 1.0f;
   GX_LoadPosMtxImm(m, GX_PNMTX0);
 }
@@ -435,7 +533,6 @@ void ui_gx_pointer_reset(void) {
   guMtxIdentity(m);
   GX_LoadPosMtxImm(m, GX_PNMTX0);
 }
-
 
 void ui_gx_end(void) {
   if (!gx_ready) return;
