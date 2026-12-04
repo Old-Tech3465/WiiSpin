@@ -1975,7 +1975,7 @@ static void draw_player_gx(const ui_view_t* v) {
   int chip_on = slot_enabled(SLOT_GROUP, ss);
   int chip_w = group_chip_width(ss);
   int chip_focus = show_ring && dash_focus == SLOT_GROUP;
-  int chip_hover = hover_live&& chip_on&& int chip_hover =
+  int chip_hover =
       hover_live && chip_on &&
       in_rect(px, py, PL_CHIP_X, PL_STATUS_Y, group_chip_width(ss), PL_CHIP_H);
   gx_round_rect(PL_CHIP_X, PL_STATUS_Y, chip_w, PL_CHIP_H, 15,
