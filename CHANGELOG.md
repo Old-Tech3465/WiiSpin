@@ -31,6 +31,14 @@ everything below; none of it has been re-verified on a real Wii yet.
   of parking the accent ring on a dead button.
 - The text editor marks clipped text with `<` / `>` markers, and uses the
   pointing pose over the value line. The open palm is for the seek bar only.
+- **Setup rows are one table per page.** Kind, action bits, optional handler
+  and formatter live in a single `menu_item_t` entry; draw, hit test, d-pad
+  and pointer read the same table. Adding an option is one line.
+- **Setup pages scroll.** The visible row count is derived from the footer
+  geometry, so a long page can no longer overlap the message line. A themed
+  scrollbar appears when a page overflows; clicking its track jumps rows.
+- **Seek step** option in Playback controls (5 / 10 / 30 / 60 s) drives the
+  seek steppers instead of a hardcoded 10 s.
 ### Fixes
 - **The Retro exit dialog no longer flickers.** Its console clear is latched
   once per opening rather than running on every ~4 Hz repaint.
@@ -39,6 +47,12 @@ everything below; none of it has been re-verified on a real Wii yet.
 - `config.txt` is written through a temporary file with a `config.txt.bak`
   recovery path, and a recovered backup is clamped to the operator-intent
   bounds *before* it is promoted and rewritten.
+- Active roles are matched by exact name from the array, not by substring of
+  its JSON print (`player@v1` no longer matches `player@v10`).
+- Volume / mute / delay / controller / pairing gestures pressed during the
+  handshake stay pending until the transport is up instead of being dropped.
+- A metadata update with an invalid timestamp no longer blanks Now Playing.
+- Removed a dead editor return path in main.c that would have latched mute.
 ### Packaging and verification
 - CI fails on any new compiler warning. The gate is written in POSIX sh:
   container jobs run under the image's `/bin/sh`, which has no `pipefail`.
