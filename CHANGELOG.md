@@ -32,9 +32,11 @@
 ### Fixes
 - **Stale album art.** Servers announce artwork per media item but send
   nothing for media without art, so the previous cover stayed on screen.
-  When album/artist changes and no new artwork is pending, the texture now
-  clears after a 1.5 s grace (a re-announce cancels it); tracks within the
-  same album keep their art.
+  A resident cover now clears (1.5 s grace) only when its album/artist
+  differs from the current metadata *and* its own timestamp predates the
+  current media's start; covers that arrive before their metadata update,
+  and tracks within the same album, keep their art. A re-announce cancels
+  the grace.
 - **Visualizer frames in groups.** Group mixes can timestamp visualizer
   frames at or behind arrival time, which made every frame "late" and killed
   the spectrum. Mildly stale frames (up to 1.5 s) are now clamped to "now"

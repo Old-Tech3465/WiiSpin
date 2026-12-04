@@ -240,19 +240,29 @@ static void process_artwork(void) {
     sendspin_art_release(&ss, slot);
   }
   ui_art_apply_pending();
-  /* Stale artwork: when the album/artist changes and no new artwork is
-   * pending, clear after a grace period (a re-announce cancels it).
-   * Tracks within the same album keep their cover. */
+  /* Stale artwork: the server announces art per media item but sends
+   * nothing for media without art, so a changed album with no re-announce
+   * is the only signal that the old cover is wrong. Clear only when the
+   * resident cover BOTH belongs to a different album/artist AND predates
+   * the current media's start - so a cover that arrived before its own
+   * metadata update survives, and tracks within one album keep theirs.
+   * A re-announce cancels the grace by applying a newer cover. */
   if (ui_art_pending_valid) {
     ui_art_meta_key(ui_art_key, sizeof ui_art_key);
   } else if (ui_art_current_valid) {
     char key[160];
     ui_art_meta_key(key, sizeof key);
-    if (ss.meta_cur.valid && strcmp(key, ui_art_key) == 0) {
+    int same_media = ss.meta_cur.valid && strcmp(key, ui_art_key) == 0;
+    int art_predates = ss.meta_cur.valid &&
+                       ui_art_current_ts < ss.meta_cur.local_ts_us - 500000;
+    if (!ss.meta_cur.valid || same_media || !art_predates) {
       ui_art_clear_deadline_us = 0;
     } else if (!ui_art_clear_deadline_us) {
       ui_art_clear_deadline_us = now_us() + 1500000;
     } else if (now_us() >= ui_art_clear_deadline_us) {
+      log_printf(
+          "artwork: cleared stale cover (%lld ms older than media)",
+          (long long)((ss.meta_cur.local_ts_us - ui_art_current_ts) / 1000));
       ui_art_clear_current(now_us());
       ui_art_clear_deadline_us = 0;
     }
