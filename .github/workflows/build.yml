@@ -92,7 +92,7 @@ jobs:
           cat RELEASE_BODY.md
       - uses: softprops/action-gh-release@v2
         with:
-          name: WiiSpin Player ${{ github.ref_name }}
+          name: WiiSpin ${{ github.ref_name }}
           body_path: RELEASE_BODY.md
           files: WiiSpin-*.zip
           fail_on_unmatched_files: true

@@ -886,22 +886,18 @@ static void handle_viz(sendspin_t* ss, int type, const u8* p, u32 len) {
     return;
   }
   local -= (s64)ss->output_delay_ms * 1000;
-  /* Group mixes can timestamp visualizer frames at (or behind) the moment
-   * they arrive, so every frame reads as "late" and the whole stream is
-   * discarded even though it is only milliseconds old. The visualizer is
-   * decorative: clamp mildly stale frames to "now" and drop only frames
-   * older than the slack. The throttled log reports the real lateness so
-   * the slack can be tuned from log.txt. */
   s64 viz_now = now_us();
   if (local <= viz_now) {
-    if (local < viz_now - 1500000) return;
+    if (local < viz_now - VIZ_LATE_SLACK_US) return;
     static s64 next_late_log_us;
     if (viz_now >= next_late_log_us) {
       next_late_log_us = viz_now + 5000000;
-      log_printf("viz: frame %lld ms late on arrival, clamped to now",
+      log_printf("viz: frame %lld ms late on arrival, rendering now",
                  (long long)((viz_now - local) / 1000));
     }
-    local = viz_now + 1000;
+    /* Keep the real timestamp: viz_push() accepts recent-late frames and
+     * viz_tick() renders them immediately. Clamping to the future only added
+     * latency and raced the drop check. */
   }
   viz_push(type, local, p + 8, len - 8);
 }

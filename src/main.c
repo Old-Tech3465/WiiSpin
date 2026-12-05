@@ -1293,7 +1293,7 @@ int main(void) {
       viz_tick(&vv);
       if (vv.beat_count != beat_seen) {
         beat_seen = vv.beat_count;
-        if (!pair_hold) disc_led_beat(vv.downbeat);
+        if (!pair_hold) disc_led_beat(vv.downbeat, vv.beat_ts_us);
       }
       /* stream ended / visualizer closed / pairing hold -> LED dark */
       if (!vv.active || pair_hold) disc_led_off();
