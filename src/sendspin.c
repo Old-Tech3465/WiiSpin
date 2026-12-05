@@ -885,7 +885,10 @@ static void handle_viz(sendspin_t* ss, int type, const u8* p, u32 len) {
     fatal(ss, "Visualizer timestamp outside supported time range");
     return;
   }
-  local -= (s64)ss->output_delay_ms * 1000;
+  /* MA stamps visualizer frames at the group's CURRENT playback position:
+   * they arrive ~on time, not buffered ahead like audio chunks. Shifting by
+   * output_delay here made every frame read dly-ms late (and, before the
+   * clamp, discarded the whole stream). Render them on arrival. */
   s64 viz_now = now_us();
   if (local <= viz_now) {
     if (local < viz_now - VIZ_LATE_SLACK_US) return;
