@@ -1,5 +1,30 @@
 # Changelog
 
+## v1.9.1 — unreleased
+
+### Fixes
+- **Spectrum and beat LED no longer trail the music.** Music Assistant
+  stamps visualizer frames at the group's current playback position, so
+  they arrive on time. The client was shifting them by `output_delay_ms`
+  a second time, making every frame read ~1 s late (exactly the configured
+  delay). The visualizer path no longer applies `output_delay_ms`; audio
+  still does.
+- **Mildly late visualizer frames render immediately** at their own
+  timestamp instead of being pushed 1 ms into the future, removing the
+  race that could drop them at the ring's late gate. Only frames older
+  than 1.5 s are discarded.
+- **The slot LED locks to the beat grid.** Tempo learning and the pulse
+  envelope are driven by the beat frame's timestamp rather than the
+  moment the 20 Hz tick consumed it, removing up to ~50 ms of phase
+  jitter.
+
+### Notes
+- Verified on a real Wii against Music Assistant: frame lateness dropped
+  from ~1000 ms to 2–22 ms with `output_delay_ms=1000`, `vizlate=0`,
+  `und=0`. With a non-zero output delay the Wii plays ahead of the group
+  timeline the visualizer follows; for exact alignment keep the Wii at 0
+  and delay the other players in Music Assistant instead.
+
 ## v1.9.0 — 2026-12-05
 
 ### Modern interface
