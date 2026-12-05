@@ -1259,12 +1259,24 @@ static void handle_app(sendspin_t* ss, const u8* buf, u32 len) {
     const cJSON* rl = cJSON_GetObjectItem(p, "roles");
     int do_player = !cJSON_IsArray(rl) || contains_str(rl, "player");
     int do_viz = !cJSON_IsArray(rl) || contains_str(rl, "visualizer");
-    log_printf("stream/end player=%d viz=%d", do_player, do_viz);
+    int do_art = !cJSON_IsArray(rl) || contains_str(rl, "artwork");
+    log_printf("stream/end player=%d viz=%d art=%d", do_player, do_viz, do_art);
     if (do_player) {
       audio_end();
       ss->stream_active = 0;
     }
     if (do_viz) viz_stream_end();
+    if (do_art) {
+      /* artwork@v1: stream/end clears current_image and discards
+       * pending_image. epoch++ invalidates decoded buffers, cancel_seq drops
+       * anything the main thread still holds, and clear_seq with at=0 makes
+       * the UI drop the resident cover immediately. */
+      ss->artwork_epoch++;
+      ss->artwork_cancel_seq++;
+      ss->artwork_inflight = 0;
+      ss->artwork_clear_at_us = 0;
+      ss->artwork_clear_seq++;
+    }
     set_status(ss, "Stream ended");
   } else if (!strcmp(type, "server/state"))
     handle_server_state(ss, p);

@@ -159,21 +159,17 @@ static void exit_during_network_init(void) {
   audio_shutdown();
   log_close();
 }
-
 static char ui_art_album[128];
 static int track_changed_pending;
 static s64 art_grace_deadline_us;
 static s64 last_art_current_ts;
+static s64 last_meta_ts_us;
 
-/* Track the album of the resident artwork. Servers only announce artwork when
- * the album changes, not per-track, so we keep the cover as long as we're
- * still playing from the same album. */
 static void ui_art_update_album(void) {
-  if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
+  if (ss.meta_cur.valid && ss.meta_cur.album[0])
     snprintf(ui_art_album, sizeof ui_art_album, "%s", ss.meta_cur.album);
-  } else {
+  else
     ui_art_album[0] = 0;
-  }
 }
 
 static void ui_art_clear_current(s64 timestamp) {
@@ -276,45 +272,44 @@ static void process_artwork(void) {
     }
     sendspin_art_release(&ss, slot);
   }
-  ui_art_apply_pending();
-
-  /* Artwork state machine:
-   * When the album changes and no new artwork arrives within 3 s, clear the
-   * resident artwork. Tracks within the same album keep their cover. */
+  /* Artwork lifetime per artwork@v1: the resident image stays until an empty
+   * announce takes effect, stream/end closes the artwork stream, or the
+   * metadata moves to media the image cannot belong to. Music Assistant
+   * delivers the announce a few ms BEFORE the metadata update (log: transfer
+   * complete 8 ms ahead of metadata), so "album differs" alone evicts correct
+   * covers. The image's own timestamp settles ownership: stamped within 2 s
+   * of the new media's start, it belongs to that media. */
   if (ui_art_current_ts != last_art_current_ts && ui_art_current_valid) {
-    /* New artwork applied */
     last_art_current_ts = ui_art_current_ts;
     ui_art_update_album();
     track_changed_pending = 0;
     art_grace_deadline_us = 0;
-  } else if (ss.meta_cur.valid && ss.meta_cur.album[0]) {
-    int same_album =
-        (ui_art_album[0] && strcmp(ss.meta_cur.album, ui_art_album) == 0);
-    if (!same_album) {
-      /* Album changed: start or continue grace period. */
-      if (!track_changed_pending) {
-        track_changed_pending = 1;
-        art_grace_deadline_us = now_us() + 3000000;
-      } else if (art_grace_deadline_us && now_us() >= art_grace_deadline_us) {
-        if (ui_art_current_valid) {
-          log_printf(
-              "artwork: cleared stale cover (album changed, no new art in 3 "
-              "s)");
-          ui_art_clear_current(now_us());
-        }
-        track_changed_pending = 0;
-        art_grace_deadline_us = 0;
-        ui_art_album[0] = 0;
-      }
-    } else {
-      /* Same album: cancel any pending grace, keep the cover. */
-      track_changed_pending = 0;
-      art_grace_deadline_us = 0;
+  }
+  if (track_changed_pending && now_us() >= art_grace_deadline_us) {
+    if (ui_art_current_valid) {
+      log_printf(
+          "artwork: cleared stale cover (album changed, no new art in 3 s)");
+      ui_art_clear_current(now_us());
+      last_art_current_ts = ui_art_current_ts;
     }
-  } else {
-    /* No valid metadata: reset state. */
     track_changed_pending = 0;
     art_grace_deadline_us = 0;
+    ui_art_album[0] = 0;
+  }
+  if (ss.meta_cur.valid && ss.meta_cur.local_ts_us > last_meta_ts_us) {
+    s64 meta_ts = ss.meta_cur.local_ts_us;
+    last_meta_ts_us = meta_ts;
+    if (ui_art_current_valid && !track_changed_pending) {
+      int same_album = ui_art_album[0] && ss.meta_cur.album[0] &&
+                       strcmp(ss.meta_cur.album, ui_art_album) == 0;
+      int art_predates = ui_art_current_ts < meta_ts - 2000000;
+      if (same_album || !art_predates) {
+        ui_art_update_album(); /* cover belongs to this media: (re)bind */
+      } else {
+        track_changed_pending = 1;
+        art_grace_deadline_us = now_us() + 3000000;
+      }
+    }
   }
 }
 

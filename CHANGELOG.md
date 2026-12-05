@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.9.0 — 2026-12-04
+## v1.9.0 — 2026-12-05
 
 ### Modern interface
 - **Now Playing card.** Album-art thumbnail beside the metadata; a Wii-disc
@@ -39,6 +39,9 @@
   the spectrum. Mildly stale frames (up to 1.5 s) are now clamped to "now"
   and rendered; only older frames are dropped, and the real lateness is
   logged (throttled) so the slack can be tuned.
+- **`stream/end` closes the artwork stream** per artwork@v1: when the server
+  ends the artwork role (or omits roles entirely), the resident cover and any
+  pending transfer are discarded immediately.
 
 ### Notes
 - The album-art thumbnail renders from the full-resolution decode as a
