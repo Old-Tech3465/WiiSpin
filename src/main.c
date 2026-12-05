@@ -44,6 +44,7 @@ static int dhcp_started, dhcp_result;
 static char dhcp_ip[16], dhcp_mask[16], dhcp_gateway[16];
 static char ip_str[16] = "0.0.0.0";
 static char netmask_str[16] = "255.255.255.0";
+
 static u32 ui_art_current[ARTWORK_PREVIEW_PIXELS];
 static u32 ui_art_pending[ARTWORK_PREVIEW_PIXELS];
 static int ui_art_current_valid, ui_art_pending_valid, ui_art_clear_pending;
@@ -76,9 +77,12 @@ static void osd_show(int kind, int value) {
   osd_value = value;
   osd_until = now_us() + 2000000;
 }
+
 static void save_config(void);
+
 static void id_save_defer(void) { id_save_due = now_us() + SAVE_DEBOUNCE_US; }
 static void cfg_save_defer(void) { cfg_save_due = now_us() + SAVE_DEBOUNCE_US; }
+
 static void flush_deferred_saves(void) {
   if (id_save_due) {
     id_save_due = 0;
@@ -173,9 +177,25 @@ static void ui_art_update_album(void) {
     ui_art_album[0] = 0;
 }
 
+/* Drop the resident cover and the GX texture. ts becomes the new residency
+ * stamp so the album-rebind edge detector does not fire on a cleared slot. */
+static void ui_art_clear_current(s64 ts) {
+  ui_art_current_valid = 0;
+  ui_art_current_ts = ts;
+  ui_gx_clear_art();
+}
+
 static void process_artwork(void) {
   if (!ss.artwork_role) {
-    if (ui_art_role_seen) ui_art_current_ts = 0;
+    if (ui_art_role_seen) {
+      /* artwork@v1: ending the artwork role discards the resident cover
+       * and anything still in flight, immediately. */
+      ui_art_clear_current(0);
+      last_art_current_ts = ui_art_current_ts;
+      track_changed_pending = 0;
+      art_grace_deadline_us = 0;
+      ui_art_album[0] = 0;
+    }
     ui_art_pending_valid = 0;
     ui_art_clear_pending = 0;
     ui_art_role_seen = 0;
@@ -184,7 +204,6 @@ static void process_artwork(void) {
     return;
   }
   ui_art_role_seen = 1;
-
   if (ui_art_cancel_seq != ss.artwork_cancel_seq) {
     ui_art_cancel_seq = ss.artwork_cancel_seq;
     ui_art_pending_valid = 0;
@@ -195,7 +214,6 @@ static void process_artwork(void) {
     ui_art_clear_ts = ss.artwork_clear_at_us;
     ui_art_clear_pending = 1;
   }
-
   for (;;) {
     int slot, channel;
     const u8* data;
@@ -212,6 +230,38 @@ static void process_artwork(void) {
       log_printf("artwork: decode failed: %s", artwork_decode_error());
     }
     sendspin_art_release(&ss, slot);
+  }
+  /* A server clear (empty announce, or stream/end which stamps at=0) takes
+   * effect at its timestamp. A decode for an OLDER moment goes with it; a
+   * newer pending image survives and promotes below. */
+  if (ui_art_clear_pending && now_us() >= ui_art_clear_ts) {
+    ui_art_clear_pending = 0;
+    if (ui_art_pending_valid && ui_art_pending_ts <= ui_art_clear_ts)
+      ui_art_pending_valid = 0;
+    if (ui_art_current_valid) {
+      log_printf("artwork: cover cleared by server");
+      ui_art_clear_current(now_us());
+      last_art_current_ts = ui_art_current_ts;
+    }
+    track_changed_pending = 0;
+    art_grace_deadline_us = 0;
+    ui_art_album[0] = 0;
+  }
+  /* Promote a completed transfer once its announce timestamp is reached
+   * (usually already past: the decode finishes after the stamp). This is
+   * the ONLY place ui_gx_set_art is called, so the blurred background and
+   * the crisp thumbnail always come from the same decode. */
+  if (ui_art_pending_valid && now_us() >= ui_art_pending_ts) {
+    memcpy(ui_art_current, ui_art_pending, sizeof ui_art_current);
+    ui_art_current_ts = ui_art_pending_ts;
+    ui_art_current_valid = 1;
+    ui_art_pending_valid = 0;
+    if (ui_art_clear_pending && ui_art_clear_ts <= ui_art_current_ts)
+      ui_art_clear_pending = 0; /* superseded by the newer image */
+    ui_gx_set_art(ui_art_current, ARTWORK_PREVIEW_WIDTH,
+                  ARTWORK_PREVIEW_HEIGHT);
+    log_printf("artwork: cover resident (ts=%lld us)",
+               (long long)ui_art_current_ts);
   }
   /* Artwork lifetime per artwork@v1: the resident image stays until an empty
    * announce takes effect, stream/end closes the artwork stream, or the
@@ -824,7 +874,6 @@ int main(void) {
   ui_clear();
   ui_boot(1, "WiiSpin %s", WIISPIN_VERSION);
   ui_boot(4, "Starting up...");
-
   if (!fatInitDefault()) {
     ui_boot(4, "SD card / FAT init failed. Insert the card, HOME to exit.");
     for (;;) {
@@ -833,7 +882,6 @@ int main(void) {
       if (WPAD_ButtonsDown(0) & WPAD_BUTTON_HOME) return 0;
     }
   }
-
   log_open();
   log_printf("video: fb %dx%d, vi %dx%d origin %d,%d, console aspect %s",
              rmode->fbWidth, rmode->efbHeight, rmode->viWidth, rmode->viHeight,
@@ -869,14 +917,12 @@ int main(void) {
       "disc_light=%d",
       cfg.url, cfg.latency_us, ui_theme_name(cfg.ui_theme),
       ui_mode_name(cfg.ui_mode), cfg.viz_color, cfg.disc_light);
-
   if (cfg.disc_light && disc_led_available()) disc_led_init();
   disc_led_set_enabled(cfg.disc_light);
   if (!disc_led_available())
     log_printf("disc led: unavailable on this platform");
   else if (!cfg.disc_light)
     log_printf("disc led: off; enable it from the B menu");
-
   ui_boot(4, "Collecting entropy for the device key...");
   rand_init();
   if (identity_load(&id) < 0) {
@@ -896,11 +942,9 @@ int main(void) {
   log_printf("identity: client_id=%s pairings=%d vol=%d muted=%d delay=%d",
              id.client_id, id.npairings, id.volume, id.muted,
              id.output_delay_ms);
-
   audio_init();
   audio_set_latency_us(cfg.latency_us);
   audio_set_buffer_ms(cfg.buffer_ms);
-
   for (;;) {
     ui_boot(4, "Initializing network (DHCP)...");
     if (dhcp_start() == 0) {
@@ -924,7 +968,6 @@ int main(void) {
         disc_led_tick();
         log_pump();
       }
-
       if (dhcp_join() < 0) return_to_menu();
       log_printf("if_config rc=%d ip=%s mask=%s gw=%s", dhcp_result, dhcp_ip,
                  dhcp_mask, dhcp_gateway);
@@ -935,7 +978,6 @@ int main(void) {
         break;
       }
     }
-
     ui_boot(4, "Network init failed.   A = retry,   HOME = exit.");
     for (;;) {
       VIDEO_WaitVSync();
@@ -950,11 +992,9 @@ int main(void) {
       log_pump();
     }
   }
-
   ui_clear();
   int initial_start = start_session();
   if (initial_start == 2) ui_open_server_setup();
-
   int attempts = initial_start < 0 ? 1 : 0;
   int manual = 0, was_ready = 0, user_exit = 0;
   int waiting_for_server = initial_start == 2;
@@ -967,12 +1007,10 @@ int main(void) {
   int screen_sleeping = 0;
   viz_view_t vv;
   memset(&vv, 0, sizeof vv);
-
   for (;;) {
     WPAD_ScanPads();
     u32 down = WPAD_ButtonsDown(0);
     int dirty = 0;
-
     if (down) {
       last_activity_us = now_us();
       if (screen_sleeping) {
@@ -983,7 +1021,6 @@ int main(void) {
         dirty = 1;
       }
     }
-
     WPADData* wpad = WPAD_Data(0);
     int pointer_x = wpad ? wpad->ir.x : 0;
     int pointer_y = wpad ? wpad->ir.y : 0;
@@ -1187,7 +1224,6 @@ int main(void) {
       request_reconnect(&manual, &next_try);
       dirty = 1;
     }
-
     /* Out-channel hold. The stream and its timeline keep running; we only
      * silence the output and darken the LED, then restore on release. */
     int hold = ss.pair.ui_window && !ss.thread_done;
@@ -1202,14 +1238,12 @@ int main(void) {
       log_printf("pairing output hold %s", hold ? "on" : "off");
       dirty = 1;
     }
-
     if (ss.state == SS_READY && !was_ready) {
       attempts = 0;
       was_ready = 1;
     }
     if (ss.state != SS_READY) was_ready = 0;
     if (user_exit && ss.thread_done) break;
-
     /* A settled buffer change reconnects once to re-advertise capacity.
      * Skipped while exiting, while a pairing window holds output, or while
      * there is no server URL to reconnect to. */
@@ -1222,7 +1256,6 @@ int main(void) {
         dirty = 1;
       }
     }
-
     int reconnecting = 0;
     if (ss.thread_done && !user_exit &&
         (manual || (cfg.auto_reconnect && !waiting_for_server))) {
@@ -1238,7 +1271,6 @@ int main(void) {
         dirty = 1;
       }
     }
-
     if (id_save_due && now_us() >= id_save_due) {
       id_save_due = 0;
       if (identity_save(&id) < 0) log_printf("identity: deferred save failed");
@@ -1247,7 +1279,6 @@ int main(void) {
       cfg_save_due = 0;
       save_config();
     }
-
     if (!screen_sleeping && cfg.screen_sleep_min > 0 &&
         now_us() - last_activity_us >= (s64)cfg.screen_sleep_min * 60000000) {
       VIDEO_SetBlack(TRUE);
@@ -1256,10 +1287,8 @@ int main(void) {
       log_printf("display: sleeping after %d minutes of inactivity",
                  cfg.screen_sleep_min);
     }
-
     process_artwork();
     log_pump();
-
     if ((frame % 3) == 0) {
       viz_tick(&vv);
       if (vv.beat_count != beat_seen) {
@@ -1272,7 +1301,6 @@ int main(void) {
        * while the menu or the pairing-code screen is showing. */
       if (!pair_hold) ui_draw_live(&vv, ss.pair.code_packed);
     }
-
     if (dirty || (ui_mode_is_modern() && (frame % 3) == 0) ||
         (frame % 15) == 0) {
       audio_stats_t as;
@@ -1290,7 +1318,6 @@ int main(void) {
       }
       last_dma = as.dma_calls;
       if (pair_hold) audio_set_gain(0, 1);
-
       char line[120];
       if (msg_until > now_us() && msg[0]) {
         snprintf(line, sizeof line, "%s", msg);
@@ -1304,7 +1331,6 @@ int main(void) {
       } else {
         line[0] = 0;
       }
-
       ui_view_t view;
       memset(&view, 0, sizeof view);
       if (osd_until && now_us() >= osd_until) osd_kind = UI_OSD_NONE;
@@ -1341,7 +1367,6 @@ int main(void) {
       view.reconnect_secs =
           reconnecting ? (next_try - now_us() + 999999) / 1000000 : 0;
       if (!screen_sleeping) ui_draw(&view);
-
       if (!next_heartbeat_us || now_us() >= next_heartbeat_us) {
         next_heartbeat_us = now_us() + 1000000;
         log_printf(
@@ -1362,12 +1387,10 @@ int main(void) {
         log_printf("WARN: net thread stack low: %lu bytes free",
                    (unsigned long)stk);
     }
-
     disc_led_tick();
     frame++;
     VIDEO_WaitVSync();
   }
-
   if (net_thread_started) {
     if (ss.thread_done && LWP_JoinThread(net_tid, NULL) == 0)
       net_thread_started = 0;
