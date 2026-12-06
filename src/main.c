@@ -1289,19 +1289,23 @@ int main(void) {
     }
     process_artwork();
     log_pump();
+    /* Consume viz every frame: beat edges reach the LED within one field
+     * (~17-20 ms) instead of the old ~50 ms tick, and the bars are sampled
+     * as late as possible before the draw below. */
+    viz_tick(&vv);
+    if (vv.beat_count != beat_seen) {
+      beat_seen = vv.beat_count;
+      if (!pair_hold) disc_led_beat(vv.downbeat, vv.beat_ts_us);
+    }
+    /* stream ended / visualizer closed / pairing hold -> LED dark */
+    if (!vv.active || pair_hold) disc_led_off();
     if ((frame % 3) == 0) {
-      viz_tick(&vv);
-      if (vv.beat_count != beat_seen) {
-        beat_seen = vv.beat_count;
-        if (!pair_hold) disc_led_beat(vv.downbeat, vv.beat_ts_us);
-      }
-      /* stream ended / visualizer closed / pairing hold -> LED dark */
-      if (!vv.active || pair_hold) disc_led_off();
-      /* Paint the bars at 20 Hz, not at the 4 Hz full-page rate. No-ops
-       * while the menu or the pairing-code screen is showing. */
+      /* Retro paints only the bars, at ~17-20 Hz. No-ops while the menu or
+       * the pairing-code screen is showing. */
       if (!pair_hold) ui_draw_live(&vv, ss.pair.code_packed);
     }
-    if (dirty || (ui_mode_is_modern() && (frame % 3) == 0) ||
+
+    if (dirty || (ui_mode_is_modern() && (frame % 2) == 0) ||
         (frame % 15) == 0) {
       audio_stats_t as;
       audio_get_stats(&as);

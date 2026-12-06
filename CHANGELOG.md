@@ -17,6 +17,14 @@
   envelope are driven by the beat frame's timestamp rather than the
   moment the 20 Hz tick consumed it, removing up to ~50 ms of phase
   jitter.
+- **Late visualizer beats still flash.** A beat frame delayed past half the
+  decay window is re-anchored to arrival for the visible pulse, while tempo
+  learning and prediction stay on the server's beat grid. Fixes the LED
+  occasionally going silent on 100-200 ms delivery hiccups.
+- **Visualizer consumed every frame.** Beat edges reach the slot LED within
+  one video field instead of the old ~50 ms tick, and the Modern spectrum is
+  sampled immediately before drawing and redrawn at 25/30 Hz idle, reducing
+  the lag gap against Retro mode.
 
 ### Notes
 - Verified on a real Wii against Music Assistant: frame lateness dropped

@@ -191,10 +191,12 @@ void disc_led_beat(int downbeat, s64 beat_us) {
     }
   }
   last_beat_us = beat_us;
-
-  /* The real beat is authoritative: peak now, then decay. */
-  centre_us = beat_us;
   decay_us = downbeat ? DOWN_DECAY_US : DECAY_US;
+  /* Visible envelope: a frame delayed past half the decay window would be
+   * applied already (mostly) faded - the "missed beat" seen on 100-200 ms
+   * delivery hiccups. Tempo and prediction stay on the true grid above;
+   * only the flash re-anchors to arrival so a late beat still shows. */
+  centre_us = (now - beat_us > decay_us / 2) ? now : beat_us;
   pulsing = 1;
 
   /* Arm exactly ONE prediction for the next beat. */
