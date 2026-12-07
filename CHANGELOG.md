@@ -2,56 +2,40 @@
 
 ## v1.9.1 — unreleased
 
-### Fixes
-- **Spectrum and beat LED no longer trail the music.** Music Assistant
-  stamps visualizer frames at the group's current playback position, so
-  they arrive on time. The client was shifting them by `output_delay_ms`
-  a second time, making every frame read ~1 s late (exactly the configured
-  delay). The visualizer path no longer applies `output_delay_ms`; audio
-  still does.
-- **Mildly late visualizer frames render immediately** at their own
-  timestamp instead of being pushed 1 ms into the future, removing the
-  race that could drop them at the ring's late gate. Only frames older
-  than 1.5 s are discarded.
-- **The slot LED locks to the beat grid.** Tempo learning and the pulse
-  envelope are driven by the beat frame's timestamp rather than the
-  moment the 20 Hz tick consumed it, removing up to ~50 ms of phase
-  jitter.
-- **Late visualizer beats still flash.** A beat frame delayed past half the
-  decay window is re-anchored to arrival for the visible pulse, while tempo
-  learning and prediction stay on the server's beat grid. Fixes the LED
-  occasionally going silent on 100-200 ms delivery hiccups.
-- **Visualizer consumed every frame.** Beat edges reach the slot LED within
-  one video field instead of the old ~50 ms tick, and the Modern spectrum is
-  sampled immediately before drawing and redrawn at 25/30 Hz idle, reducing
-  the lag gap against Retro mode.
-- **Slot LED no longer skips beats.** The decay tail is anchored to the
-  moment the beat is applied (and to the missed-beat fallback), while the
-  fade-in and tempo prediction stay on the server's beat grid. Late or
-  dropped beat frames now produce a full-brightness pulse instead of a
-  dim or absent one.
-- **Beat events are no longer lost in the visualizer queue.** `viz_tick()`
-  stopped at the first future-stamped frame, parking due beats behind
-  slightly-future spectrum/loudness frames; it now applies every due frame
-  and keeps only future ones. A redundant `stream/start` re-announce no
-  longer flushes the queue, and a timestamp-only beat frame is accepted
-  instead of being silently discarded. Late beats re-anchor the on-screen
-  flash the same way the slot LED does, and are logged with arrival and
-  application counts.
-- **Missed beats are interpolated on a locked grid, once per gap.** Music
-  Assistant's beat detector skips beats on material without hard percussion.
-  `viz.c` learns the tempo from real beats only, requires three consistent
-  intervals before filling a gap, and emits at most one fill-in per real-beat
-  gap with a tempo-scaled grace window. A double-length gap is recognised as
-  one missed beat so a real miss reinforces the grid instead of disabling it.
-  `beat=` in the heartbeat reports arrived/applied/lost.
+### Fixes — visualizer & beat lighting
+- **Spectrum no longer trails the music.** Music Assistant stamps
+  visualizer frames at the group's current playback position, so they
+  arrive on time. The client was shifting them by `output_delay_ms` a
+  second time, making every frame read ~1 s late — exactly the configured
+  delay. The visualizer path no longer applies `output_delay_ms`; audio
+  still does. Verified at 0 ms and 970 ms.
+- **Visualizer frames are applied out of order.** `viz_tick()` stopped at
+  the first future-stamped frame, parking due beats behind slightly-future
+  spectrum/loudness frames. It now applies every due frame and keeps only
+  future ones, runs every video field instead of at 20 Hz, and samples the
+  Modern spectrum immediately before drawing (redrawn at 25/30 Hz idle),
+  closing the lag gap against Retro mode.
+- **No silent frame loss.** A redundant `stream/start` re-announce no
+  longer flushes the queue, a timestamp-only beat frame is accepted, and
+  every discard path is counted. The heartbeat reports
+  `beat=arrived/applied/lost`.
+- **Missed beats are interpolated on a locked grid.** MA's beat detector
+  skips beats on material without hard percussion. `viz.c` learns the
+  tempo from real beats only, requires three consistent intervals, and
+  fills at most one beat per real-beat gap with a tempo-scaled grace
+  window. A double-length gap counts as one missed beat, so a real miss
+  reinforces the grid instead of disabling it. Feeds both the slot LED
+  and the Retro beat flash.
+- **The slot LED pulses on every beat.** The decay tail is anchored to the
+  moment a beat is applied while the fade-in and tempo prediction stay on
+  the server's beat grid, and the stale-tempo window scales with the
+  learned interval so slow music no longer disarms the prediction.
 
 ### Notes
-- Verified on a real Wii against Music Assistant: frame lateness dropped
-  from ~1000 ms to 2–22 ms with `output_delay_ms=1000`, `vizlate=0`,
-  `und=0`. With a non-zero output delay the Wii plays ahead of the group
-  timeline the visualizer follows; for exact alignment keep the Wii at 0
-  and delay the other players in Music Assistant instead.
+- Verified on a real Wii against Music Assistant: visualizer lateness
+  10–38 ms, `vizlate=0`, `beat_lost=0`, no chunk drops, `und=0`. Fill-ins
+  are bounded at one per real-beat gap (6 across 25 real beats in a
+  17 s sample).
 
 ## v1.9.0 — 2026-12-05
 
