@@ -25,6 +25,11 @@
   one video field instead of the old ~50 ms tick, and the Modern spectrum is
   sampled immediately before drawing and redrawn at 25/30 Hz idle, reducing
   the lag gap against Retro mode.
+- **Slot LED no longer skips beats.** The decay tail is anchored to the
+  moment the beat is applied (and to the missed-beat fallback), while the
+  fade-in and tempo prediction stay on the server's beat grid. Late or
+  dropped beat frames now produce a full-brightness pulse instead of a
+  dim or absent one.
 
 ### Notes
 - Verified on a real Wii against Music Assistant: frame lateness dropped

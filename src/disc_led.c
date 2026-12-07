@@ -173,10 +173,7 @@ void disc_led_test(void) {
 void disc_led_beat(int downbeat, s64 beat_us) {
   if (!started || !enabled || test_left) return;
   s64 now = now_us();
-  /* Prefer the beat frame's own timestamp: it carries the music's beat grid.
-   * `now` is quantised to the 20 Hz tick that consumed the frame, which added
-   * up to ~50 ms of jitter to the tempo estimate and the pulse phase. Fall
-   * back to the consumption time if the stamp is unusable. */
+  /* Tempo and prediction stay on the frame's true beat grid. */
   if (beat_us <= 0 || beat_us > now) beat_us = now;
 
   /* Learn the tempo. Reject wild intervals so one dropped beat can't
@@ -191,12 +188,12 @@ void disc_led_beat(int downbeat, s64 beat_us) {
     }
   }
   last_beat_us = beat_us;
+
+  /* The fade-IN (attack) already peaked on the grid via the prediction.
+   * Anchor the decay tail to NOW so a late-arriving frame still produces a
+   * full-brightness pulse instead of one that starts partly faded. */
+  centre_us = now;
   decay_us = downbeat ? DOWN_DECAY_US : DECAY_US;
-  /* Visible envelope: a frame delayed past half the decay window would be
-   * applied already (mostly) faded - the "missed beat" seen on 100-200 ms
-   * delivery hiccups. Tempo and prediction stay on the true grid above;
-   * only the flash re-anchors to arrival so a late beat still shows. */
-  centre_us = (now - beat_us > decay_us / 2) ? now : beat_us;
   pulsing = 1;
 
   /* Arm exactly ONE prediction for the next beat. */
@@ -236,9 +233,10 @@ void disc_led_tick(void) {
     armed = 0;
     pulsing = 0;
   }
-  /* Prediction missed: turn it into an ordinary decay, never a phantom beat. */
+  /* Prediction missed (beat frame dropped): give a full-brightness pulse
+   * now rather than a decay anchored to a pred_us that is already stale. */
   if (armed && now > pred_us + MISS_US) {
-    centre_us = pred_us;
+    centre_us = now;
     decay_us = DECAY_US;
     pulsing = 1;
     armed = 0;
