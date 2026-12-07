@@ -3,47 +3,39 @@
 ## v1.9.1 — unreleased
 
 ### Fixes — visualizer & beat lighting
-- **Spectrum no longer trails the music.** Music Assistant stamps
-  visualizer frames at the group's current playback position, so they
-  arrive on time. The client was shifting them by `output_delay_ms` a
-  second time, making every frame read ~1 s late — exactly the configured
-  delay. The visualizer path no longer applies `output_delay_ms`; audio
-  still does. Verified at 0 ms and 970 ms.
-- **Visualizer frames are applied out of order.** `viz_tick()` stopped at
-  the first future-stamped frame, parking due beats behind slightly-future
-  spectrum/loudness frames. It now applies every due frame and keeps only
-  future ones, runs every video field instead of at 20 Hz, and samples the
-  Modern spectrum immediately before drawing (redrawn at 25/30 Hz idle),
-  closing the lag gap against Retro mode.
-- **No silent frame loss.** A redundant `stream/start` re-announce no
-  longer flushes the queue, a timestamp-only beat frame is accepted, and
-  every discard path is counted. The heartbeat reports
-  `beat=arrived/applied/lost`.
-- **Missed beats are interpolated on a locked grid.** MA's beat detector
-  skips beats on material without hard percussion. `viz.c` learns the
-  tempo from real beats only, requires three consistent intervals, and
-  fills at most one beat per real-beat gap with a tempo-scaled grace
-  window. A double-length gap counts as one missed beat, so a real miss
-  reinforces the grid instead of disabling it. Feeds both the slot LED
-  and the Retro beat flash.
-- **The slot LED pulses on every beat.** The decay tail is anchored to the
-  moment a beat is applied while the fade-in and tempo prediction stay on
-  the server's beat grid, and the stale-tempo window scales with the
-  learned interval so slow music no longer disarms the prediction.
-- **Visualizer `buffer_capacity` is advertised in bytes, as the spec defines.**
-  It was derived from `VIZ_RING` as a frame count (127), which told the server
-  it had 127 *bytes* — two spectrum frames, ~34 ms. The server therefore could
-  not send visualizer data ahead of playback and had to omit frames when the
-  budget was full, which is what stalled the beat stream. The budget is now
-  `(VIZ_RING-1) * 10` bytes against a 512-entry ring: ~3.6 s of lead at the
-  observed traffic mix, and a hard guarantee that outstanding messages can
-  never exceed the ring.
+- **`buffer_capacity` is advertised in bytes, as the spec defines.** It was
+  derived from `VIZ_RING` as a frame count (127), telling the server it had
+  127 *bytes* — two spectrum frames, ~34 ms. The server therefore could not
+  send visualizer data ahead of playback and had to omit frames when the
+  budget was full. That was the root cause of both the lagging spectrum and
+  the missing beats. Now `(VIZ_RING-1) * 10` bytes against a 512-entry ring:
+  ~3.6 s of lead at the observed traffic mix, with a hard guarantee that
+  outstanding messages can never exceed the ring.
+- **The visualizer no longer applies `output_delay_ms`.** Music Assistant
+  stamps frames at the group's current playback position, so the second
+  shift made every frame read ~1 s late — exactly the configured delay.
+  Audio still applies it. Verified at 0 ms and 970 ms.
+- **Beat events are no longer lost in the queue.** `viz_tick()` applies every
+  due frame instead of stopping at the first future-stamped one, a redundant
+  `stream/start` re-announce no longer flushes the queue, and a payload-less
+  beat frame is accepted. Every discard path is counted; the heartbeat
+  reports `beat=arrived/applied/lost`.
+- **The slot LED pulses on every beat.** The decay tail anchors to the moment
+  a beat is applied while the fade-in and tempo prediction stay on the
+  server's beat grid, and the stale-tempo window scales with the learned
+  interval so slow music no longer disarms the prediction.
+- **Missed beats are interpolated on a locked grid**, at most one per real-beat
+  gap, from real beats only. With the capacity fix this is a rare fallback
+  rather than the main path.
+- **Visualizer consumed every video field**, and the Modern spectrum sampled
+  immediately before drawing at 25/30 Hz idle, closing the lag gap against
+  Retro mode.
 
 ### Notes
-- Verified on a real Wii against Music Assistant: visualizer lateness
-  10–38 ms, `vizlate=0`, `beat_lost=0`, no chunk drops, `und=0`. Fill-ins
-  are bounded at one per real-beat gap (6 across 25 real beats in a
-  17 s sample).
+- Verified on a real Wii against Music Assistant over ~15 min: frames arrive
+  ahead of their timestamps (no late-arrival logs), `vizlate=0`, `beat_lost=6`
+  at track boundaries, 6 fill-ins across 1473 beats (0.4 %), no chunk drops,
+  `und=0`, heap and stack flat.
 
 ## v1.9.0 — 2026-12-05
 
