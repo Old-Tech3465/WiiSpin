@@ -1142,6 +1142,19 @@ static const menu_item_t appearance_items[] = {
      .fmt = fmt_app_cal},
 };
 
+static const menu_page_t menu_pages[PAGE_COUNT] = {
+    [PAGE_ROOT] = {"SETUP", root_items, (int)ARRAY_SIZE(root_items)},
+    [PAGE_SERVER] = {"SERVER & CONNECTION", server_items,
+                     (int)ARRAY_SIZE(server_items)},
+    [PAGE_PLAYBACK] = {"PLAYBACK CONTROLS", playback_items,
+                       (int)ARRAY_SIZE(playback_items)},
+    [PAGE_PAIRING] = {"PAIRING", pairing_items, (int)ARRAY_SIZE(pairing_items)},
+    [PAGE_AUDIO] = {"AUDIO & SYNC", audio_items, (int)ARRAY_SIZE(audio_items)},
+    [PAGE_APPEARANCE] = {"APPEARANCE", appearance_items,
+                         (int)ARRAY_SIZE(appearance_items)},
+    [PAGE_DIAG] = {"DIAGNOSTICS", diag_items, (int)ARRAY_SIZE(diag_items)},
+};
+
 static void menu_item_text(const menu_item_t* it, const ui_view_t* v, char* out,
                            size_t cap) {
   if (it->fmt)
