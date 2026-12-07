@@ -1376,7 +1376,7 @@ int main(void) {
         log_printf(
             "HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu "
             "und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu "
-            "led=%d/%d pair=%d/%d art=%d/%d",
+            "led=%d/%d pair=%d/%d art=%d/%d beat=%lu/%lu/%lu",
             ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
             (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
             (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -1385,7 +1385,8 @@ int main(void) {
             (unsigned long)heap_free, (unsigned long)stk, ss.output_delay_ms,
             (unsigned long)vv.rx, (unsigned long)vv.late, disc_led_available(),
             disc_led_enabled(), ss.pair.ui_window, ss.pair.ui_state,
-            ui_gx_art_ready(), ss.artwork_role);
+            ui_gx_art_ready(), ss.artwork_role, (unsigned long)vv.beat_rx,
+            (unsigned long)vv.beat_count, (unsigned long)vv.beat_lost);
       }
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free",
