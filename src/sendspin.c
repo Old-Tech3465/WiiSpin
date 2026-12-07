@@ -1217,6 +1217,8 @@ static void handle_app(sendspin_t* ss, const u8* buf, u32 len) {
                               advertised_capacity_bytes());
       cJSON* vsup = cJSON_AddObjectToObject(h, "visualizer@v1_support");
       cJSON_AddNumberToObject(vsup, "buffer_capacity", VIZ_BUF_CAP);
+      log_printf("hello: visualizer buffer_capacity %u B (%u frames max)",
+                 (unsigned)VIZ_BUF_CAP, (unsigned)(VIZ_RING - 1));
       cJSON* pm = cJSON_AddObjectToObject(h, "supported_pair_methods");
       cJSON_AddObjectToObject(pm, "pairing_psk");
       /* The TV is an out-channel, so offer the six-digit dynamic code too. */

@@ -5,15 +5,31 @@
 #define VIZ_MAX_BINS 32
 #define VIZ_DEF_BINS 26
 #define VIZ_RATE_MAX 30
-#define VIZ_RING 128
 
-/* Advertise what we can actually hold. viz_push() rejects anything beyond
- * VIZ_RING-1 queued frames, so telling the server 4096 only invites it to
- * overflow us. */
-#define VIZ_BUF_CAP (VIZ_RING - 1)
+/* Ring depth. Sized so the byte budget below binds before the frame count
+ * does at any realistic traffic mix, giving the server room to send frames
+ * AHEAD of playback the way the spec intends. 512 * sizeof(vframe_t) = 44 KiB
+ * of .bss, against the audio arena's 562 KiB. */
+#define VIZ_RING 512
 
-/* Frames up to this far behind arrival are still rendered (immediately, at
- * their own already-past timestamp); anything older is dropped. */
+/* visualizer@v1 buffer_capacity is in BYTES, counting each reassembled
+ * message's type byte + 8-byte timestamp + data -- NOT frames. Advertising
+ * VIZ_RING-1 (127) told the server it had 127 BYTES, i.e. two spectrum frames
+ * (~34 ms), so it could never send ahead and had to omit frames when the
+ * budget was full: frames arriving 0-30 ms late and beat_rx stalling with
+ * beat_lost=0 were both that.
+ *
+ * Derive from the SMALLEST frame (beat/peak = 1+8+1) so the server can never
+ * have more than VIZ_RING-1 messages outstanding regardless of type mix.
+ * Using the largest frame instead would advertise ~37 KB and permit ~3700
+ * tiny frames, overflowing the ring again. */
+#define VIZ_FRAME_MIN_BYTES (1 + 8 + 1)
+#define VIZ_BUF_CAP ((VIZ_RING - 1) * VIZ_FRAME_MIN_BYTES)
+
+/* SAFETY NET, not spec behaviour. The spec says data already past on arrival
+ * is dropped and stale frames are never rendered. With the capacity above
+ * fixed, frames should arrive ahead and this should never trigger; it stays
+ * until a log confirms that, then it comes out. */
 #define VIZ_LATE_SLACK_US 1500000
 
 #define VIZ_T_LOUDNESS 16
@@ -34,17 +50,12 @@ typedef struct {
   u8 beat;
   u8 downbeat;
   u8 peak_flash;
-  /* Beat telemetry. All three are process-wide and monotonic, so they can be
-   * diffed across reconnects and track changes without underflow:
-   *   beat_rx      - beat frames that arrived from the server
-   *   beat_count   - beat frames actually applied to the view
-   *   beat_lost    - beat frames discarded (queue full, inactive, stale, flush)
-   * rx == count and lost == 0 while a beat is audibly missing means the
-   * server never sent it. */
+  /* Beat telemetry, process-wide and monotonic so they can be diffed across
+   * reconnects: arrived / applied / discarded. applied > rx counts fill-ins. */
   u32 beat_count;
   u32 beat_rx;
   u32 beat_lost;
-  s64 beat_ts_us; /* timestamp of the newest applied beat frame */
+  s64 beat_ts_us;
   u32 rx, dropped, late;
 } viz_view_t;
 

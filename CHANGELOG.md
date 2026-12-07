@@ -30,6 +30,14 @@
   moment a beat is applied while the fade-in and tempo prediction stay on
   the server's beat grid, and the stale-tempo window scales with the
   learned interval so slow music no longer disarms the prediction.
+- **Visualizer `buffer_capacity` is advertised in bytes, as the spec defines.**
+  It was derived from `VIZ_RING` as a frame count (127), which told the server
+  it had 127 *bytes* — two spectrum frames, ~34 ms. The server therefore could
+  not send visualizer data ahead of playback and had to omit frames when the
+  budget was full, which is what stalled the beat stream. The budget is now
+  `(VIZ_RING-1) * 10` bytes against a 512-entry ring: ~3.6 s of lead at the
+  observed traffic mix, and a hard guarantee that outstanding messages can
+  never exceed the ring.
 
 ### Notes
 - Verified on a real Wii against Music Assistant: visualizer lateness
