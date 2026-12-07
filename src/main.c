@@ -18,6 +18,7 @@
 #include "identity.h"
 #include "log.h"
 #include "sendspin.h"
+#include "settings.h"
 #include "ui.h"
 #include "ui_gx.h"
 #include "version.h"
@@ -320,6 +321,7 @@ typedef struct {
   int ui_mode;
   int screen_sleep_min;
   int disp_width, disp_shift_x, disp_shift_y;
+  ui_settings_t ui; /* Track A appearance settings (settings.h) */
 } config_t;
 
 static config_t cfg = {
@@ -376,6 +378,7 @@ static void save_config(void) {
           ui_mode_name(cfg.ui_mode), cfg.viz_color, cfg.disc_light,
           cfg.screen_sleep_min, cfg.disp_width, cfg.disp_shift_x,
           cfg.disp_shift_y) >= 0;
+  if (settings_save(&cfg.ui, f) < 0) ok = 0;
   if (fflush(f) != 0) ok = 0;
   if (fclose(f) != 0) ok = 0;
   if (!ok) {
@@ -491,7 +494,9 @@ static int config_read(const char* path) {
       config_int(v, &cfg.disp_shift_x, k);
     else if (!strcmp(k, "disp_shift_y"))
       config_int(v, &cfg.disp_shift_y, k);
-    else
+    else if (settings_try_parse(k, v, &cfg.ui)) {
+      /* Track A appearance key, handled by the settings registry */
+    } else
       continue; /* unknown key: do not count it */
     keys++;
   }
@@ -505,6 +510,7 @@ static int config_read(const char* path) {
  * config is valid and must not be overwritten by a stale backup. Mirrors
  * identity_load(): the recovered file is promoted, then rewritten cleanly. */
 static void load_config(void) {
+  settings_defaults(&cfg.ui);
   int keys = config_read(CFG_PATH);
   int recovered = 0;
   if (keys <= 0) {
@@ -516,6 +522,7 @@ static void load_config(void) {
                  CFG_BAK_PATH);
     }
   }
+  settings_finalize_load(&cfg.ui, cfg.ui_theme, cfg.viz_color);
   if (cfg.latency_us < 0) cfg.latency_us = 0;
   if (cfg.latency_us > AUDIO_LATENCY_MAX_US)
     cfg.latency_us = AUDIO_LATENCY_MAX_US;

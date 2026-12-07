@@ -1,0 +1,130 @@
+#include "settings.h"
+
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* One table drives parsing, saving and (from batch 2) the menu, so a knob is
+ * defined once. names == NULL means a 0/1 toggle. Theme entries reuse the
+ * existing UI_THEME_* integer values so batch 2 can hand them straight to
+ * ui_set_theme(); migration seeds them from the legacy ui_theme below. */
+
+static const char* const theme_names[SETTINGS_THEME_COUNT] = {
+    "green", "amber", "blue", "mono", "cyan", "purple", "rose"};
+static const char* const bg_names[] = {"art_blur", "art_dim", "solid", "off"};
+static const char* const panel_names[] = {"light", "normal", "heavy"};
+static const char* const mspec_names[] = {"bars", "mirrored", "fat",
+                                          "dots", "peaks",    "off"};
+static const char* const rspec_names[] = {"ascii", "blocks", "colour", "peaks",
+                                          "off"};
+static const char* const fall_names[] = {"slow", "normal", "fast"};
+static const char* const ledbr_names[] = {"25", "50", "75", "100"};
+static const char* const ledd_names[] = {"short", "normal", "long"};
+static const char* const leds_names[] = {"beat", "peak"};
+static const char* const osd_names[] = {"1", "2", "3", "5"};
+
+#define OFF(f) offsetof(ui_settings_t, f)
+typedef struct {
+  const char* key;
+  size_t off;
+  const char* const* names; /* NULL = boolean */
+  int n;
+} setting_t;
+
+static const setting_t registry[] = {
+    {"modern_theme", OFF(m_theme), theme_names, SETTINGS_THEME_COUNT},
+    {"modern_background", OFF(m_background), bg_names, BG_COUNT},
+    {"modern_panel", OFF(m_panel), panel_names, PANEL_COUNT},
+    {"modern_spectrum", OFF(m_spectrum), mspec_names, MSPEC_COUNT},
+    {"modern_peak_caps", OFF(m_peak_caps), NULL, 0},
+    {"modern_peak_fall", OFF(m_peak_fall), fall_names, FALL_COUNT},
+    {"modern_show_album", OFF(m_show_album), NULL, 0},
+    {"modern_show_info", OFF(m_show_info), NULL, 0},
+    {"retro_theme", OFF(r_theme), theme_names, SETTINGS_THEME_COUNT},
+    {"retro_spectrum", OFF(r_spectrum), rspec_names, RSPEC_COUNT},
+    {"retro_show_level", OFF(r_show_level), NULL, 0},
+    {"retro_show_beat", OFF(r_show_beat), NULL, 0},
+    {"retro_show_album", OFF(r_show_album), NULL, 0},
+    {"led_brightness", OFF(led_brightness), ledbr_names, LEDB_COUNT},
+    {"led_decay", OFF(led_decay), ledd_names, LEDD_COUNT},
+    {"led_source", OFF(led_source), leds_names, LEDS_COUNT},
+    {"osd_seconds", OFF(osd_seconds), osd_names, OSD_COUNT},
+};
+
+/* Which keys were present in the file, so finalize can seed the rest from
+ * the legacy values. */
+static u8 seen[ARRAY_SIZE(registry)];
+
+static int parse_value(const char* v, const char* const* names, int n,
+                       int cur) {
+  if (!names) { /* boolean */
+    if (!strcmp(v, "1") || !strcmp(v, "on") || !strcmp(v, "true")) return 1;
+    if (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")) return 0;
+    return cur;
+  }
+  for (int i = 0; i < n; i++)
+    if (!strcmp(v, names[i])) return i;
+  char* end;
+  long x = strtol(v, &end, 10); /* tolerate a bare index */
+  if (end != v && *end == 0 && x >= 0 && x < n) return (int)x;
+  return cur;
+}
+
+void settings_defaults(ui_settings_t* s) {
+  s->m_theme = 0; /* seeded from ui_theme in finalize */
+  s->m_background = BG_ART_BLUR;
+  s->m_panel = PANEL_LIGHT;
+  s->m_spectrum = MSPEC_BARS;
+  s->m_peak_caps = 1;
+  s->m_peak_fall = FALL_NORMAL;
+  s->m_show_album = 1;
+  s->m_show_info = 1;
+  s->r_theme = 0;               /* seeded from ui_theme in finalize */
+  s->r_spectrum = RSPEC_COLOUR; /* seeded from viz_color in finalize */
+  s->r_show_level = 1;
+  s->r_show_beat = 1;
+  s->r_show_album = 1;
+  s->led_brightness = LEDB_100;
+  s->led_decay = LEDD_NORMAL;
+  s->led_source = LEDS_BEAT;
+  s->osd_seconds = OSD_2S;
+  memset(seen, 0, sizeof seen);
+}
+
+int settings_try_parse(const char* k, const char* v, ui_settings_t* s) {
+  for (size_t i = 0; i < ARRAY_SIZE(registry); i++) {
+    if (strcmp(k, registry[i].key) != 0) continue;
+    int* f = (int*)((char*)s + registry[i].off);
+    *f = parse_value(v, registry[i].names, registry[i].n, *f);
+    seen[i] = 1;
+    return 1;
+  }
+  return 0;
+}
+
+void settings_finalize_load(ui_settings_t* s, int legacy_theme,
+                            int legacy_viz_color) {
+  for (size_t i = 0; i < ARRAY_SIZE(registry); i++) {
+    if (seen[i]) continue;
+    if (!strcmp(registry[i].key, "modern_theme"))
+      s->m_theme = legacy_theme;
+    else if (!strcmp(registry[i].key, "retro_theme"))
+      s->r_theme = legacy_theme;
+    else if (!strcmp(registry[i].key, "retro_spectrum"))
+      s->r_spectrum = legacy_viz_color ? RSPEC_COLOUR : RSPEC_ASCII;
+  }
+}
+
+int settings_save(const ui_settings_t* s, FILE* f) {
+  for (size_t i = 0; i < ARRAY_SIZE(registry); i++) {
+    int v = *(const int*)((const char*)s + registry[i].off);
+    if (registry[i].names) {
+      if (v < 0 || v >= registry[i].n) v = 0;
+      if (fprintf(f, "%s=%s\n", registry[i].key, registry[i].names[v]) < 0)
+        return -1;
+    } else {
+      if (fprintf(f, "%s=%d\n", registry[i].key, v ? 1 : 0) < 0) return -1;
+    }
+  }
+  return ferror(f) ? -1 : 0;
+}
