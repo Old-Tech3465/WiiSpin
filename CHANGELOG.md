@@ -38,13 +38,13 @@
   instead of being silently discarded. Late beats re-anchor the on-screen
   flash the same way the slot LED does, and are logged with arrival and
   application counts.
-- **Missed beats are interpolated on the learned grid.** Music Assistant's
-  beat detector skips beats on material without hard percussion (the log
-  shows `beat_rx` frozen with `beat_lost=0` - frames never sent). `viz.c`
-  now learns the tempo and fills in up to two missed beats for both the
-  slot LED and the Retro flash; `beat=` in the heartbeat shows fill-ins as
-  `applied > rx`. The LED's stale-tempo window now scales with the learned
-  interval so slow music no longer disarms the prediction between beats.
+- **Missed beats are interpolated on a locked grid, once per gap.** Music
+  Assistant's beat detector skips beats on material without hard percussion.
+  `viz.c` learns the tempo from real beats only, requires three consistent
+  intervals before filling a gap, and emits at most one fill-in per real-beat
+  gap with a tempo-scaled grace window. A double-length gap is recognised as
+  one missed beat so a real miss reinforces the grid instead of disabling it.
+  `beat=` in the heartbeat reports arrived/applied/lost.
 
 ### Notes
 - Verified on a real Wii against Music Assistant: frame lateness dropped
