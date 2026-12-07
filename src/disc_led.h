@@ -24,6 +24,11 @@
 void disc_led_init(void);
 void disc_led_shutdown(void); /* forces the LED off, joins the worker */
 void disc_led_set_enabled(int on);
+/* Appearance knobs (Track A). Main-thread only; disc_led_tick() applies them.
+ * Safe before disc_led_init() - they only store values. The self-test stays
+ * at full brightness so it remains a wiring check. */
+void disc_led_set_brightness(int percent); /* 1..100, caps the PWM duty */
+void disc_led_set_decay(int percent);      /* 20..300, scales fade-out  */
 int disc_led_enabled(void);
 int disc_led_available(void); /* 0 on Dolphin (no slot LED) */
 int disc_led_ready(void);

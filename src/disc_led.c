@@ -53,6 +53,9 @@ static s64 centre_us = -1; /* real beat we are decaying from */
 static s64 decay_us = DECAY_US;
 static int pulsing;
 
+static int bright_pct = 100;
+static int decay_pct = 100;
+
 static int test_left;
 static s64 switch_us;
 
@@ -153,6 +156,18 @@ void disc_led_shutdown(void) {
     log_printf("disc led: stopped, LED off, stack free %lu B",
                (unsigned long)i);
   }
+}
+
+void disc_led_set_brightness(int percent) {
+  if (percent < 1) percent = 1;
+  if (percent > 100) percent = 100;
+  bright_pct = percent;
+}
+
+void disc_led_set_decay(int percent) {
+  if (percent < 20) percent = 20;
+  if (percent > 300) percent = 300;
+  decay_pct = percent;
 }
 
 void disc_led_set_enabled(int on) {
@@ -263,16 +278,25 @@ void disc_led_tick(void) {
       if (a > duty) duty = a;
     }
   }
-  /* Real-beat decay. */
+  /* Real-beat decay, length scaled by the appearance knob. The fade-IN and
+   * the tempo grid are untouched, so the pulse still peaks on the beat. */
   if (pulsing) {
+    s64 dur = decay_us * decay_pct / 100;
     s64 age = now - centre_us;
     if (age < 0) age = 0;
-    if (age >= decay_us) {
+    if (age >= dur) {
       pulsing = 0;
     } else {
-      int b = (int)((s64)PWM_STEPS * (decay_us - age) / decay_us);
+      int b = (int)((s64)PWM_STEPS * (dur - age) / dur);
       if (b > duty) duty = b;
     }
+  }
+  /* Brightness cap. PWM_STEPS is full scale, so 25/50/75 % map to duty 2/4/6
+   * - three visibly distinct levels, and never fully dark. */
+  if (bright_pct < 100) {
+    int cap = PWM_STEPS * bright_pct / 100;
+    if (cap < 1) cap = 1;
+    if (duty > cap) duty = cap;
   }
   target_duty = duty;
 }

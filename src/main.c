@@ -26,9 +26,9 @@
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
-#define DHCP_TIMEOUT_US 20000000LL
+#define DHCP_TIMEOUT_US osd_hold_us0LL
 #define STACK_FILL 0x5A
-#define SAVE_DEBOUNCE_US 2000000
+#define SAVE_DEBOUNCE_US osd_hold_us
 
 static void* xfb;
 static GXRModeObj rmode_obj;
@@ -72,11 +72,13 @@ static s64 buffer_reconnect_due;
 static int osd_kind = UI_OSD_NONE;
 static int osd_value;
 static s64 osd_until;
+static s64 osd_hold_us =
+    osd_hold_us; /* set from osd_seconds by apply_ui_settings */
 
 static void osd_show(int kind, int value) {
   osd_kind = kind;
   osd_value = value;
-  osd_until = now_us() + 2000000;
+  osd_until = now_us() + osd_hold_us;
 }
 
 static void save_config(void);
@@ -294,7 +296,7 @@ static void process_artwork(void) {
     if (ui_art_current_valid && !track_changed_pending) {
       int same_album = ui_art_album[0] && ss.meta_cur.album[0] &&
                        strcmp(ss.meta_cur.album, ui_art_album) == 0;
-      int art_predates = ui_art_current_ts < meta_ts - 2000000;
+      int art_predates = ui_art_current_ts < meta_ts - osd_hold_us;
       if (same_album || !art_predates) {
         ui_art_update_album(); /* cover belongs to this media: (re)bind */
       } else {
@@ -619,6 +621,19 @@ static s64 backoff_us(int attempts) {
 
 /* ---- action handlers: every side effect lives here, not in ui.c ---- */
 
+/* Push the shared appearance knobs into the modules that own them. Called
+ * after load_config() and (from batch 3) whenever a knob changes. */
+static void apply_ui_settings(void) {
+  int led_pct = settings_led_percent(cfg.ui.led_brightness);
+  int dec_pct = settings_decay_percent(cfg.ui.led_decay);
+  int osd_s = settings_osd_seconds(cfg.ui.osd_seconds);
+  disc_led_set_brightness(led_pct);
+  disc_led_set_decay(dec_pct);
+  osd_hold_us = (s64)osd_s * 1000000;
+  log_printf("ui: led brightness %d%% decay %d%% osd %d s", led_pct, dec_pct,
+             osd_s);
+}
+
 static void do_volume(int delta, char* msg, size_t cap, s64* until) {
   int v = ss.volume + delta;
   if (v < 0) v = 0;
@@ -633,7 +648,7 @@ static void do_volume(int delta, char* msg, size_t cap, s64* until) {
     id_save_defer();
   }
   snprintf(msg, cap, "Volume %d%%", v);
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
   osd_show(UI_OSD_VOLUME, v);
 }
 
@@ -648,7 +663,7 @@ static void do_mute(char* msg, size_t cap, s64* until) {
     id_save_defer();
   }
   snprintf(msg, cap, "%s", m ? "Muted" : "Unmuted");
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
   osd_show(UI_OSD_MUTE, m);
 }
 
@@ -668,7 +683,7 @@ static void do_delay(int delta, char* msg, size_t cap, s64* until) {
     id_save_defer();
   }
   snprintf(msg, cap, "Output delay %d ms", d);
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
   osd_show(UI_OSD_DELAY, d);
 }
 
@@ -681,7 +696,7 @@ static void do_latency(int delta, char* msg, size_t cap, s64* until) {
   audio_set_latency_us(us);
   cfg_save_defer();
   snprintf(msg, cap, "Wii latency %d.%03d ms", us / 1000, us % 1000);
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
 }
 
 static void do_buffer(int delta, char* msg, size_t cap, s64* until) {
@@ -716,7 +731,7 @@ static void do_screen_sleep(int delta, char* msg, size_t cap, s64* until) {
              minutes == 1 ? "" : "s");
   else
     snprintf(msg, cap, "Screen sleep disabled");
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
 }
 
 static int edit_config_string(const char* title, char* value, size_t cap,
@@ -769,7 +784,7 @@ static void do_theme(int dir, char* msg, size_t cap, s64* until) {
   ui_clear();
   log_printf("ui theme -> %s", ui_theme_name(t));
   snprintf(msg, cap, "Theme: %s", ui_theme_name(t));
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
 }
 
 static void do_ui_mode(int dir, char* msg, size_t cap, s64* until) {
@@ -786,7 +801,7 @@ static void do_ui_mode(int dir, char* msg, size_t cap, s64* until) {
   ui_clear();
   log_printf("ui mode -> %s", ui_mode_name(mode));
   snprintf(msg, cap, "UI mode: %s", ui_mode_name(mode));
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
 }
 
 static void do_viz_color(char* msg, size_t cap, s64* until) {
@@ -794,7 +809,7 @@ static void do_viz_color(char* msg, size_t cap, s64* until) {
   ui_set_viz_color(cfg.viz_color);
   cfg_save_defer();
   snprintf(msg, cap, "Spectrum %s", cfg.viz_color ? "colour" : "plain");
-  *until = now_us() + 2000000;
+  *until = now_us() + osd_hold_us;
 }
 
 static void do_led_toggle(char* msg, size_t cap, s64* until) {
@@ -895,6 +910,7 @@ int main(void) {
              rmode->viXOrigin, rmode->viYOrigin,
              CONF_GetAspectRatio() == CONF_ASPECT_16_9 ? "16:9" : "4:3");
   load_config();
+  apply_ui_settings();
   {
     display_cfg_t d;
     d.width = cfg.disp_width;

@@ -4,9 +4,9 @@
 
 #include "common.h"
 
-/* Track A UI customization registry (v1.10.0). Batch 1 is inert plumbing:
- * every value defaults to the pre-Track-A look, nothing renders from it yet,
- * and the screen is unchanged until batch 2 wires the renderer and menu. */
+/* Track A UI customization registry (v1.10.0). Batch 1 added the inert
+ * registry; batch 2 wires the shared LED/OSD knobs to real effects. The
+ * per-mode appearance blocks are stored but not rendered yet. */
 
 /* Value enums - keep in sync with the name tables in settings.c. */
 enum { BG_ART_BLUR, BG_ART_DIM, BG_SOLID, BG_OFF, BG_COUNT };
@@ -51,5 +51,11 @@ int settings_try_parse(const char* k, const char* v, ui_settings_t* s);
 void settings_finalize_load(ui_settings_t* s, int legacy_theme,
                             int legacy_viz_color);
 int settings_save(const ui_settings_t* s, FILE* f);
+
+/* Enum index -> physical value. Out-of-range indices fall back to the
+ * default so a hand-edited config can never produce a silly duty or delay. */
+int settings_led_percent(int idx);   /* LEDB_* -> 25/50/75/100 */
+int settings_decay_percent(int idx); /* LEDD_* -> 60/100/160   */
+int settings_osd_seconds(int idx);   /* OSD_*  -> 1/2/3/5      */
 
 #endif

@@ -128,3 +128,18 @@ int settings_save(const ui_settings_t* s, FILE* f) {
   }
   return ferror(f) ? -1 : 0;
 }
+
+int settings_led_percent(int idx) {
+  static const int pct[LEDB_COUNT] = {25, 50, 75, 100};
+  return (idx >= 0 && idx < LEDB_COUNT) ? pct[idx] : 100;
+}
+
+int settings_decay_percent(int idx) {
+  static const int pct[LEDD_COUNT] = {60, 100, 160};
+  return (idx >= 0 && idx < LEDD_COUNT) ? pct[idx] : 100;
+}
+
+int settings_osd_seconds(int idx) {
+  static const int secs[OSD_COUNT] = {1, 2, 3, 5};
+  return (idx >= 0 && idx < OSD_COUNT) ? secs[idx] : 2;
+}

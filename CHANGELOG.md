@@ -1,5 +1,24 @@
 # Changelog
 
+## v1.10.0 — unreleased
+
+### Added
+- **Appearance settings framework.** One registry describes every UI knob and
+  drives `config.txt`, so per-mode appearance and presets can be added without
+  hand-editing the parser. All values default to the existing look.
+- **Disc LED brightness** (`led_brightness` = 25/50/75/100) caps the PWM duty
+  so the slot LED can be dimmed for night listening. The fade-in and beat grid
+  are unchanged, so the pulse still lands on the beat.
+- **Disc LED decay length** (`led_decay` = short/normal/long) scales the
+  fade-out after each beat.
+- **OSD duration** (`osd_seconds` = 1/2/3/5) sets how long volume/mute/delay
+  feedback stays up, in both Modern and Retro.
+
+### Notes
+- Editable in `config.txt` today; the on-screen rows land in the next batch.
+- Modern and Retro keep independent appearance blocks (`modern_*`, `retro_*`),
+  seeded from the previous `ui_theme` / `viz_color` on first load.
+
 ## v1.9.1 — 2026-12-07
 
 ### Fixes — visualizer & beat lighting
