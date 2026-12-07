@@ -21,10 +21,14 @@
 #define ATTACK_US 90000      /* fade-in before the beat */
 #define DECAY_US 200000      /* fade-out after the beat */
 #define DOWN_DECAY_US 280000 /* downbeats linger a little */
-#define MISS_US 140000       /* prediction grace, then give up */
-#define IBI_MIN_US 200000    /* 300 BPM */
-#define IBI_MAX_US 2000000   /*  30 BPM */
-#define STALE_US 1500000     /* beats stopped -> forget the tempo */
+#define MISS_US                                                            \
+  450000                   /* grace for a late or interpolated beat: viz.c \
+                              interpolates missed beats at pred+300 ms, so \
+                              this must sit above that to avoid a phantom  \
+                              pulse landing before the fill-in */
+#define IBI_MIN_US 200000  /* 300 BPM */
+#define IBI_MAX_US 2000000 /*  30 BPM */
+#define STALE_US 1500000   /* beats stopped -> forget the tempo */
 
 #define TEST_ON_US 1000000
 #define TEST_OFF_US 1000000
@@ -227,8 +231,13 @@ void disc_led_tick(void) {
     return;
   }
 
-  /* Beats stopped: forget the tempo so we never pulse on a stale guess. */
-  if (last_beat_us >= 0 && now - last_beat_us > STALE_US) {
+  /* Beats stopped: forget the tempo so we never pulse on a stale guess.
+   * Slow material legitimately spaces beats 1.5-2.4 s apart; the fixed
+   * 1.5 s window disarmed the prediction between nearly every pair of
+   * beats and left missed beats uncovered. Scale it to three learned
+   * intervals once the tempo is known. */
+  s64 stale_us = (ibi_us > 0 && ibi_us * 3 > STALE_US) ? ibi_us * 3 : STALE_US;
+  if (last_beat_us >= 0 && now - last_beat_us > stale_us) {
     ibi_us = 0;
     armed = 0;
     pulsing = 0;

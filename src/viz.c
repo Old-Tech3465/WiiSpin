@@ -26,21 +26,74 @@ static s64 beat_flash_us =
 static u8 beat_down, peak_str;
 static u32 rx, dropped, late;
 
-/* Process-wide, NOT reset by viz_reset(), so the UI and the heartbeat can
- * diff them across reconnects without underflow. */
+/* Process-wide, NOT reset by viz_reset(), so the heartbeat can diff them
+ * across reconnects without underflow. applied > rx means fill-ins below. */
 static u32 beat_total, beat_rx, beat_lost;
+
+/* Beat-grid predictor. Music Assistant's beat detector skips beats on
+ * material with no hard percussion (log: beat_rx frozen mid-track with
+ * beat_lost=0 - frames never sent). When the learned grid is stable,
+ * interpolate up to VIZ_SYNTH_MAX missed beats so the slot LED and the
+ * Retro beat flash do not go dark. Interpolated beats advance beat_total
+ * like real ones, so every consumer sees the same grid. */
+static s64 viz_ibi_us, viz_pred_us, viz_last_beat_us = -1;
+static int viz_synth_left, viz_learn;
 
 #define BEAT_FLASH_US 180000
 #define PEAK_FLASH_US 120000
 #define PEAK_FALL_US 700000
 
+/* Predictor bounds mirror the slot LED's. */
+#define VIZ_IBI_MIN_US 200000  /* 300 BPM */
+#define VIZ_IBI_MAX_US 2000000 /*  30 BPM */
+#define VIZ_SYNTH_GRACE_US                                   \
+  300000                /* wait past pred for the real beat; \
+                           covers the 180-260 ms delivery    \
+                           hiccups seen in the log */
+#define VIZ_SYNTH_MAX 2 /* never invent more than two in a row */
+#define VIZ_LEARN_MIN 3 /* real beats before trusting the grid */
+
 static u16 be16(const u8* p) { return (u16)(((u16)p[0] << 8) | p[1]); }
 
-/* Caller holds viz_mu. Every ring flush is a place a queued beat can vanish;
- * count them so a miss can be attributed instead of guessed at. */
+/* Caller holds viz_mu. Every ring flush is a place a queued beat can
+ * vanish; count them so a miss can be attributed instead of guessed at. */
 static void flush_count_beats(void) {
   for (u32 i = r_tail; i != r_head; i = (i + 1) % VIZ_RING)
     if (ring[i].type == VIZ_T_BEAT) beat_lost++;
+}
+
+static void predictor_reset(void) {
+  viz_ibi_us = 0;
+  viz_pred_us = 0;
+  viz_last_beat_us = -1;
+  viz_synth_left = 0;
+  viz_learn = 0;
+}
+
+/* Caller holds viz_mu. Learns the tempo, re-arms the prediction and
+ * refills the interpolation budget while the grid stays consistent. */
+static void beat_track(s64 t_us, u8 amp) {
+  beat_total++;
+  if (viz_last_beat_us >= 0) {
+    s64 dt = t_us - viz_last_beat_us;
+    if (dt >= VIZ_IBI_MIN_US && dt <= VIZ_IBI_MAX_US) {
+      if (viz_ibi_us == 0) {
+        viz_ibi_us = dt;
+        viz_learn = 1;
+      } else if (dt * 100 > viz_ibi_us * 65 && dt * 100 < viz_ibi_us * 135) {
+        viz_ibi_us = (viz_ibi_us * 3 + dt) / 4;
+        if (viz_learn < VIZ_LEARN_MIN) viz_learn++;
+        viz_synth_left = VIZ_SYNTH_MAX; /* grid steady: refill budget */
+      }
+    }
+  }
+  viz_last_beat_us = t_us;
+  if (viz_ibi_us > 0 && viz_learn >= VIZ_LEARN_MIN)
+    viz_pred_us = t_us + viz_ibi_us;
+  if (t_us >= beat_us) {
+    beat_us = t_us;
+    beat_down = (u8)(amp & 1);
+  }
 }
 
 void viz_init(void) {
@@ -68,6 +121,7 @@ void viz_reset(void) {
   spec_ts = beat_flash_us = -1;
   beat_down = peak_str = 0;
   rx = dropped = late = 0;
+  predictor_reset();
   LWP_MutexUnlock(viz_mu);
 }
 
@@ -91,7 +145,8 @@ void viz_stream_start(int nb, int rm, int has_spectrum, int td) {
   n_bins = nb;
   rate_max = rm;
   downbeats = td;
-  active = 1; /* stream open even if only events requested */
+  active = 1;
+  predictor_reset();
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: stream start bins=%d rate=%d spectrum=%d downbeats=%d", nb,
              rm, has_spectrum, td);
@@ -106,6 +161,7 @@ void viz_stream_end(void) {
   memset(cur_peak, 0, sizeof cur_peak);
   cur_loud = cur_hz = cur_amp = 0;
   spec_ts = -1;
+  predictor_reset();
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: stream end");
 }
@@ -117,6 +173,7 @@ void viz_clear(void) {
   memset(cur_bins, 0, sizeof cur_bins);
   memset(cur_peak, 0, sizeof cur_peak);
   spec_ts = -1;
+  predictor_reset();
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: cleared");
 }
@@ -172,8 +229,6 @@ void viz_push(int type, s64 local_us, const u8* d, u32 len) {
     LWP_MutexUnlock(viz_mu);
     return;
   }
-  /* Only throw away frames older than the slack. Anything more recent keeps
-   * its real timestamp and is applied immediately by viz_tick(). */
   if (local_us < now_us() - VIZ_LATE_SLACK_US) {
     late++;
     if (type == VIZ_T_BEAT) beat_lost++;
@@ -202,13 +257,13 @@ void viz_tick(viz_view_t* o) {
 
   s64 late_beat_age = -1;
   u32 beat_rx_snap = 0, beat_applied_snap = 0;
+  int synth_happened = 0;
+  s64 ibi_snap = 0;
 
   LWP_MutexLock(viz_mu);
-  /* Apply EVERY due frame and keep only the future ones. Breaking at the
-   * first future frame parked due beats behind slightly-future spectrum or
-   * loudness frames - invisible in the bars, a missed one-shot beat event.
-   * In-place compaction: w <= i always, so an unread entry is never
-   * overwritten, and no scratch buffer is needed. */
+  /* Apply EVERY due frame and keep only the future ones. In-place
+   * compaction: w <= i always, so an unread entry is never overwritten,
+   * and no scratch buffer is needed. */
   u32 w = r_tail, i = r_tail;
   while (i != r_head) {
     vframe_t* f = &ring[i];
@@ -220,7 +275,7 @@ void viz_tick(viz_view_t* o) {
     }
     switch (f->type) {
       case VIZ_T_SPECTRUM: {
-        if (f->t_us >= spec_ts) { /* newest by stamp, not by arrival */
+        if (f->t_us >= spec_ts) {
           spec_ts = f->t_us;
           int n = f->n;
           if (n > VIZ_MAX_BINS) n = VIZ_MAX_BINS;
@@ -244,14 +299,9 @@ void viz_tick(viz_view_t* o) {
         cur_amp = f->amp;
         break;
       case VIZ_T_BEAT: {
-        beat_total++;
-        if (f->t_us >= beat_us) {
-          beat_us = f->t_us;
-          beat_down = (u8)(f->amp & 1);
+        beat_track(f->t_us, (u8)f->amp);
+        if (f->t_us == beat_us) { /* newest applied beat */
           s64 age = now - f->t_us;
-          /* Same rule as the slot LED: a beat delivered past half the flash
-           * window would be applied already faded. Keep the true stamp for
-           * the LED's grid, re-anchor only the visible flash. */
           beat_flash_us = (age > BEAT_FLASH_US / 2) ? now : f->t_us;
           if (age > 100000) late_beat_age = age;
         }
@@ -267,6 +317,29 @@ void viz_tick(viz_view_t* o) {
     i = (i + 1) % VIZ_RING;
   }
   r_head = w;
+
+  /* Interpolate missed beats on the learned grid. Only after the grid is
+   * established, never more than two in a row, and only once the real beat
+   * is VIZ_SYNTH_GRACE_US overdue - late deliveries (180-260 ms seen in the
+   * log) still win over the fill-in. */
+  while (active && viz_ibi_us > 0 && viz_learn >= VIZ_LEARN_MIN &&
+         viz_synth_left > 0 && viz_pred_us > 0 &&
+         now > viz_pred_us + VIZ_SYNTH_GRACE_US) {
+    s64 t = viz_pred_us;
+    beat_total++;
+    if (t >= beat_us) {
+      beat_us = t;
+      beat_down = 0;       /* never invent downbeats */
+      beat_flash_us = now; /* anchor the flash so it is visible */
+    }
+    viz_last_beat_us = t;
+    viz_pred_us = t + viz_ibi_us;
+    viz_synth_left--;
+    synth_happened = 1;
+  }
+  if (synth_happened) {
+    ibi_snap = viz_ibi_us;
+  }
 
   s64 dt = last_tick ? (now - last_tick) : 0;
   last_tick = now;
@@ -323,6 +396,14 @@ void viz_tick(viz_view_t* o) {
       log_printf("viz: beat applied %lld ms late (rx=%lu applied=%lu)",
                  (long long)(late_beat_age / 1000), (unsigned long)beat_rx_snap,
                  (unsigned long)beat_applied_snap);
+    }
+  }
+  if (synth_happened) {
+    static s64 next_synth_log_us;
+    if (now >= next_synth_log_us) {
+      next_synth_log_us = now + 5000000;
+      log_printf("viz: beat interpolated on grid (ibi=%lld ms)",
+                 (long long)(ibi_snap / 1000));
     }
   }
 }
