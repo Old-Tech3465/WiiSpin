@@ -26,9 +26,9 @@
 
 #define NET_STACK_SZ (128 * 1024)
 #define DHCP_STACK_SZ (32 * 1024)
-#define DHCP_TIMEOUT_US osd_hold_us0LL
+#define DHCP_TIMEOUT_US 20000000LL
 #define STACK_FILL 0x5A
-#define SAVE_DEBOUNCE_US osd_hold_us
+#define SAVE_DEBOUNCE_US 2000000
 
 static void* xfb;
 static GXRModeObj rmode_obj;
@@ -73,7 +73,7 @@ static int osd_kind = UI_OSD_NONE;
 static int osd_value;
 static s64 osd_until;
 static s64 osd_hold_us =
-    osd_hold_us; /* set from osd_seconds by apply_ui_settings */
+    2000000; /* set from osd_seconds by apply_ui_settings */
 
 static void osd_show(int kind, int value) {
   osd_kind = kind;
@@ -296,7 +296,7 @@ static void process_artwork(void) {
     if (ui_art_current_valid && !track_changed_pending) {
       int same_album = ui_art_album[0] && ss.meta_cur.album[0] &&
                        strcmp(ss.meta_cur.album, ui_art_album) == 0;
-      int art_predates = ui_art_current_ts < meta_ts - osd_hold_us;
+      int art_predates = ui_art_current_ts < meta_ts - 2000000;
       if (same_album || !art_predates) {
         ui_art_update_album(); /* cover belongs to this media: (re)bind */
       } else {
