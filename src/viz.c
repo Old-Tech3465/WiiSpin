@@ -20,12 +20,16 @@ static int active, n_bins = VIZ_DEF_BINS, rate_max = VIZ_RATE_MAX, downbeats;
 static u16 cur_bins[VIZ_MAX_BINS], cur_peak[VIZ_MAX_BINS];
 static u16 cur_loud, cur_hz, cur_amp;
 static s64 beat_us = -1, peak_us = -1, last_tick;
+static s64 spec_ts = -1; /* newest spectrum stamp applied */
+static s64 beat_flash_us =
+    -1 /* visible flash anchor (stale beats re-anchor) */;
 static u8 beat_down, peak_str;
 static u32 rx, dropped, late;
 
 /* Process-wide, NOT reset by viz_reset(), so the UI can diff it across
    reconnects without underflow. */
 static u32 beat_total;
+static u32 beat_rx; /* beat frames that arrived (vs beat_total applied) */
 
 #define BEAT_FLASH_US 180000
 #define PEAK_FLASH_US 120000
@@ -54,6 +58,7 @@ void viz_reset(void) {
   cur_loud = cur_hz = cur_amp = 0;
   beat_us = peak_us = -1;
   last_tick = 0;
+  spec_ts = beat_flash_us = -1;
   beat_down = peak_str = 0;
   rx = dropped = late = 0;
   LWP_MutexUnlock(viz_mu);
@@ -64,9 +69,17 @@ void viz_stream_start(int nb, int rm, int has_spectrum, int td) {
   if (nb > VIZ_MAX_BINS) nb = VIZ_MAX_BINS;
   if (rm < 1) rm = 1;
   LWP_MutexLock(viz_mu);
+  /* Music Assistant re-announces the SAME stream two or three times per
+   * track. Flushing the queue on each one discarded whatever was in flight,
+   * beats included, with no counter. Only a real parameter change resets. */
+  if (active && n_bins == nb && rate_max == rm && downbeats == td) {
+    LWP_MutexUnlock(viz_mu);
+    return;
+  }
   r_head = r_tail = 0;
   memset(cur_bins, 0, sizeof cur_bins);
   memset(cur_peak, 0, sizeof cur_peak);
+  spec_ts = -1;
   n_bins = nb;
   rate_max = rm;
   downbeats = td;
@@ -83,6 +96,7 @@ void viz_stream_end(void) {
   memset(cur_bins, 0, sizeof cur_bins);
   memset(cur_peak, 0, sizeof cur_peak);
   cur_loud = cur_hz = cur_amp = 0;
+  spec_ts = -1;
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: stream end");
 }
@@ -92,6 +106,7 @@ void viz_clear(void) {
   r_head = r_tail = 0;
   memset(cur_bins, 0, sizeof cur_bins);
   memset(cur_peak, 0, sizeof cur_peak);
+  spec_ts = -1;
   LWP_MutexUnlock(viz_mu);
   log_printf("viz: cleared");
 }
@@ -115,8 +130,10 @@ void viz_push(int type, s64 local_us, const u8* d, u32 len) {
       f.amp = be16(d);
       break;
     case VIZ_T_BEAT:
-      if (len < 1) return;
-      f.amp = d[0];
+      /* A beat with no payload is still a beat (just not a downbeat).
+       * Rejecting len==0 here dropped it before the ring, so neither the
+       * 'dropped' nor the 'late' counter ever moved. */
+      f.amp = (len >= 1) ? d[0] : 0;
       break;
     case VIZ_T_FPEAK:
       if (len < 4) return;
@@ -145,11 +162,9 @@ void viz_push(int type, s64 local_us, const u8* d, u32 len) {
     LWP_MutexUnlock(viz_mu);
     return;
   }
-  /* Only throw away frames that are older than the slack. Anything more
-   * recent - including "already past" frames from a group mix - keeps its
-   * real timestamp and is rendered immediately, because viz_tick consumes
-   * every frame whose t_us <= now. Dropping merely-stale frames here is what
-   * made the spectrum stall (vizlate climbing) in earlier builds. */
+  /* Only throw away frames older than the slack. Anything more recent -
+   * including "already past" frames from a group mix - keeps its real
+   * timestamp and is applied immediately by viz_tick(). */
   if (local_us < now_us() - VIZ_LATE_SLACK_US) {
     late++;
     LWP_MutexUnlock(viz_mu);
@@ -164,6 +179,7 @@ void viz_push(int type, s64 local_us, const u8* d, u32 len) {
   ring[r_head] = f;
   r_head = next;
   rx++;
+  if (type == VIZ_T_BEAT) beat_rx++;
   LWP_MutexUnlock(viz_mu);
 }
 
@@ -174,22 +190,42 @@ void viz_tick(viz_view_t* o) {
     return;
   }
 
+  s64 late_beat_age = -1;
+  u32 beat_rx_snap = 0, beat_applied_snap = 0;
+
   LWP_MutexLock(viz_mu);
-  while (r_tail != r_head) {
-    vframe_t* f = &ring[r_tail];
-    if (f->t_us > now) break;
+  /* Apply EVERY due frame and keep only the future ones. The old loop broke
+   * at the first future frame, so a due beat queued behind a slightly-future
+   * spectrum/loudness frame was parked until that stamp passed - invisible
+   * in the bars (they hold their value) but a missed one-shot beat event.
+   * MA interleaves five types whose stamps are not mutually ordered.
+   * In-place compaction: w <= i always, so an unread entry is never
+   * overwritten, and no scratch buffer is needed (large buffers stay off
+   * the stack). */
+  u32 w = r_tail, i = r_tail;
+  while (i != r_head) {
+    vframe_t* f = &ring[i];
+    if (f->t_us > now) {
+      if (w != i) ring[w] = *f;
+      w = (w + 1) % VIZ_RING;
+      i = (i + 1) % VIZ_RING;
+      continue;
+    }
     switch (f->type) {
       case VIZ_T_SPECTRUM: {
-        int n = f->n;
-        if (n > VIZ_MAX_BINS) n = VIZ_MAX_BINS;
-        n_bins = n;
-        for (int i = 0; i < n; i++) {
-          cur_bins[i] = f->bins[i];
-          if (f->bins[i] > cur_peak[i]) cur_peak[i] = f->bins[i];
-        }
-        for (int i = n; i < VIZ_MAX_BINS; i++) {
-          cur_bins[i] = 0;
-          cur_peak[i] = 0;
+        if (f->t_us >= spec_ts) { /* newest by stamp, not by arrival */
+          spec_ts = f->t_us;
+          int n = f->n;
+          if (n > VIZ_MAX_BINS) n = VIZ_MAX_BINS;
+          n_bins = n;
+          for (int j = 0; j < n; j++) {
+            cur_bins[j] = f->bins[j];
+            if (f->bins[j] > cur_peak[j]) cur_peak[j] = f->bins[j];
+          }
+          for (int j = n; j < VIZ_MAX_BINS; j++) {
+            cur_bins[j] = 0;
+            cur_peak[j] = 0;
+          }
         }
         break;
       }
@@ -200,27 +236,39 @@ void viz_tick(viz_view_t* o) {
         cur_hz = f->hz;
         cur_amp = f->amp;
         break;
-      case VIZ_T_BEAT:
-        beat_us = f->t_us;
-        beat_down = (u8)(f->amp & 1);
-        beat_total++; /* deterministic edge for the UI */
+      case VIZ_T_BEAT: {
+        beat_total++; /* deterministic edge for the LED */
+        if (f->t_us >= beat_us) {
+          beat_us = f->t_us;
+          beat_down = (u8)(f->amp & 1);
+          s64 age = now - f->t_us;
+          /* Same rule as the slot LED: a beat delivered past half the flash
+           * window would otherwise be applied already faded. Keep the true
+           * stamp for the LED's grid, re-anchor only the visible flash. */
+          beat_flash_us = (age > BEAT_FLASH_US / 2) ? now : f->t_us;
+          if (age > 100000) late_beat_age = age;
+        }
         break;
+      }
       case VIZ_T_PEAK:
-        peak_us = f->t_us;
-        peak_str = (u8)(f->amp & 0xFF);
+        if (f->t_us >= peak_us) {
+          peak_us = f->t_us;
+          peak_str = (u8)(f->amp & 0xFF);
+        }
         break;
     }
-    r_tail = (r_tail + 1) % VIZ_RING;
+    i = (i + 1) % VIZ_RING;
   }
+  r_head = w;
 
   s64 dt = last_tick ? (now - last_tick) : 0;
   last_tick = now;
   if (dt < 0) dt = 0;
   if (dt > 200000) dt = 200000;
   u32 fall = (u32)((65535LL * dt) / PEAK_FALL_US);
-  for (int i = 0; i < VIZ_MAX_BINS; i++) {
-    cur_peak[i] = (cur_peak[i] > fall) ? (u16)(cur_peak[i] - fall) : 0;
-    if (cur_peak[i] < cur_bins[i]) cur_peak[i] = cur_bins[i];
+  for (int j = 0; j < VIZ_MAX_BINS; j++) {
+    cur_peak[j] = (cur_peak[j] > fall) ? (u16)(cur_peak[j] - fall) : 0;
+    if (cur_peak[j] < cur_bins[j]) cur_peak[j] = cur_bins[j];
   }
 
   o->active = active;
@@ -234,8 +282,8 @@ void viz_tick(viz_view_t* o) {
   o->f_amp = cur_amp;
   o->beat = 0;
   o->downbeat = 0;
-  if (beat_us >= 0) {
-    s64 age = now - beat_us;
+  if (beat_flash_us >= 0) {
+    s64 age = now - beat_flash_us;
     if (age >= 0 && age < BEAT_FLASH_US) {
       o->beat = (u8)(255 - (age * 255) / BEAT_FLASH_US);
       o->downbeat = beat_down;
@@ -252,5 +300,20 @@ void viz_tick(viz_view_t* o) {
   o->rx = rx;
   o->dropped = dropped;
   o->late = late;
+  if (late_beat_age >= 0) {
+    beat_rx_snap = beat_rx;
+    beat_applied_snap = beat_total;
+  }
   LWP_MutexUnlock(viz_mu);
+
+  /* Outside the mutex: never do SD I/O while the net thread may want viz_mu. */
+  if (late_beat_age >= 0) {
+    static s64 next_beat_log_us;
+    if (now >= next_beat_log_us) {
+      next_beat_log_us = now + 5000000;
+      log_printf("viz: beat applied %lld ms late (rx=%lu applied=%lu)",
+                 (long long)(late_beat_age / 1000), (unsigned long)beat_rx_snap,
+                 (unsigned long)beat_applied_snap);
+    }
+  }
 }

@@ -30,6 +30,14 @@
   fade-in and tempo prediction stay on the server's beat grid. Late or
   dropped beat frames now produce a full-brightness pulse instead of a
   dim or absent one.
+- **Beat events are no longer lost in the visualizer queue.** `viz_tick()`
+  stopped at the first future-stamped frame, parking due beats behind
+  slightly-future spectrum/loudness frames; it now applies every due frame
+  and keeps only future ones. A redundant `stream/start` re-announce no
+  longer flushes the queue, and a timestamp-only beat frame is accepted
+  instead of being silently discarded. Late beats re-anchor the on-screen
+  flash the same way the slot LED does, and are logged with arrival and
+  application counts.
 
 ### Notes
 - Verified on a real Wii against Music Assistant: frame lateness dropped
