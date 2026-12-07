@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.9.1 — unreleased
+## v1.9.1 — 2026-12-07
 
 ### Fixes — visualizer & beat lighting
 - **`buffer_capacity` is advertised in bytes, as the spec defines.** It was
