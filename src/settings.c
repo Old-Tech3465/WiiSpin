@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "ui.h"
+
 /* One table drives parsing, saving and (from batch 2) the menu, so a knob is
  * defined once. names == NULL means a 0/1 toggle. Theme entries reuse the
  * existing UI_THEME_* integer values so batch 2 can hand them straight to
@@ -142,4 +144,34 @@ int settings_decay_percent(int idx) {
 int settings_osd_seconds(int idx) {
   static const int secs[OSD_COUNT] = {1, 2, 3, 5};
   return (idx >= 0 && idx < OSD_COUNT) ? secs[idx] : 2;
+}
+
+void settings_format_value(int id, int value, char* out, size_t cap) {
+  switch (id) {
+    case SET_M_THEME:
+    case SET_R_THEME:
+      snprintf(out, cap, "%s", ui_theme_name(value));
+      break;
+    case SET_LED_BRIGHTNESS:
+      snprintf(out, cap, "%d%%", settings_led_percent(value));
+      break;
+    case SET_LED_DECAY:
+      snprintf(out, cap, "%s",
+               value == LEDD_SHORT  ? "short"
+               : value == LEDD_LONG ? "long"
+                                    : "normal");
+      break;
+    case SET_OSD_SECONDS:
+      snprintf(out, cap, "%d s", settings_osd_seconds(value));
+      break;
+    case SET_VIZ_COLOR:
+      snprintf(out, cap, "%s", value ? "colour" : "plain ASCII");
+      break;
+    case SET_DISC_LIGHT:
+      snprintf(out, cap, "%s", value ? "on" : "off");
+      break;
+    default:
+      snprintf(out, cap, "?");
+      break;
+  }
 }

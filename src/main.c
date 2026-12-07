@@ -776,17 +776,6 @@ static void request_reconnect(int* manual, s64* next_try) {
   }
 }
 
-static void do_theme(int dir, char* msg, size_t cap, s64* until) {
-  int t = (ui_theme_get() + dir + UI_THEME_COUNT) % UI_THEME_COUNT;
-  ui_set_theme(t);
-  cfg.ui_theme = t;
-  cfg_save_defer();
-  ui_clear();
-  log_printf("ui theme -> %s", ui_theme_name(t));
-  snprintf(msg, cap, "Theme: %s", ui_theme_name(t));
-  *until = now_us() + osd_hold_us;
-}
-
 static void do_ui_mode(int dir, char* msg, size_t cap, s64* until) {
   int mode = (ui_mode_get() + dir + UI_MODE_COUNT) % UI_MODE_COUNT;
   if (ui_set_mode(mode) < 0) {
@@ -799,28 +788,12 @@ static void do_ui_mode(int dir, char* msg, size_t cap, s64* until) {
   cfg.ui_mode = mode;
   cfg_save_defer();
   ui_clear();
+  /* Sync the global theme to the newly-active mode's stored theme so the
+   * screen doesn't keep the previous mode's accent colour. */
+  ui_set_theme(mode == UI_MODE_MODERN ? cfg.ui.m_theme : cfg.ui.r_theme);
   log_printf("ui mode -> %s", ui_mode_name(mode));
   snprintf(msg, cap, "UI mode: %s", ui_mode_name(mode));
   *until = now_us() + osd_hold_us;
-}
-
-static void do_viz_color(char* msg, size_t cap, s64* until) {
-  cfg.viz_color = !cfg.viz_color;
-  ui_set_viz_color(cfg.viz_color);
-  cfg_save_defer();
-  snprintf(msg, cap, "Spectrum %s", cfg.viz_color ? "colour" : "plain");
-  *until = now_us() + osd_hold_us;
-}
-
-static void do_led_toggle(char* msg, size_t cap, s64* until) {
-  cfg.disc_light = !cfg.disc_light;
-  if (cfg.disc_light) disc_led_init();
-  disc_led_set_enabled(cfg.disc_light);
-  cfg_save_defer();
-  log_printf("disc LED toggled: %d", cfg.disc_light);
-  snprintf(msg, cap, "Disc LED %s%s", cfg.disc_light ? "ON" : "OFF",
-           disc_led_available() ? "" : " (no slot LED here)");
-  *until = now_us() + 3000000;
 }
 
 static void do_pair_toggle(char* msg, size_t cap, s64* until) {
@@ -1155,28 +1128,69 @@ int main(void) {
         request_reconnect(&manual, &next_try);
       }
     }
-    if (act & UI_THEME_NEXT) {
-      do_theme(1, msg, sizeof msg, &msg_until);
-      dirty = 1;
-    }
-    if (act & UI_THEME_PREV) {
-      do_theme(-1, msg, sizeof msg, &msg_until);
-      dirty = 1;
-    }
-    if (act & UI_MODE_NEXT) {
-      do_ui_mode(1, msg, sizeof msg, &msg_until);
-      dirty = 1;
-    }
-    if (act & UI_MODE_PREV) {
-      do_ui_mode(-1, msg, sizeof msg, &msg_until);
-      dirty = 1;
-    }
-    if (act & UI_VIZ_TOGGLE) {
-      do_viz_color(msg, sizeof msg, &msg_until);
-      dirty = 1;
-    }
-    if (act & UI_LED_TOGGLE) {
-      do_led_toggle(msg, sizeof msg, &msg_until);
+    if (act & UI_SETTING_ADJUST) {
+      int id, dir;
+      if (ui_setting_take(&id, &dir)) {
+        switch (id) {
+          case SET_M_THEME:
+          case SET_R_THEME: {
+            int* t = (id == SET_M_THEME) ? &cfg.ui.m_theme : &cfg.ui.r_theme;
+            *t = (*t + dir + UI_THEME_COUNT) % UI_THEME_COUNT;
+            if ((ui_mode_is_modern() && id == SET_M_THEME) ||
+                (!ui_mode_is_modern() && id == SET_R_THEME)) {
+              ui_set_theme(*t);
+              ui_clear();
+            }
+            cfg_save_defer();
+            char val[32];
+            settings_format_value(id, *t, val, sizeof val);
+            snprintf(msg, sizeof msg, "%s theme: %s",
+                     id == SET_M_THEME ? "Modern" : "Retro", val);
+            msg_until = now_us() + osd_hold_us;
+            break;
+          }
+          case SET_VIZ_COLOR:
+            cfg.viz_color = !cfg.viz_color;
+            ui_set_viz_color(cfg.viz_color);
+            cfg_save_defer();
+            char val_v[32];
+            settings_format_value(id, cfg.viz_color, val_v, sizeof val_v);
+            snprintf(msg, sizeof msg, "Spectrum %s", val_v);
+            msg_until = now_us() + osd_hold_us;
+            break;
+          case SET_DISC_LIGHT:
+            cfg.disc_light = !cfg.disc_light;
+            if (cfg.disc_light) disc_led_init();
+            disc_led_set_enabled(cfg.disc_light);
+            cfg_save_defer();
+            char val_d[32];
+            settings_format_value(id, cfg.disc_light, val_d, sizeof val_d);
+            snprintf(msg, sizeof msg, "Disc-slot LED %s", val_d);
+            msg_until = now_us() + osd_hold_us;
+            break;
+          case SET_LED_BRIGHTNESS:
+          case SET_LED_DECAY:
+          case SET_OSD_SECONDS: {
+            int* v = (id == SET_LED_BRIGHTNESS) ? &cfg.ui.led_brightness
+                     : (id == SET_LED_DECAY)    ? &cfg.ui.led_decay
+                                                : &cfg.ui.osd_seconds;
+            int max = (id == SET_LED_BRIGHTNESS) ? LEDB_COUNT
+                      : (id == SET_LED_DECAY)    ? LEDD_COUNT
+                                                 : OSD_COUNT;
+            *v = (*v + dir + max) % max;
+            apply_ui_settings();
+            cfg_save_defer();
+            char val_s[32];
+            settings_format_value(id, *v, val_s, sizeof val_s);
+            const char* name = (id == SET_LED_BRIGHTNESS) ? "LED brightness"
+                               : (id == SET_LED_DECAY)    ? "LED decay"
+                                                          : "OSD duration";
+            snprintf(msg, sizeof msg, "%s %s", name, val_s);
+            msg_until = now_us() + osd_hold_us;
+            break;
+          }
+        }
+      }
       dirty = 1;
     }
     if (act & UI_LED_TEST) {
@@ -1382,6 +1396,7 @@ int main(void) {
       view.disp_width = cfg.disp_width;
       view.disp_shift_x = cfg.disp_shift_x;
       view.disp_shift_y = cfg.disp_shift_y;
+      view.ui = &cfg.ui;
       view.allow_unpaired = cfg.allow_unpaired;
       view.auto_reconnect = cfg.auto_reconnect;
       view.pair_hold = pair_hold;

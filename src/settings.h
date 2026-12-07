@@ -46,7 +46,39 @@ typedef struct {
   int led_brightness, led_decay, led_source, osd_seconds;
 } ui_settings_t;
 
+/* Registry IDs. SET_NONE = 0 so missing designated initializers in the page
+ * tables safely fall back to "not a registry setting". IDs >= 100 are
+ * pseudo-settings for legacy config keys that haven't moved to the registry
+ * yet; main.c handles them in the same switch as the real ones. */
+enum {
+  SET_NONE = 0,
+  SET_M_THEME,
+  SET_M_BACKGROUND,
+  SET_M_PANEL,
+  SET_M_SPECTRUM,
+  SET_M_PEAK_CAPS,
+  SET_M_PEAK_FALL,
+  SET_M_SHOW_ALBUM,
+  SET_M_SHOW_INFO,
+  SET_R_THEME,
+  SET_R_SPECTRUM,
+  SET_R_SHOW_LEVEL,
+  SET_R_SHOW_BEAT,
+  SET_R_SHOW_ALBUM,
+  SET_LED_BRIGHTNESS,
+  SET_LED_DECAY,
+  SET_LED_SOURCE,
+  SET_OSD_SECONDS,
+  SET_VIZ_COLOR = 100,
+  SET_DISC_LIGHT = 101,
+  SET_COUNT = 102
+};
+
 void settings_defaults(ui_settings_t* s);
+/* Format the human-readable value for any registry or pseudo-setting. Used by
+ * both the menu row formatters and the OSD chip so a knob's text can never
+ * disagree between the two. */
+void settings_format_value(int id, int value, char* out, size_t cap);
 int settings_try_parse(const char* k, const char* v, ui_settings_t* s);
 void settings_finalize_load(ui_settings_t* s, int legacy_theme,
                             int legacy_viz_color);

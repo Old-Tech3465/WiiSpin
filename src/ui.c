@@ -683,10 +683,11 @@ typedef struct {
   const char* label; /* static text, and the name used in refusals */
   u8 kind;           /* MI_INFO / MI_ACTION / MI_VALUE / MI_PAGE */
   u8 target;         /* MI_PAGE only: page id to open */
-  u32 action;        /* MI_ACTION: UI_* bit raised on A */
-  u32 minus, plus;   /* MI_VALUE: UI_* bits for the - / + steppers */
-  menu_act_fn act;   /* overrides action/minus/plus when set */
-  menu_fmt_fn fmt;   /* live value text; NULL prints label */
+  int setting_id; /* MI_VALUE: registry id for UI_SETTING_ADJUST, or SET_NONE */
+  u32 action;     /* MI_ACTION: UI_* bit raised on A */
+  u32 minus, plus; /* MI_VALUE: UI_* bits for the - / + steppers (legacy) */
+  menu_act_fn act; /* overrides action/minus/plus when set */
+  menu_fmt_fn fmt; /* live value text; NULL prints label */
 } menu_item_t;
 
 typedef struct {
@@ -918,17 +919,41 @@ static void fmt_app_mode(char* out, size_t cap, const ui_view_t* v) {
   (void)v;
   snprintf(out, cap, "UI mode      %s", ui_mode_name(ui_mode));
 }
-static void fmt_app_theme(char* out, size_t cap, const ui_view_t* v) {
-  (void)v;
-  snprintf(out, cap, "Colour theme %s", ui_theme_name(theme));
+static void fmt_app_m_theme(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_THEME, v->ui->m_theme, val, sizeof val);
+  snprintf(out, cap, "Modern theme %s", val);
+}
+static void fmt_app_r_theme(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_R_THEME, v->ui->r_theme, val, sizeof val);
+  snprintf(out, cap, "Retro theme %s", val);
 }
 static void fmt_app_viz(char* out, size_t cap, const ui_view_t* v) {
-  (void)v;
-  snprintf(out, cap, "Spectrum     %s", viz_color ? "colour" : "plain ASCII");
+  char val[32];
+  settings_format_value(SET_VIZ_COLOR, v->viz_color, val, sizeof val);
+  snprintf(out, cap, "Spectrum %s", val);
 }
 static void fmt_app_led(char* out, size_t cap, const ui_view_t* v) {
-  (void)v;
-  snprintf(out, cap, "Disc-slot LED %s", led_state());
+  char val[32];
+  settings_format_value(SET_DISC_LIGHT, v->disc_light, val, sizeof val);
+  snprintf(out, cap, "Disc-slot LED %s", val);
+}
+static void fmt_app_led_bright(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_LED_BRIGHTNESS, v->ui->led_brightness, val,
+                        sizeof val);
+  snprintf(out, cap, "LED brightness %s", val);
+}
+static void fmt_app_led_decay(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_LED_DECAY, v->ui->led_decay, val, sizeof val);
+  snprintf(out, cap, "LED decay %s", val);
+}
+static void fmt_app_osd(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_OSD_SECONDS, v->ui->osd_seconds, val, sizeof val);
+  snprintf(out, cap, "OSD duration %s", val);
 }
 static void fmt_app_sleep(char* out, size_t cap, const ui_view_t* v) {
   if (v->screen_sleep_min == 0)
@@ -1075,40 +1100,45 @@ static const menu_item_t appearance_items[] = {
      .kind = MI_ACTION,
      .action = UI_MODE_NEXT,
      .fmt = fmt_app_mode},
-    {.label = "Colour theme",
+    {.label = "Modern theme",
      .kind = MI_VALUE,
-     .minus = UI_THEME_PREV,
-     .plus = UI_THEME_NEXT,
-     .fmt = fmt_app_theme},
+     .setting_id = SET_M_THEME,
+     .fmt = fmt_app_m_theme},
+    {.label = "Retro theme",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_THEME,
+     .fmt = fmt_app_r_theme},
     {.label = "Spectrum",
-     .kind = MI_ACTION,
-     .action = UI_VIZ_TOGGLE,
+     .kind = MI_VALUE,
+     .setting_id = SET_VIZ_COLOR,
      .fmt = fmt_app_viz},
     {.label = "Disc-slot LED",
-     .kind = MI_ACTION,
-     .action = UI_LED_TOGGLE,
-     .fmt = fmt_app_led},
-    {.label = "Screen sleep",
      .kind = MI_VALUE,
-     .minus = UI_SLEEP_DOWN,
-     .plus = UI_SLEEP_UP,
-     .fmt = fmt_app_sleep},
-    {.label = "LED self-test (4 x 1 s on/off)",
-     .kind = MI_ACTION,
-     .action = UI_LED_TEST},
-    {.label = "Screen calibration",
-     .kind = MI_ACTION,
-     .action = UI_CALIBRATE,
-     .fmt = fmt_app_cal},
-};
-static const menu_item_t diag_items[] = {
-    {.label = "Audio", .kind = MI_INFO, .fmt = fmt_diag_audio},
-    {.label = "Gaps", .kind = MI_INFO, .fmt = fmt_diag_gaps},
-    {.label = "Viz", .kind = MI_INFO, .fmt = fmt_diag_viz},
-    {.label = "Heap", .kind = MI_INFO, .fmt = fmt_diag_heap},
-    {.label = "Net stack", .kind = MI_INFO, .fmt = fmt_diag_stack},
-    {.label = "Write stats to log.txt", .kind = MI_ACTION, .action = UI_STATS},
-};
+     .setting_id = SET_DISC_LIGHT,
+     .fmt = fmt_app_led},
+    {.label = "LED brightness",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_BRIGHTNESS,
+     .fmt = fmt_app_led_bright},
+    {.label = "LED decay",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_DECAY,
+     .fmt = fmt_app_led_decay},
+    {.label = "OSD duration",
+     .kind = MI_VALUE,
+     .setting_id = SET_OSD_SECONDS,
+     .fmt = fmt_app_osd},
+    {.label = "Screen sleep",
+     static const menu_item_t diag_items[] = {
+         {.label = "Audio", .kind = MI_INFO, .fmt = fmt_diag_audio},
+         {.label = "Gaps", .kind = MI_INFO, .fmt = fmt_diag_gaps},
+         {.label = "Viz", .kind = MI_INFO, .fmt = fmt_diag_viz},
+         {.label = "Heap", .kind = MI_INFO, .fmt = fmt_diag_heap},
+         {.label = "Net stack", .kind = MI_INFO, .fmt = fmt_diag_stack},
+         {.label = "Write stats to log.txt",
+          .kind = MI_ACTION,
+          .action = UI_STATS},
+     };
 
 static const menu_page_t menu_pages[PAGE_COUNT] = {
     [PAGE_ROOT] = {"SETUP", root_items, (int)ARRAY_SIZE(root_items)},
@@ -1133,12 +1163,20 @@ static void menu_item_text(const menu_item_t* it, const ui_view_t* v, char* out,
 static int row_is_value(int p, int i) {
   return menu_pages[p].items[i].kind == MI_VALUE;
 }
+static int pending_setting_id = -1;
+static int pending_setting_dir = 0;
+
 /* dir: 0 = A press, -1 / +1 = stepper or Left/Right. */
 static u32 menu_dispatch(int row, const sendspin_t* ss, int dir) {
   const menu_item_t* it = &menu_pages[page].items[row];
   if (it->kind == MI_VALUE) {
     if (!dir) return UI_DIRTY;
     if (it->act) return it->act(ss, dir);
+    if (it->setting_id > SET_NONE) {
+      pending_setting_id = it->setting_id;
+      pending_setting_dir = dir;
+      return UI_SETTING_ADJUST | UI_DIRTY;
+    }
     return dir < 0 ? it->minus : it->plus;
   }
   if (it->kind == MI_ACTION) {
@@ -2727,6 +2765,14 @@ const char* ui_unavailable_take(void) {
   unavailable_label = NULL;
   return label;
 }
+int ui_setting_take(int* id, int* dir) {
+  if (pending_setting_id <= SET_NONE || !id || !dir) return 0;
+  *id = pending_setting_id;
+  *dir = pending_setting_dir;
+  pending_setting_id = -1;
+  return 1;
+}
+
 int ui_controller_take(int* command, int* argument) {
   if (!pending_controller_command || !command || !argument) return 0;
   *command = pending_controller_command;
