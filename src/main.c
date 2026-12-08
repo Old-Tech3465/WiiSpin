@@ -1089,6 +1089,7 @@ int main(void) {
         screen_sleeping = 0;
         ui_clear();
         dirty = 1;
+        down = 0; /* the press that wakes the screen only wakes it */
       }
     }
     WPADData* wpad = WPAD_Data(0);

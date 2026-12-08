@@ -154,7 +154,12 @@ enum {
   PAGE_PLAYBACK,
   PAGE_PAIRING,
   PAGE_AUDIO,
-  PAGE_APPEARANCE,
+  PAGE_APPEARANCE, /* routing sentinel: resolves to the active mode's page */
+  PAGE_APP_MODERN,
+  PAGE_APP_RETRO,
+  PAGE_APP_BG,
+  PAGE_APP_CARD,
+  PAGE_APP_SPEC,
   PAGE_DIAG,
   PAGE_COUNT
 };
@@ -701,6 +706,7 @@ typedef struct {
   const char* title;
   const menu_item_t* items;
   int count;
+  u8 parent; /* B returns here; PAGE_ROOT's parent closes the menu */
 } menu_page_t;
 
 /* Send a controller command if the server allows it; otherwise refuse by
@@ -1153,47 +1159,56 @@ static const menu_item_t audio_items[] = {
     {.label = "Clock", .kind = MI_INFO, .fmt = fmt_aud_clock},
 };
 
-static const menu_item_t appearance_items[] = {
+static const menu_item_t app_modern_items[] = {
     {.label = "UI mode",
      .kind = MI_ACTION,
      .action = UI_MODE_NEXT,
      .fmt = fmt_app_mode},
-    {.label = "Modern theme",
+    {.label = "Colour theme",
      .kind = MI_VALUE,
      .setting_id = SET_M_THEME,
      .fmt = fmt_app_m_theme},
-    {.label = "Retro theme",
+    {.label = "Background & panel", .kind = MI_PAGE, .target = PAGE_APP_BG},
+    {.label = "Now Playing card", .kind = MI_PAGE, .target = PAGE_APP_CARD},
+    {.label = "Spectrum", .kind = MI_PAGE, .target = PAGE_APP_SPEC},
+    {.label = "Disc-slot LED",
+     .kind = MI_VALUE,
+     .setting_id = SET_DISC_LIGHT,
+     .fmt = fmt_app_led},
+    {.label = "LED brightness",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_BRIGHTNESS,
+     .fmt = fmt_app_led_bright},
+    {.label = "LED decay",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_DECAY,
+     .fmt = fmt_app_led_decay},
+    {.label = "OSD duration",
+     .kind = MI_VALUE,
+     .setting_id = SET_OSD_SECONDS,
+     .fmt = fmt_app_osd},
+    {.label = "Screen sleep",
+     .kind = MI_VALUE,
+     .minus = UI_SLEEP_DOWN,
+     .plus = UI_SLEEP_UP,
+     .fmt = fmt_app_sleep},
+    {.label = "LED self-test (4 x 1 s on/off)",
+     .kind = MI_ACTION,
+     .action = UI_LED_TEST},
+    {.label = "Screen calibration",
+     .kind = MI_ACTION,
+     .action = UI_CALIBRATE,
+     .fmt = fmt_app_cal},
+};
+static const menu_item_t app_retro_items[] = {
+    {.label = "UI mode",
+     .kind = MI_ACTION,
+     .action = UI_MODE_NEXT,
+     .fmt = fmt_app_mode},
+    {.label = "Colour theme",
      .kind = MI_VALUE,
      .setting_id = SET_R_THEME,
      .fmt = fmt_app_r_theme},
-    {.label = "Modern spectrum",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_SPECTRUM,
-     .fmt = fmt_app_m_spec},
-    {.label = "Background",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_BACKGROUND,
-     .fmt = fmt_app_m_bg},
-    {.label = "Panel opacity",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_PANEL,
-     .fmt = fmt_app_m_panel},
-    {.label = "Peak caps",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_PEAK_CAPS,
-     .fmt = fmt_app_m_peakkcaps},
-    {.label = "Peak fall speed",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_PEAK_FALL,
-     .fmt = fmt_app_m_peakfall},
-    {.label = "Artist row",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_SHOW_INFO,
-     .fmt = fmt_app_m_show_info},
-    {.label = "Album row",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_SHOW_ALBUM,
-     .fmt = fmt_app_m_show_album},
     {.label = "Retro spectrum",
      .kind = MI_VALUE,
      .setting_id = SET_VIZ_COLOR,
@@ -1234,12 +1249,41 @@ static const menu_item_t appearance_items[] = {
     {.label = "LED self-test (4 x 1 s on/off)",
      .kind = MI_ACTION,
      .action = UI_LED_TEST},
-    {.label = "Screen calibration",
-     .kind = MI_ACTION,
-     .action = UI_CALIBRATE,
-     .fmt = fmt_app_cal},
 };
-
+static const menu_item_t app_bg_items[] = {
+    {.label = "Background",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_BACKGROUND,
+     .fmt = fmt_app_m_bg},
+    {.label = "Panel opacity",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PANEL,
+     .fmt = fmt_app_m_panel},
+};
+static const menu_item_t app_card_items[] = {
+    {.label = "Artist row",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SHOW_INFO,
+     .fmt = fmt_app_m_show_info},
+    {.label = "Album row",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SHOW_ALBUM,
+     .fmt = fmt_app_m_show_album},
+};
+static const menu_item_t app_spec_items[] = {
+    {.label = "Spectrum style",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SPECTRUM,
+     .fmt = fmt_app_m_spec},
+    {.label = "Peak caps",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PEAK_CAPS,
+     .fmt = fmt_app_m_peakkcaps},
+    {.label = "Peak fall speed",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PEAK_FALL,
+     .fmt = fmt_app_m_peakfall},
+};
 static const menu_item_t diag_items[] = {
     {.label = "Audio", .kind = MI_INFO, .fmt = fmt_diag_audio},
     {.label = "Gaps", .kind = MI_INFO, .fmt = fmt_diag_gaps},
@@ -1257,8 +1301,18 @@ static const menu_page_t menu_pages[PAGE_COUNT] = {
                        (int)ARRAY_SIZE(playback_items)},
     [PAGE_PAIRING] = {"PAIRING", pairing_items, (int)ARRAY_SIZE(pairing_items)},
     [PAGE_AUDIO] = {"AUDIO & SYNC", audio_items, (int)ARRAY_SIZE(audio_items)},
-    [PAGE_APPEARANCE] = {"APPEARANCE", appearance_items,
-                         (int)ARRAY_SIZE(appearance_items)},
+    [PAGE_APPEARANCE] = {"APPEARANCE", app_modern_items,
+                         (int)ARRAY_SIZE(app_modern_items)},
+    [PAGE_APP_MODERN] = {"APPEARANCE  //  MODERN", app_modern_items,
+                         (int)ARRAY_SIZE(app_modern_items)},
+    [PAGE_APP_RETRO] = {"APPEARANCE  //  RETRO", app_retro_items,
+                        (int)ARRAY_SIZE(app_retro_items)},
+    [PAGE_APP_BG] = {"BACKGROUND & PANEL", app_bg_items,
+                     (int)ARRAY_SIZE(app_bg_items), PAGE_APP_MODERN},
+    [PAGE_APP_CARD] = {"NOW PLAYING CARD", app_card_items,
+                       (int)ARRAY_SIZE(app_card_items), PAGE_APP_MODERN},
+    [PAGE_APP_SPEC] = {"SPECTRUM", app_spec_items,
+                       (int)ARRAY_SIZE(app_spec_items), PAGE_APP_MODERN},
     [PAGE_DIAG] = {"DIAGNOSTICS", diag_items, (int)ARRAY_SIZE(diag_items)},
 };
 
@@ -1306,6 +1360,13 @@ static void menu_ensure_visible(void) {
   if (sel >= menu_top + vis) menu_top = sel - vis + 1;
   if (menu_top > n - vis) menu_top = n - vis;
   if (menu_top < 0) menu_top = 0;
+}
+/* Appearance opens on the page that matches the active UI mode, so each mode
+ * only ever shows its own options. */
+static int resolve_page(int p) {
+  if (p == PAGE_APPEARANCE)
+    return ui_mode_is_modern() ? PAGE_APP_MODERN : PAGE_APP_RETRO;
+  return p;
 }
 
 /* ---- player transport slots --------------------------------------------
@@ -1530,7 +1591,8 @@ static void draw_menu(const ui_view_t* v) {
       box_row(r_info1, MUT, "  Uses controller@v1 when active and supported.");
     if (r_info2 > last && r_info2 <= content_last)
       box_row(r_info2, MUT, "  Left/Right adjusts seek and group volume.");
-  } else if (page == PAGE_APPEARANCE) {
+  } else if (page == PAGE_APPEARANCE || page == PAGE_APP_MODERN ||
+             page == PAGE_APP_RETRO) {
     if (r_info1 > last && r_info1 <= content_last)
       box_row(r_info1, MUT,
               "  Themes: green, amber, blue, mono, cyan, purple, rose.");
@@ -2895,7 +2957,7 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t* ss,
         menu_open = 0;
         dash_focus = SLOT_MENU;
       } else {
-        page = PAGE_ROOT;
+        page = resolve_page(menu_pages[page].parent);
         sel = 0;
         menu_top = 0;
       }
@@ -2929,7 +2991,7 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t* ss,
         a |= UI_DIRTY;
       }
       if (it->kind == MI_PAGE) {
-        page = it->target;
+        page = resolve_page(it->target);
         sel = 0;
         menu_top = 0;
         return a | UI_DIRTY;
@@ -2955,7 +3017,7 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t* ss,
       menu_open = 0;
       dash_focus = SLOT_MENU;
     } else {
-      page = PAGE_ROOT;
+      page = resolve_page(menu_pages[page].parent);
       sel = 0;
       menu_top = 0;
     }
@@ -2969,7 +3031,7 @@ u32 ui_input(u32 down, u32 held, u32 code_packed, const sendspin_t* ss,
   if (down & WPAD_BUTTON_A) {
     const menu_item_t* it = &pg->items[sel];
     if (it->kind == MI_PAGE) {
-      page = it->target;
+      page = resolve_page(it->target);
       sel = 0;
       menu_top = 0;
       return a | UI_DIRTY;
