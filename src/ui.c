@@ -1369,6 +1369,26 @@ static int resolve_page(int p) {
   return p;
 }
 
+static int resolve_page(int p) {
+  if (p == PAGE_APPEARANCE)
+    return ui_mode_is_modern() ? PAGE_APP_MODERN : PAGE_APP_RETRO;
+  return p;
+}
+
+/* The UI mode changed under us. If an appearance page is open, re-resolve it
+ * so its rows match the newly-active mode, instead of making the operator back
+ * out and re-enter. Modern-only sub-pages collapse to the mode's top page. */
+void ui_retheme_menu(void) {
+  if (!menu_open) return;
+  if (page == PAGE_APPEARANCE || page == PAGE_APP_MODERN ||
+      page == PAGE_APP_RETRO || page == PAGE_APP_BG || page == PAGE_APP_CARD ||
+      page == PAGE_APP_SPEC) {
+    page = resolve_page(PAGE_APPEARANCE);
+    sel = 0;
+    menu_top = 0;
+  }
+}
+
 /* ---- player transport slots --------------------------------------------
  * One resolver for draw, pointer and d-pad. A slot exists only when the
  * server advertises its commands, so a small capability mask collapses the
@@ -2412,6 +2432,7 @@ static void draw_menu_gx(const ui_view_t* v) {
     const menu_item_t* it = &pg->items[row];
     int y = MENU_ROW_Y0 + i * MENU_ROW_H;
     int value = it->kind == MI_VALUE;
+    int is_page = it->kind == MI_PAGE;
     menu_item_text(it, v, text, sizeof text);
     int hovered = v->pointer_valid && menu_row_at(px, py, vis) == i;
     int selected = show_sel && row == sel;
@@ -2422,7 +2443,7 @@ static void draw_menu_gx(const ui_view_t* v) {
                     hovered ? 0x315A47B8 : 0x315A4778);
       gx_round_rect(25, y + 3, 3, 15, 1, accent);
     }
-    int text_max = value ? (MENU_STEP_MX - 12 - 36) : 565;
+    int text_max = value ? (MENU_STEP_MX - 12 - 36) : (is_page ? 530 : 565);
     gx_text_limited(36, y, 20, (hovered || selected) ? 0xFFFFFFFF : 0xC6D0DAFF,
                     text, text_max);
     if (value) {
@@ -2432,6 +2453,11 @@ static void draw_menu_gx(const ui_view_t* v) {
           v->pointer_valid && in_menu_step(px, py, MENU_STEP_PX, y);
       draw_step_gx(MENU_STEP_MX, y - 2, "-", minus_hover, accent);
       draw_step_gx(MENU_STEP_PX, y - 2, "+", plus_hover, accent);
+    } else if (is_page) {
+      /* Subcategory affordance: a chevron marks rows that open another page,
+       * so they no longer read as plain toggles. */
+      gx_arrow_right(MENU_ROW_X + MENU_ROW_W - 20, y + 10,
+                     (hovered || selected) ? accent : 0x8FA3B4FF);
     }
   }
   draw_menu_scrollbar(n, vis, accent);
