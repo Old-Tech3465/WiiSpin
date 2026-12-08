@@ -34,7 +34,7 @@ enum { LEDD_SHORT, LEDD_NORMAL, LEDD_LONG, LEDD_COUNT };
 enum { LEDS_BEAT, LEDS_PEAK, LEDS_COUNT };
 enum { OSD_1S, OSD_2S, OSD_3S, OSD_5S, OSD_COUNT };
 
-#define SETTINGS_THEME_COUNT 7 /* must match UI_THEME_COUNT */
+#define SETTINGS_THEME_COUNT 8 /* must match UI_THEME_COUNT */
 
 typedef struct {
   /* Modern  (modern_* keys) */

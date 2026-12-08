@@ -2,22 +2,72 @@
 
 ## v1.10.0 — unreleased
 
-### Added
-- **Appearance settings framework.** One registry describes every UI knob and
-  drives `config.txt`, so per-mode appearance and presets can be added without
-  hand-editing the parser. All values default to the existing look.
-- **Disc LED brightness** (`led_brightness` = 25/50/75/100) caps the PWM duty
-  so the slot LED can be dimmed for night listening. The fade-in and beat grid
-  are unchanged, so the pulse still lands on the beat.
-- **Disc LED decay length** (`led_decay` = short/normal/long) scales the
-  fade-out after each beat.
-- **OSD duration** (`osd_seconds` = 1/2/3/5) sets how long volume/mute/delay
-  feedback stays up, in both Modern and Retro.
+### Appearance settings
+- **One registry drives every knob.** A single table in `settings.c` describes
+  each option's config key, storage, values and default, and generates the
+  `config.txt` parser, the writer, the menu row and the value text. Adding an
+  option is one table entry instead of four hand-edited places, and a knob's
+  menu label and its OSD chip can no longer disagree.
+- **Modern and Retro keep independent appearance blocks** (`modern_*`,
+  `retro_*`), seeded on first load from the previous `ui_theme` / `viz_color`
+  so an upgraded config looks exactly as it did before. Each mode remembers
+  its own accent colour.
+- **Appearance shows only the active mode's options.** Entering it resolves to
+  a Modern or Retro page, and the crowded Modern list is split into
+  **Background & panel**, **Now Playing card** and **Spectrum** sub-pages.
+- **B steps back one level.** Pages carry a parent, so a sub-page returns to
+  Appearance instead of jumping all the way to Setup.
+- **Page rows are marked with a chevron** in the Modern menu, so "opens a
+  page" no longer reads as "toggles a value". Value rows keep their `-` / `+`.
+- **The page path lives in the top bar** (`WIISPIN // APPEARANCE // SPECTRUM`).
+  The separate title line is gone, which gives one more visible row.
+
+### Modern interface
+- **Spectrum styles** (`modern_spectrum`): `bars`, `mirrored`, `fat`, `dots`,
+  `peaks`, `off`. Every style draws inside the existing spectrum rect, so the
+  one-layout-grid rule still holds.
+- **Peak caps** (`modern_peak_caps`) and **peak fall speed**
+  (`modern_peak_fall` = `slow` / `normal` / `fast`).
+- **Panel opacity** (`modern_panel` = `light` / `normal` / `heavy`). `normal`
+  is the long-standing glass depth, so the default look is unchanged.
+- **Background** (`modern_background` = `art_blur` / `art_dim` / `solid` /
+  `off`), drawn as a full-screen layer over the existing blurred-art pass so
+  the GX artwork pipeline is untouched.
+- **Artist row** and **Album row** can be hidden from the Now Playing card.
+
+### Retro interface
+- **Level row**, **beat indicator** and **album row** can each be hidden.
+- Spectrum colour is unchanged (`viz_color`), now labelled *Retro spectrum*.
+
+### Lighting & feedback
+- **Disc LED brightness** (`led_brightness` = 25 / 50 / 75 / 100) caps the
+  software-PWM duty for night listening. The fade-in and tempo prediction are
+  untouched, so the pulse still peaks on the beat, and the self-test stays at
+  full brightness as a wiring check.
+- **Disc LED decay length** (`led_decay` = `short` / `normal` / `long`) scales
+  the fade-out after each beat.
+- **OSD duration** (`osd_seconds` = 1 / 2 / 3 / 5) replaces the hardcoded 2 s
+  for volume/mute/delay feedback, in both Modern and Retro.
+
+### Fixes
+- **A button pressed to wake the screen no longer acts.** Waking from screen
+  sleep consumed the same press as a command, so checking what was playing
+  could pause it. The wake press now only wakes; the next press acts normally.
+- **Changing UI mode inside Appearance swaps the page immediately**, instead
+  of leaving the previous mode's rows on screen until you backed out and
+  re-entered.
 
 ### Notes
-- Editable in `config.txt` today; the on-screen rows land in the next batch.
-- Modern and Retro keep independent appearance blocks (`modern_*`, `retro_*`),
-  seeded from the previous `ui_theme` / `viz_color` on first load.
+- Every value defaults to the pre-1.10.0 look, and all of it is reachable from
+  the couch — no text-file editing needed.
+- Four dedicated action bits (`UI_THEME_NEXT/PREV`, `UI_VIZ_TOGGLE`,
+  `UI_LED_TOGGLE`) were retired. Value rows now travel through a single
+  `UI_SETTING_ADJUST` bit plus `ui_setting_take()`, mirroring the existing
+  controller-command path, so new options need no new bit.
+- Stored but **not yet wired**: `led_source` (beat vs peak) and the richer
+  `retro_spectrum` charsets (`blocks`, `peaks`, `off`). They round-trip through
+  `config.txt` but have no effect this version.
+- Presets and a screensaver are planned follow-ups, not part of this release.
 
 ## v1.9.1 — 2026-12-07
 

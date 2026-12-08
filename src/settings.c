@@ -12,7 +12,7 @@
  * ui_set_theme(); migration seeds them from the legacy ui_theme below. */
 
 static const char* const theme_names[SETTINGS_THEME_COUNT] = {
-    "green", "amber", "blue", "mono", "cyan", "purple", "rose"};
+    "green", "amber", "blue", "mono", "cyan", "purple", "rose", "auto"};
 static const char* const bg_names[] = {"art_blur", "art_dim", "solid", "off"};
 static const char* const panel_names[] = {"light", "normal", "heavy"};
 static const char* const mspec_names[] = {"bars", "mirrored", "fat",

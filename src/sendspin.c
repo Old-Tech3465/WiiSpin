@@ -461,6 +461,92 @@ static void apply_output_delay(sendspin_t* ss, int d, const char* src) {
   if (ss->player_active) send_state(ss, ss->clock_synced);
 }
 
+/* [R,G,B] 0-255 -> 0xRRGGBBAA. Returns 0 and clears ok on anything malformed;
+ * colour is decorative, so a bad palette is ignored rather than fatal. */
+static u32 rgb_of(const cJSON* a, int* ok) {
+  *ok = 0;
+  if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) != 3) return 0;
+  u32 v = 0;
+  for (int i = 0; i < 3; i++) {
+    const cJSON* n = cJSON_GetArrayItem(a, i);
+    if (!cJSON_IsNumber(n)) return 0;
+    int c = (int)n->valuedouble;
+    if (c < 0 || c > 255) return 0;
+    v = (v << 8) | (u32)c;
+  }
+  *ok = 1;
+  return (v << 8) | 0xFFu;
+}
+
+static void handle_color(sendspin_t* ss, const cJSON* p) {
+  const cJSON* c = cJSON_GetObjectItem(p, "color");
+  if (!c || !ss->color_role) return;
+  s64 ts = 0, local;
+  if (!jnum_read(c, "timestamp", &ts)) {
+    log_printf("color: state without timestamp, ignored");
+    return;
+  }
+  if (!client_time_checked(&ss->tf, ts, &local)) {
+    log_printf("color: timestamp outside horizon, ignored");
+    return;
+  }
+  color_t nc;
+  memset(&nc, 0, sizeof nc);
+  int ok;
+  u32 v;
+  v = rgb_of(cJSON_GetObjectItem(c, "background_dark"), &ok);
+  if (ok) {
+    nc.bg_dark = v;
+    nc.have |= SS_COL_BG_DARK;
+  }
+  v = rgb_of(cJSON_GetObjectItem(c, "background_light"), &ok);
+  if (ok) {
+    nc.bg_light = v;
+    nc.have |= SS_COL_BG_LIGHT;
+  }
+  v = rgb_of(cJSON_GetObjectItem(c, "primary"), &ok);
+  if (ok) {
+    nc.primary = v;
+    nc.have |= SS_COL_PRIMARY;
+  }
+  v = rgb_of(cJSON_GetObjectItem(c, "accent"), &ok);
+  if (ok) {
+    nc.accent = v;
+    nc.have |= SS_COL_ACCENT;
+  }
+  v = rgb_of(cJSON_GetObjectItem(c, "on_dark"), &ok);
+  if (ok) {
+    nc.on_dark = v;
+    nc.have |= SS_COL_ON_DARK;
+  }
+  v = rgb_of(cJSON_GetObjectItem(c, "on_light"), &ok);
+  if (ok) {
+    nc.on_light = v;
+    nc.have |= SS_COL_ON_LIGHT;
+  }
+  nc.local_ts_us = local;
+  nc.valid = 1;
+  if (local <= now_us()) {
+    ss->color_cur = nc;
+    memset(&ss->color_pend, 0, sizeof ss->color_pend);
+    ss->color_seq++;
+    log_printf("color: applied accent=%08lX have=%02lX",
+               (unsigned long)nc.accent, (unsigned long)nc.have);
+  } else {
+    ss->color_pend = nc;
+    log_printf("color: scheduled in %lld ms",
+               (long long)((local - now_us()) / 1000));
+  }
+}
+
+void sendspin_color_tick(sendspin_t* ss) {
+  if (!ss->color_pend.valid || now_us() < ss->color_pend.local_ts_us) return;
+  ss->color_cur = ss->color_pend;
+  memset(&ss->color_pend, 0, sizeof ss->color_pend);
+  ss->color_seq++;
+  log_printf("color: applied scheduled palette");
+}
+
 static void handle_command(sendspin_t* ss, const cJSON* p) {
   const cJSON* pc = cJSON_GetObjectItem(p, "player");
   if (!pc) return;
@@ -660,6 +746,13 @@ static void handle_activate(sendspin_t* ss, const cJSON* p) {
   int viz = roles_has(ss->roles, "visualizer@v1");
   int controller = roles_has(ss->roles, "controller@v1");
   int artwork = roles_has(ss->roles, "artwork@v1");
+  int color = roles_has(ss->roles, "color@v1");
+  ss->color_role = color;
+  if (!color) {
+    memset(&ss->color_cur, 0, sizeof ss->color_cur);
+    memset(&ss->color_pend, 0, sizeof ss->color_pend);
+    ss->color_seq++;
+  }
 
   const cJSON* pi = cJSON_GetObjectItem(p, "pairing");
   if (pairing) {
@@ -1203,6 +1296,7 @@ static void handle_app(sendspin_t* ss, const u8* buf, u32 len) {
       cJSON_AddItemToArray(roles, cJSON_CreateString("visualizer@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("controller@v1"));
       cJSON_AddItemToArray(roles, cJSON_CreateString("artwork@v1"));
+      cJSON_AddItemToArray(roles, cJSON_CreateString("color@v1"));
       cJSON* sup = cJSON_AddObjectToObject(h, "player@v1_support");
       cJSON* fmts = cJSON_AddArrayToObject(sup, "supported_formats");
       for (int ch = 2; ch >= 1; ch--) {

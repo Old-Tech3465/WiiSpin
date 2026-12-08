@@ -52,6 +52,7 @@ static int ui_art_current_valid, ui_art_pending_valid, ui_art_clear_pending;
 static int ui_art_role_seen;
 static s64 ui_art_current_ts, ui_art_pending_ts, ui_art_clear_ts;
 static u32 ui_art_cancel_seq, ui_art_clear_seq;
+static u32 color_seen;
 
 /* Main-thread identity saves are deferred until the network thread is down.
  * The network thread owns identity mutations while connected. config is
@@ -1420,6 +1421,11 @@ int main(void) {
       log_printf("display: sleeping after %d minutes of inactivity",
                  cfg.screen_sleep_min);
     }
+    sendspin_color_tick(&ss);
+    if (ss.color_seq != color_seen) {
+      color_seen = ss.color_seq;
+      ui_set_palette(ss.color_cur.valid ? &ss.color_cur : NULL);
+    }
     process_artwork();
     log_pump();
     /* Consume viz every frame: beat edges reach the LED within one field
@@ -1510,7 +1516,7 @@ int main(void) {
         log_printf(
             "HB st=%d rx=%lu L=%lu A=%lu O=%lu C=%lu q=%lu late=%lu gap=%lu "
             "und=%lu dma=%lu heap=%lu stk=%lu dly=%d viz=%lu vizlate=%lu "
-            "led=%d/%d pair=%d/%d art=%d/%d beat=%lu/%lu/%lu",
+            "led=%d/%d pair=%d/%d art=%d/%d beat=%lu/%lu/%lu col=%d/%d",
             ss.state, (unsigned long)ss.rx_chunks, (unsigned long)ss.drop_late,
             (unsigned long)ss.drop_ahead, (unsigned long)ss.drop_order,
             (unsigned long)ss.drop_cap, (unsigned long)as.queued_bytes,
@@ -1520,7 +1526,8 @@ int main(void) {
             (unsigned long)vv.rx, (unsigned long)vv.late, disc_led_available(),
             disc_led_enabled(), ss.pair.ui_window, ss.pair.ui_state,
             ui_gx_art_ready(), ss.artwork_role, (unsigned long)vv.beat_rx,
-            (unsigned long)vv.beat_count, (unsigned long)vv.beat_lost);
+            (unsigned long)vv.beat_count, (unsigned long)vv.beat_lost,
+            ss.color_seq, color_seen);
       }
       if (stk < 8192 && !ss.thread_done)
         log_printf("WARN: net thread stack low: %lu bytes free",

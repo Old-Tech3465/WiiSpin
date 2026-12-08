@@ -15,6 +15,7 @@ enum {
   UI_THEME_CYAN,
   UI_THEME_PURPLE,
   UI_THEME_ROSE,
+  UI_THEME_AUTO,
   UI_THEME_COUNT
 };
 
@@ -92,6 +93,7 @@ int ui_theme_get(void);
 const char* ui_theme_name(int theme);
 int ui_theme_parse(const char* name);
 void ui_set_viz_color(int on);
+void ui_set_palette(const color_t* c);
 void ui_set_retro_opts(int show_level, int show_beat, int show_album);
 
 /* Shared with display.c so the calibration screen matches the theme. */
@@ -112,4 +114,5 @@ int ui_setting_take(int* id, int* dir);
 const char* ui_unavailable_take(void);
 void ui_draw_live(const viz_view_t* v, u32 code_packed);
 void ui_boot(int row, const char* fmt, ...);
+
 #endif

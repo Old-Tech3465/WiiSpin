@@ -249,6 +249,41 @@ static void ptr_out(int dx, int dy, int w, int h, int r) {
            r + PTR_OUT, 0x000000FF);
 }
 
+static u32 pal_accent;
+static int pal_valid;
+
+/* Nearest of the seven fixed accents, for Retro's ANSI palette. */
+static int nearest_theme(u32 rgba) {
+  static const u32 t[7] = {0x71F2A5FF, 0xFFC36AFF, 0x78A9FFFF, 0xFFFFFFFF,
+                           0x55E5FFFF, 0xC29BFFFF, 0xFF82A7FF};
+  int best = 0;
+  long bd = 1L << 30;
+  for (int i = 0; i < 7; i++) {
+    long dr = (long)((rgba >> 24) & 255) - (long)((t[i] >> 24) & 255);
+    long dg = (long)((rgba >> 16) & 255) - (long)((t[i] >> 16) & 255);
+    long db = (long)((rgba >> 8) & 255) - (long)((t[i] >> 8) & 255);
+    long d = dr * dr + dg * dg + db * db;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
+
+void ui_set_palette(const color_t* c) {
+  if (!c || !c->valid) {
+    pal_valid = 0;
+    pal_accent = 0;
+  } else {
+    pal_accent = (c->have & SS_COL_ACCENT)    ? c->accent
+                 : (c->have & SS_COL_PRIMARY) ? c->primary
+                                              : 0;
+    pal_valid = pal_accent != 0;
+  }
+  if (theme == UI_THEME_AUTO) ui_set_theme(UI_THEME_AUTO);
+}
+
 void ui_draw_pointer(int x, int y, int open_hover) {
   const u32 SKIN = 0xFFFFFFFF;
   const u32 SHADE = 0xCDE8FBFF;
@@ -503,9 +538,35 @@ static void box_row(int r, const char* col, const char* fmt, ...) {
 }
 
 /* ---- themes ---- */
+static u32 pal_accent;
+static int pal_valid;
+
+/* Nearest of the seven fixed accents. Retro's console only has ANSI, so Auto
+ * resolves to whichever known-good theme is closest in RGB. */
+static int nearest_theme(u32 rgba) {
+  static const u32 t[7] = {0x71F2A5FF, 0xFFC36AFF, 0x78A9FFFF, 0xFFFFFFFF,
+                           0x55E5FFFF, 0xC29BFFFF, 0xFF82A7FF};
+  int best = 0;
+  long bd = 1L << 30;
+  for (int i = 0; i < 7; i++) {
+    long dr = (long)((rgba >> 24) & 255) - (long)((t[i] >> 24) & 255);
+    long dg = (long)((rgba >> 16) & 255) - (long)((t[i] >> 16) & 255);
+    long db = (long)((rgba >> 8) & 255) - (long)((t[i] >> 8) & 255);
+    long d = dr * dr + dg * dg + db * db;
+    if (d < bd) {
+      bd = d;
+      best = i;
+    }
+  }
+  return best;
+}
 void ui_set_theme(int t) {
   if (t < 0 || t >= UI_THEME_COUNT) t = UI_THEME_GREEN;
   theme = t;
+  /* Auto resolves to the nearest fixed theme for the ANSI palette only; the
+   * GX accent uses the true RGB. */
+  if (t == UI_THEME_AUTO)
+    t = pal_valid ? nearest_theme(pal_accent) : UI_THEME_GREEN;
   switch (t) {
     case UI_THEME_AMBER:
       ACC = "\x1b[93m";
@@ -527,6 +588,8 @@ void ui_set_theme(int t) {
       ACC = "\x1b[95m";
       DIM = "\x1b[35m";
       break;
+    case UI_THEME_AUTO:
+      return "auto";
     case UI_THEME_ROSE:
       ACC = "\x1b[91m";
       DIM = "\x1b[31m";
@@ -554,12 +617,15 @@ const char* ui_theme_name(int t) {
       return "purple";
     case UI_THEME_ROSE:
       return "rose";
+    case UI_THEME_AUTO:
+      return "auto";
     default:
       return "green";
   }
 }
 int ui_theme_parse(const char* n) {
   if (!n) return UI_THEME_GREEN;
+  if (!strcasecmp(n, "auto")) return UI_THEME_AUTO;
   if (!strcasecmp(n, "amber") || !strcasecmp(n, "orange"))
     return UI_THEME_AMBER;
   if (!strcasecmp(n, "blue")) return UI_THEME_BLUE;
@@ -570,6 +636,18 @@ int ui_theme_parse(const char* n) {
   return UI_THEME_GREEN;
 }
 void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
+void ui_set_palette(const color_t* c) {
+  if (!c || !c->valid) {
+    pal_valid = 0;
+    pal_accent = 0;
+  } else {
+    pal_accent = (c->have & SS_COL_ACCENT)    ? c->accent
+                 : (c->have & SS_COL_PRIMARY) ? c->primary
+                                              : 0;
+    pal_valid = pal_accent != 0;
+  }
+  if (theme == UI_THEME_AUTO) ui_set_theme(UI_THEME_AUTO);
+}
 void ui_set_retro_opts(int show_level, int show_beat, int show_album) {
   retro_show_level = show_level ? 1 : 0;
   retro_show_beat = show_beat ? 1 : 0;
@@ -1684,6 +1762,7 @@ static void draw_code(const ui_view_t* v, const char* code) {
 
 /* ---- Modern primitives ---- */
 static u32 gx_accent(void) {
+  if (theme == UI_THEME_AUTO) return pal_valid ? pal_accent : 0x71F2A5FF;
   switch (theme) {
     case UI_THEME_AMBER:
       return 0xFFC36AFF;
