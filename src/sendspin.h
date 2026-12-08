@@ -68,23 +68,6 @@ typedef struct {
   int valid;
 } meta_t;
 
-/* color@v1 palette. Colours are 0xRRGGBBAA; `have` marks which fields the
- * server actually sent (all are optional). */
-enum {
-  SS_COL_BG_DARK = 1u << 0,
-  SS_COL_BG_LIGHT = 1u << 1,
-  SS_COL_PRIMARY = 1u << 2,
-  SS_COL_ACCENT = 1u << 3,
-  SS_COL_ON_DARK = 1u << 4,
-  SS_COL_ON_LIGHT = 1u << 5
-};
-typedef struct {
-  u32 bg_dark, bg_light, primary, accent, on_dark, on_light;
-  u32 have;
-  s64 local_ts_us;
-  int valid;
-} color_t;
-
 typedef struct {
   volatile int state;
   int channel;
