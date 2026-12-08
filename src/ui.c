@@ -1018,12 +1018,12 @@ static void fmt_app_r_preset(char* out, size_t cap, const ui_view_t* v) {
 static void fmt_app_m_theme(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
   settings_format_value(SET_M_THEME, v->ui->m_theme, val, sizeof val);
-  snprintf(out, cap, "Modern theme %s", val);
+  snprintf(out, cap, "Colour theme %s", val);
 }
 static void fmt_app_r_theme(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
   settings_format_value(SET_R_THEME, v->ui->r_theme, val, sizeof val);
-  snprintf(out, cap, "Retro theme %s", val);
+  snprintf(out, cap, "Colour theme %s", val);
 }
 static void fmt_app_viz(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
@@ -1254,10 +1254,6 @@ static const menu_item_t app_modern_items[] = {
     {.label = "Background & panel", .kind = MI_PAGE, .target = PAGE_APP_BG},
     {.label = "Now Playing card", .kind = MI_PAGE, .target = PAGE_APP_CARD},
     {.label = "Spectrum", .kind = MI_PAGE, .target = PAGE_APP_SPEC},
-    {.label = "Modern theme",
-     .kind = MI_VALUE,
-     .setting_id = SET_M_THEME,
-     .fmt = fmt_app_m_theme},
     {.label = "Preset",
      .kind = MI_VALUE,
      .setting_id = SET_M_PRESET,
@@ -1297,10 +1293,6 @@ static const menu_item_t app_retro_items[] = {
      .action = UI_MODE_NEXT,
      .fmt = fmt_app_mode},
     {.label = "Colour theme",
-     .kind = MI_VALUE,
-     .setting_id = SET_R_THEME,
-     .fmt = fmt_app_r_theme},
-    {.label = "Retro theme",
      .kind = MI_VALUE,
      .setting_id = SET_R_THEME,
      .fmt = fmt_app_r_theme},

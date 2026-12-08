@@ -999,6 +999,10 @@ int main(void) {
     cfg.ui_mode = UI_MODE_RETRO;
     ui_set_mode(UI_MODE_RETRO);
   }
+  /* ui_init() seeded the theme from the legacy ui_theme key; re-apply the
+   * active mode's own theme so per-mode themes (including Auto) take effect
+   * on first load instead of waiting for a manual toggle. */
+  ui_set_theme(ui_mode_is_modern() ? cfg.ui.m_theme : cfg.ui.r_theme);
   log_printf("build %s: modern/retro UI, artwork, controller, pairing",
              WIISPIN_VERSION);
   log_printf(
