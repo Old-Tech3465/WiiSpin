@@ -1128,6 +1128,14 @@ int main(void) {
         request_reconnect(&manual, &next_try);
       }
     }
+    if (act & UI_MODE_NEXT) {
+      do_ui_mode(1, msg, sizeof msg, &msg_until);
+      dirty = 1;
+    }
+    if (act & UI_MODE_PREV) {
+      do_ui_mode(-1, msg, sizeof msg, &msg_until);
+      dirty = 1;
+    }
     if (act & UI_SETTING_ADJUST) {
       int id, dir;
       if (ui_setting_take(&id, &dir)) {
