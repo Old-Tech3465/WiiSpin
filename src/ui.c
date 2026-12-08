@@ -2454,7 +2454,7 @@ static void draw_step_gx(int x, int y, const char* glyph, int hover,
                          u32 accent) {
   gx_round_rect(x, y, MENU_STEP_W, MENU_STEP_H, 8, hover ? accent : 0x93AABC58);
   gx_round_rect(x + 2, y + 2, MENU_STEP_W - 4, MENU_STEP_H - 4, 6,
-                hover ? 0x315A47C8 : 0x121C26C0);
+                hover ? gx_alpha(gx_shade(accent, 40, 100), 0xC8) : 0x121C26C0);
   gx_text_centred(x + MENU_STEP_W / 2, y + 4, 17, 0xFFFFFFFF, glyph);
 }
 static void draw_menu_scrollbar(int n, int vis, u32 accent) {
@@ -2526,7 +2526,7 @@ static void draw_menu_gx(const ui_view_t* v) {
       gx_round_rect(MENU_ROW_X, y - 4, MENU_ROW_W, 29, 10,
                     hovered ? 0xDCEBFA58 : 0xDCEBFA30);
       gx_round_rect(MENU_ROW_X + 2, y - 2, MENU_ROW_W - 4, 25, 8,
-                    hovered ? 0x315A47B8 : 0x315A4778);
+                    gx_alpha(gx_shade(accent, 40, 100), hovered ? 0xB8 : 0x78));
       gx_round_rect(25, y + 3, 3, 15, 1, accent);
     }
     int text_max = value ? (MENU_STEP_MX - 12 - 36) : (is_page ? 530 : 565);
