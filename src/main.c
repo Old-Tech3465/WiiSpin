@@ -865,6 +865,7 @@ static void do_ui_mode(int dir, char* msg, size_t cap, s64* until) {
   /* Sync the global theme to the newly-active mode's stored theme so the
    * screen doesn't keep the previous mode's accent colour. */
   ui_set_theme(mode == UI_MODE_MODERN ? cfg.ui.m_theme : cfg.ui.r_theme);
+  ui_retheme_menu();
   log_printf("ui mode -> %s", ui_mode_name(mode));
   snprintf(msg, cap, "UI mode: %s", ui_mode_name(mode));
   *until = now_us() + osd_hold_us;
