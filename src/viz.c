@@ -44,6 +44,10 @@ static int viz_synth_used;        /* fill-ins since the last REAL beat */
 #define BEAT_FLASH_US 180000
 #define PEAK_FLASH_US 120000
 #define PEAK_FALL_US 700000
+static s64 peak_fall_us = PEAK_FALL_US;
+void viz_set_peak_fall_us(s64 us) {
+  if (us > 0) peak_fall_us = us;
+}
 
 #define VIZ_IBI_MIN_US 200000  /* 300 BPM */
 #define VIZ_IBI_MAX_US 2000000 /*  30 BPM */
@@ -352,7 +356,7 @@ void viz_tick(viz_view_t* o) {
   last_tick = now;
   if (dt < 0) dt = 0;
   if (dt > 200000) dt = 200000;
-  u32 fall = (u32)((65535LL * dt) / PEAK_FALL_US);
+  u32 fall = (u32)((65535LL * dt) / peak_fall_us);
   for (int j = 0; j < VIZ_MAX_BINS; j++) {
     cur_peak[j] = (cur_peak[j] > fall) ? (u16)(cur_peak[j] - fall) : 0;
     if (cur_peak[j] < cur_bins[j]) cur_peak[j] = cur_bins[j];

@@ -66,6 +66,8 @@ void viz_stream_start(int n_bins, int rate_max, int has_spectrum,
 void viz_stream_end(void);
 void viz_clear(void);
 void viz_push(int type, s64 local_us, const u8* data, u32 len);
+/* Peak-cap fall speed (Track A). Main-thread only; read by viz_tick(). */
+void viz_set_peak_fall_us(s64 us);
 void viz_tick(viz_view_t* out);
 int viz_is_active(void);
 #endif

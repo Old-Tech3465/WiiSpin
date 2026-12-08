@@ -623,15 +623,78 @@ static s64 backoff_us(int attempts) {
 
 /* Push the shared appearance knobs into the modules that own them. Called
  * after load_config() and (from batch 3) whenever a knob changes. */
-static void apply_ui_settings(void) {
-  int led_pct = settings_led_percent(cfg.ui.led_brightness);
-  int dec_pct = settings_decay_percent(cfg.ui.led_decay);
-  int osd_s = settings_osd_seconds(cfg.ui.osd_seconds);
-  disc_led_set_brightness(led_pct);
-  disc_led_set_decay(dec_pct);
-  osd_hold_us = (s64)osd_s * 1000000;
-  log_printf("ui: led brightness %d%% decay %d%% osd %d s", led_pct, dec_pct,
-             osd_s);
+/* One handler for every Track A appearance knob: cycle or toggle the value,
+ * persist it, push it to the renderers, and name it in the OSD chip. */
+static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
+                                     s64* until) {
+  const char* label = "Appearance";
+  int* target = 0;
+  int count = 0;
+  int is_toggle = 0;
+  switch (id) {
+    case SET_M_SPECTRUM:
+      target = &cfg.ui.m_spectrum;
+      count = MSPEC_COUNT;
+      label = "Modern spectrum";
+      break;
+    case SET_M_BACKGROUND:
+      target = &cfg.ui.m_background;
+      count = BG_COUNT;
+      label = "Background";
+      break;
+    case SET_M_PANEL:
+      target = &cfg.ui.m_panel;
+      count = PANEL_COUNT;
+      label = "Panel opacity";
+      break;
+    case SET_M_PEAK_FALL:
+      target = &cfg.ui.m_peak_fall;
+      count = FALL_COUNT;
+      label = "Peak fall";
+      break;
+    case SET_M_PEAK_CAPS:
+      target = &cfg.ui.m_peak_caps;
+      is_toggle = 1;
+      label = "Peak caps";
+      break;
+    case SET_M_SHOW_INFO:
+      target = &cfg.ui.m_show_info;
+      is_toggle = 1;
+      label = "Artist row";
+      break;
+    case SET_M_SHOW_ALBUM:
+      target = &cfg.ui.m_show_album;
+      is_toggle = 1;
+      label = "Album row";
+      break;
+    case SET_R_SHOW_LEVEL:
+      target = &cfg.ui.r_show_level;
+      is_toggle = 1;
+      label = "Retro level row";
+      break;
+    case SET_R_SHOW_BEAT:
+      target = &cfg.ui.r_show_beat;
+      is_toggle = 1;
+      label = "Retro beat";
+      break;
+    case SET_R_SHOW_ALBUM:
+      target = &cfg.ui.r_show_album;
+      is_toggle = 1;
+      label = "Retro album row";
+      break;
+    default:
+      return;
+  }
+  if (is_toggle)
+    *target = !*target;
+  else
+    *target = (*target + dir + count) % count;
+  apply_ui_settings();
+  cfg_save_defer();
+  char val[32];
+  settings_format_value(id, *target, val, sizeof val);
+  snprintf(msg, cap, "%s %s", label, val);
+  *until = now_us() + osd_hold_us;
 }
 
 static void do_volume(int delta, char* msg, size_t cap, s64* until) {
@@ -1175,6 +1238,18 @@ int main(void) {
             settings_format_value(id, cfg.disc_light, val_d, sizeof val_d);
             snprintf(msg, sizeof msg, "Disc-slot LED %s", val_d);
             msg_until = now_us() + osd_hold_us;
+            break;
+          case SET_M_SPECTRUM:
+          case SET_M_BACKGROUND:
+          case SET_M_PANEL:
+          case SET_M_PEAK_FALL:
+          case SET_M_PEAK_CAPS:
+          case SET_M_SHOW_INFO:
+          case SET_M_SHOW_ALBUM:
+          case SET_R_SHOW_LEVEL:
+          case SET_R_SHOW_BEAT:
+          case SET_R_SHOW_ALBUM:
+            apply_appearance_setting(id, dir, msg, sizeof msg, &msg_until);
             break;
           case SET_LED_BRIGHTNESS:
           case SET_LED_DECAY:

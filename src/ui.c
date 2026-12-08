@@ -183,6 +183,8 @@ static const char* RST = "\x1b[0m";
 static int theme = UI_THEME_GREEN;
 static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
+/* Track A Retro visibility toggles (set from main.c via ui_set_retro_opts). */
+static int retro_show_level = 1, retro_show_beat = 1, retro_show_album = 1;
 static int menu_open, page, sel;
 static int menu_top; /* first visible row (Modern scroll window) */
 static int home_menu;
@@ -563,6 +565,11 @@ int ui_theme_parse(const char* n) {
   return UI_THEME_GREEN;
 }
 void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
+void ui_set_retro_opts(int show_level, int show_beat, int show_album) {
+  retro_show_level = show_level ? 1 : 0;
+  retro_show_beat = show_beat ? 1 : 0;
+  retro_show_album = show_album ? 1 : 0;
+}
 
 int ui_mode_get(void) { return ui_mode; }
 int ui_mode_is_modern(void) {
@@ -955,6 +962,56 @@ static void fmt_app_osd(char* out, size_t cap, const ui_view_t* v) {
   settings_format_value(SET_OSD_SECONDS, v->ui->osd_seconds, val, sizeof val);
   snprintf(out, cap, "OSD duration %s", val);
 }
+static void fmt_app_m_spec(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_SPECTRUM, v->ui->m_spectrum, val, sizeof val);
+  snprintf(out, cap, "Modern spectrum %s", val);
+}
+static void fmt_app_m_bg(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_BACKGROUND, v->ui->m_background, val, sizeof val);
+  snprintf(out, cap, "Background %s", val);
+}
+static void fmt_app_m_panel(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_PANEL, v->ui->m_panel, val, sizeof val);
+  snprintf(out, cap, "Panel opacity %s", val);
+}
+static void fmt_app_m_peakkcaps(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_PEAK_CAPS, v->ui->m_peak_caps, val, sizeof val);
+  snprintf(out, cap, "Peak caps %s", val);
+}
+static void fmt_app_m_peakfall(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_PEAK_FALL, v->ui->m_peak_fall, val, sizeof val);
+  snprintf(out, cap, "Peak fall speed %s", val);
+}
+static void fmt_app_m_show_info(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_SHOW_INFO, v->ui->m_show_info, val, sizeof val);
+  snprintf(out, cap, "Artist row %s", val);
+}
+static void fmt_app_m_show_album(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_M_SHOW_ALBUM, v->ui->m_show_album, val, sizeof val);
+  snprintf(out, cap, "Album row %s", val);
+}
+static void fmt_app_r_show_level(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_R_SHOW_LEVEL, v->ui->r_show_level, val, sizeof val);
+  snprintf(out, cap, "Retro level row %s", val);
+}
+static void fmt_app_r_show_beat(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_R_SHOW_BEAT, v->ui->r_show_beat, val, sizeof val);
+  snprintf(out, cap, "Retro beat %s", val);
+}
+static void fmt_app_r_show_album(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_R_SHOW_ALBUM, v->ui->r_show_album, val, sizeof val);
+  snprintf(out, cap, "Retro album row %s", val);
+}
 static void fmt_app_sleep(char* out, size_t cap, const ui_view_t* v) {
   if (v->screen_sleep_min == 0)
     snprintf(out, cap, "Screen sleep Never");
@@ -1095,6 +1152,7 @@ static const menu_item_t audio_items[] = {
      .fmt = fmt_aud_buf},
     {.label = "Clock", .kind = MI_INFO, .fmt = fmt_aud_clock},
 };
+
 static const menu_item_t appearance_items[] = {
     {.label = "UI mode",
      .kind = MI_ACTION,
@@ -1108,10 +1166,50 @@ static const menu_item_t appearance_items[] = {
      .kind = MI_VALUE,
      .setting_id = SET_R_THEME,
      .fmt = fmt_app_r_theme},
-    {.label = "Spectrum",
+    {.label = "Modern spectrum",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SPECTRUM,
+     .fmt = fmt_app_m_spec},
+    {.label = "Background",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_BACKGROUND,
+     .fmt = fmt_app_m_bg},
+    {.label = "Panel opacity",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PANEL,
+     .fmt = fmt_app_m_panel},
+    {.label = "Peak caps",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PEAK_CAPS,
+     .fmt = fmt_app_m_peakkcaps},
+    {.label = "Peak fall speed",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PEAK_FALL,
+     .fmt = fmt_app_m_peakfall},
+    {.label = "Artist row",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SHOW_INFO,
+     .fmt = fmt_app_m_show_info},
+    {.label = "Album row",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_SHOW_ALBUM,
+     .fmt = fmt_app_m_show_album},
+    {.label = "Retro spectrum",
      .kind = MI_VALUE,
      .setting_id = SET_VIZ_COLOR,
      .fmt = fmt_app_viz},
+    {.label = "Retro level row",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_SHOW_LEVEL,
+     .fmt = fmt_app_r_show_level},
+    {.label = "Retro beat",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_SHOW_BEAT,
+     .fmt = fmt_app_r_show_beat},
+    {.label = "Retro album row",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_SHOW_ALBUM,
+     .fmt = fmt_app_r_show_album},
     {.label = "Disc-slot LED",
      .kind = MI_VALUE,
      .setting_id = SET_DISC_LIGHT,
@@ -1314,9 +1412,19 @@ static void draw_level(const viz_view_t* v) {
   if (pf > pn) pf = pn;
   for (int i = 0; i < pn; i++) pk[i] = (i < pf) ? '*' : ' ';
   pk[pn] = 0;
-  row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz", bar, v->beat ? '*' : ' ',
-      (v->beat && v->downbeat) ? 'B' : ' ', pk, (unsigned)v->f_hz);
+  if (retro_show_level && retro_show_beat)
+    row(23, " LOUD [%s]  BEAT %c%c  PEAK [%s]  %5u Hz", bar,
+        v->beat ? '*' : ' ', (v->beat && v->downbeat) ? 'B' : ' ', pk,
+        (unsigned)v->f_hz);
+  else if (retro_show_level)
+    row(23, " LOUD [%s]  PEAK [%s]  %5u Hz", bar, pk, (unsigned)v->f_hz);
+  else if (retro_show_beat)
+    row(23, " BEAT %c%c", v->beat ? '*' : ' ',
+        (v->beat && v->downbeat) ? 'B' : ' ');
+  else
+    blank(23);
 }
+
 static void draw_player(const ui_view_t* v) {
   const sendspin_t* ss = v->ss;
   char pos[80];
@@ -1332,7 +1440,10 @@ static void draw_player(const ui_view_t* v) {
   row(4, "    Title     %s",
       hm ? dash(ss->meta_cur.title) : "(nothing playing)");
   row(5, "    Artist    %s", hm ? dash(ss->meta_cur.artist) : "");
-  row(6, "    Album     %s", hm ? dash(ss->meta_cur.album) : "");
+  if (retro_show_album)
+    row(6, "    Album     %s", hm ? dash(ss->meta_cur.album) : "");
+  else
+    blank(6);
   row(7, "    Position  %s", hm ? pos : "");
   blank(8);
   row(9, "    Server    %-24s  State  %s", ss->server_name, ss->playback_state);
@@ -1583,8 +1694,28 @@ static void gx_glass_panel(int x, int y, int width, int height, int radius) {
   gx_glass_panel_a(x, y, width, height, radius, PANEL_MENU_TOP,
                    PANEL_MENU_BOTTOM);
 }
-static void gx_glass_panel_player(int x, int y, int w, int h, int r) {
-  gx_glass_panel_a(x, y, w, h, r, PANEL_NOW_TOP, PANEL_NOW_BOTTOM);
+/* Panel opacity ladder (Track A). NORMAL is the long-standing look; LIGHT
+ * lets more album art through, HEAVY reads more solid. */
+static void panel_mode_alpha(int mode, u32* top, u32* bottom) {
+  switch (mode) {
+    case PANEL_LIGHT:
+      *top = 0x00000040u;
+      *bottom = 0x00000068u;
+      break;
+    case PANEL_HEAVY:
+      *top = 0x000000A4u;
+      *bottom = 0x000000E0u;
+      break;
+    default:
+      *top = PANEL_NOW_TOP;
+      *bottom = PANEL_NOW_BOTTOM;
+      break;
+  }
+}
+static void gx_glass_panel_player(int x, int y, int w, int h, int r, int mode) {
+  u32 top, bottom;
+  panel_mode_alpha(mode, &top, &bottom);
+  gx_glass_panel_a(x, y, w, h, r, top, bottom);
 }
 
 /* One button language for the whole Modern UI: light border, dark glass fill,
@@ -1923,8 +2054,35 @@ static void draw_player_gx(const ui_view_t* v) {
    * through the dim and made dead buttons look alive. */
   int hover_live = v->pointer_valid && !vol_popup_open;
 
+  /* Track A appearance knobs (Modern block), with safe fallbacks. */
+  int mspec = MSPEC_BARS, mcaps = 1, mpanel = PANEL_NORMAL, mbg = BG_ART_BLUR;
+  int mshow_album = 1, mshow_info = 1;
+  if (v->ui) {
+    mspec = v->ui->m_spectrum;
+    mcaps = v->ui->m_peak_caps;
+    mpanel = v->ui->m_panel;
+    mbg = v->ui->m_background;
+    mshow_album = v->ui->m_show_album;
+    mshow_info = v->ui->m_show_info;
+  }
+  if (mspec < 0 || mspec >= MSPEC_COUNT) mspec = MSPEC_BARS;
+  if (mpanel < 0 || mpanel >= PANEL_COUNT) mpanel = PANEL_NORMAL;
+  if (mbg < 0 || mbg >= BG_COUNT) mbg = BG_ART_BLUR;
+
   ui_gx_begin(theme);
-  gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
+
+  /* Background variant. ui_gx_begin already drew the blurred art; an opaque
+   * or translucent full-screen layer selects the look without touching the
+   * GX art pipeline in ui_gx.c. */
+  if (mbg == BG_SOLID)
+    ui_gx_fill(0, 0, 640, 480, 0x0A0F16FF);
+  else if (mbg == BG_OFF)
+    ui_gx_fill(0, 0, 640, 480, 0x000000FF);
+  else if (mbg == BG_ART_DIM)
+    ui_gx_fill(0, 0, 640, 480, 0x000000A8);
+
+  gx_glass_panel_player(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26,
+                        mpanel);
 
   /* Header: brand | version | server ......... [MENU] */
   ui_gx_text(PL_PAD, 30, 22, accent, "WIISPIN");
@@ -1944,8 +2102,12 @@ static void draw_player_gx(const ui_view_t* v) {
   /* Now Playing card: art thumbnail + metadata. The crisp texture lands in
    * batch 2 (ui_gx.c); until then ui_gx_art_thumb() returns 0 and the
    * Wii-disc placeholder shows. */
-  gx_glass_panel_a(PL_CARD_X, PL_CARD_Y, PL_CARD_W, PL_CARD_H, PL_CARD_R,
-                   PANEL_NOW_TOP, PANEL_NOW_BOTTOM);
+  {
+    u32 ct, cb;
+    panel_mode_alpha(mpanel, &ct, &cb);
+    gx_glass_panel_a(PL_CARD_X, PL_CARD_Y, PL_CARD_W, PL_CARD_H, PL_CARD_R, ct,
+                     cb);
+  }
   /* Art thumbnail or Wii-disc placeholder. The light frame is drawn UNDER
    * the thumbnail so its edge reads as a border; drawing it on top washed
    * the whole image white by 19 %. */
@@ -1960,10 +2122,12 @@ static void draw_player_gx(const ui_view_t* v) {
   if (hm) {
     draw_title_marquee(PL_META_X, PL_TITLE_Y, 26, 0xFFFFFFFF,
                        ss->meta_cur.title, PL_META_W);
-    gx_text_limited(PL_META_X, PL_ARTIST_Y, 18, 0xE2E8EEFF,
-                    dash(ss->meta_cur.artist), PL_META_W);
-    gx_text_limited(PL_META_X, PL_ALBUM_Y, 14, 0xA9BAC8FF,
-                    dash(ss->meta_cur.album), PL_META_W);
+    if (mshow_info)
+      gx_text_limited(PL_META_X, PL_ARTIST_Y, 18, 0xE2E8EEFF,
+                      dash(ss->meta_cur.artist), PL_META_W);
+    if (mshow_album)
+      gx_text_limited(PL_META_X, PL_ALBUM_Y, 14, 0xA9BAC8FF,
+                      dash(ss->meta_cur.album), PL_META_W);
   } else {
     ui_gx_text(PL_META_X, PL_TITLE_Y, 26, 0xD6DEE5FF, "NOTHING PLAYING");
     gx_text_limited(PL_META_X, PL_ARTIST_Y, 15, 0x93A6B6FF, ss->status,
@@ -2056,20 +2220,65 @@ static void draw_player_gx(const ui_view_t* v) {
   gx_text_right(PL_RIGHT, PL_STATUS_Y + 7, 14, 0x9FB2C2FF, line, 260);
 
   /* Spectrum with peak caps, or the status line when there is no stream */
-  if (v->vv->active && !v->pair_hold) {
+  if (v->vv->active && !v->pair_hold && mspec != MSPEC_OFF) {
     ui_gx_text(PL_PAD, PL_SPEC_LBL_Y, 12, 0xA9B6C2FF, "SPECTRUM");
     int count = v->vv->n_bins;
     if (count > VIZ_DEF_BINS) count = VIZ_DEF_BINS;
-    for (int i = 0; i < count; i++) {
-      int height = (v->vv->bins[i] * PL_SPEC_H + 32767) / 65535;
-      int peak = (v->vv->peak[i] * PL_SPEC_H + 32767) / 65535;
-      if (height < 2) height = 2;
-      if (height > PL_SPEC_H) height = PL_SPEC_H;
-      if (peak > PL_SPEC_H) peak = PL_SPEC_H;
-      int x = PL_SPEC_X + i * PL_SPEC_PITCH;
-      ui_gx_fill(x, PL_SPEC_BASE - height, PL_SPEC_BAR, height, accent);
-      if (peak > height + 1)
-        ui_gx_fill(x, PL_SPEC_BASE - peak, PL_SPEC_BAR, 2, 0xE8F2FFC8);
+    if (mspec == MSPEC_MIRRORED) {
+      int cy = PL_SPEC_BASE - PL_SPEC_H / 2;
+      for (int i = 0; i < count; i++) {
+        int h = (v->vv->bins[i] * (PL_SPEC_H / 2) + 32767) / 65535;
+        if (h < 1) h = 1;
+        ui_gx_fill(PL_SPEC_X + i * PL_SPEC_PITCH, cy - h, PL_SPEC_BAR, h * 2,
+                   accent);
+      }
+    } else if (mspec == MSPEC_FAT) {
+      int n = count / 2;
+      for (int i = 0; i < n; i++) {
+        int b = v->vv->bins[i * 2];
+        if (i * 2 + 1 < count && v->vv->bins[i * 2 + 1] > b)
+          b = v->vv->bins[i * 2 + 1];
+        int pk = v->vv->peak[i * 2];
+        int height = (b * PL_SPEC_H + 32767) / 65535;
+        int peak = (pk * PL_SPEC_H + 32767) / 65535;
+        if (height < 2) height = 2;
+        if (height > PL_SPEC_H) height = PL_SPEC_H;
+        if (peak > PL_SPEC_H) peak = PL_SPEC_H;
+        int x = PL_SPEC_X + i * PL_SPEC_PITCH * 2;
+        ui_gx_fill(x, PL_SPEC_BASE - height, PL_SPEC_BAR * 2 - 2, height,
+                   accent);
+        if (mcaps && peak > height + 1)
+          ui_gx_fill(x, PL_SPEC_BASE - peak, PL_SPEC_BAR * 2 - 2, 2,
+                     0xE8F2FFC8);
+      }
+    } else if (mspec == MSPEC_DOTS) {
+      for (int i = 0; i < count; i++) {
+        int height = (v->vv->bins[i] * PL_SPEC_H + 32767) / 65535;
+        if (height < 2) height = 2;
+        if (height > PL_SPEC_H) height = PL_SPEC_H;
+        ui_gx_circle(PL_SPEC_X + i * PL_SPEC_PITCH + PL_SPEC_BAR / 2,
+                     PL_SPEC_BASE - height, 3, accent);
+      }
+    } else if (mspec == MSPEC_PEAKS) {
+      for (int i = 0; i < count; i++) {
+        int peak = (v->vv->peak[i] * PL_SPEC_H + 32767) / 65535;
+        if (peak < 1) peak = 1;
+        if (peak > PL_SPEC_H) peak = PL_SPEC_H;
+        ui_gx_fill(PL_SPEC_X + i * PL_SPEC_PITCH, PL_SPEC_BASE - peak,
+                   PL_SPEC_BAR, 2, accent);
+      }
+    } else { /* MSPEC_BARS */
+      for (int i = 0; i < count; i++) {
+        int height = (v->vv->bins[i] * PL_SPEC_H + 32767) / 65535;
+        int peak = (v->vv->peak[i] * PL_SPEC_H + 32767) / 65535;
+        if (height < 2) height = 2;
+        if (height > PL_SPEC_H) height = PL_SPEC_H;
+        if (peak > PL_SPEC_H) peak = PL_SPEC_H;
+        int x = PL_SPEC_X + i * PL_SPEC_PITCH;
+        ui_gx_fill(x, PL_SPEC_BASE - height, PL_SPEC_BAR, height, accent);
+        if (mcaps && peak > height + 1)
+          ui_gx_fill(x, PL_SPEC_BASE - peak, PL_SPEC_BAR, 2, 0xE8F2FFC8);
+      }
     }
   } else {
     gx_text_limited(PL_PAD, PL_SPEC_LBL_Y + 4, 15, 0xA9B6C2FF,

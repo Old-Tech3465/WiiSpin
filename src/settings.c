@@ -75,7 +75,7 @@ static int parse_value(const char* v, const char* const* names, int n,
 void settings_defaults(ui_settings_t* s) {
   s->m_theme = 0; /* seeded from ui_theme in finalize */
   s->m_background = BG_ART_BLUR;
-  s->m_panel = PANEL_LIGHT;
+  s->m_panel = PANEL_NORMAL;
   s->m_spectrum = MSPEC_BARS;
   s->m_peak_caps = 1;
   s->m_peak_fall = FALL_NORMAL;
@@ -168,6 +168,39 @@ void settings_format_value(int id, int value, char* out, size_t cap) {
       snprintf(out, cap, "%s", value ? "colour" : "plain ASCII");
       break;
     case SET_DISC_LIGHT:
+      snprintf(out, cap, "%s", value ? "on" : "off");
+      break;
+    case SET_M_SPECTRUM: {
+      static const char* n[] = {"bars", "mirrored", "fat",
+                                "dots", "peaks",    "off"};
+      snprintf(out, cap, "%s",
+               (value >= 0 && value < MSPEC_COUNT) ? n[value] : "?");
+      break;
+    }
+    case SET_M_BACKGROUND: {
+      static const char* n[] = {"art blur", "art dim", "solid", "off"};
+      snprintf(out, cap, "%s",
+               (value >= 0 && value < BG_COUNT) ? n[value] : "?");
+      break;
+    }
+    case SET_M_PANEL: {
+      static const char* n[] = {"light", "normal", "heavy"};
+      snprintf(out, cap, "%s",
+               (value >= 0 && value < PANEL_COUNT) ? n[value] : "?");
+      break;
+    }
+    case SET_M_PEAK_FALL: {
+      static const char* n[] = {"slow", "normal", "fast"};
+      snprintf(out, cap, "%s",
+               (value >= 0 && value < FALL_COUNT) ? n[value] : "?");
+      break;
+    }
+    case SET_M_PEAK_CAPS:
+    case SET_M_SHOW_ALBUM:
+    case SET_M_SHOW_INFO:
+    case SET_R_SHOW_LEVEL:
+    case SET_R_SHOW_BEAT:
+    case SET_R_SHOW_ALBUM:
       snprintf(out, cap, "%s", value ? "on" : "off");
       break;
     default:

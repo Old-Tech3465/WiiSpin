@@ -91,6 +91,7 @@ int ui_theme_get(void);
 const char* ui_theme_name(int theme);
 int ui_theme_parse(const char* name);
 void ui_set_viz_color(int on);
+void ui_set_retro_opts(int show_level, int show_beat, int show_album);
 
 /* Shared with display.c so the calibration screen matches the theme. */
 u32 ui_accent_rgba(void);
