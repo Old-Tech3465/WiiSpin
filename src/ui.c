@@ -131,7 +131,7 @@
 #define VP_CLOSE_H 36
 
 /* ---- Modern setup grid. ---- */
-#define MENU_ROW_Y0 95
+#define MENU_ROW_Y0 70
 #define MENU_ROW_H 30
 #define MENU_STEP_W 30
 #define MENU_STEP_H 24
@@ -2397,6 +2397,30 @@ static void draw_menu_scrollbar(int n, int vis, u32 accent) {
   int ty = MENU_SB_Y0 + (MENU_SB_H - th) * menu_top / (n - vis);
   gx_round_rect(MENU_SB_X, ty, MENU_SB_W, th, 2, gx_alpha(accent, 0xC0));
 }
+/* One header line carries the whole path, so a sub-page no longer needs its
+ * own title row. The appearance family inserts its parent segment explicitly:
+ * PAGE_APPEARANCE is a routing sentinel, so it can't be a real parent. */
+static void menu_breadcrumb(char* out, size_t cap) {
+  if (page == PAGE_ROOT) {
+    snprintf(out, cap, "WIISPIN  //  SETUP");
+    return;
+  }
+  if (page == PAGE_APP_MODERN) {
+    snprintf(out, cap, "WIISPIN  //  APPEARANCE  //  MODERN");
+    return;
+  }
+  if (page == PAGE_APP_RETRO) {
+    snprintf(out, cap, "WIISPIN  //  APPEARANCE  //  RETRO");
+    return;
+  }
+  if (page == PAGE_APP_BG || page == PAGE_APP_CARD || page == PAGE_APP_SPEC) {
+    snprintf(out, cap, "WIISPIN  //  APPEARANCE  //  %s",
+             menu_pages[page].title);
+    return;
+  }
+  snprintf(out, cap, "WIISPIN  //  %s", menu_pages[page].title);
+}
+
 static void draw_menu_gx(const ui_view_t* v) {
   char text[200];
   const menu_page_t* pg = &menu_pages[page];
@@ -2412,8 +2436,9 @@ static void draw_menu_gx(const ui_view_t* v) {
 
   ui_gx_begin(theme);
   gx_glass_panel(PL_PANEL_X, PL_PANEL_Y, PL_PANEL_W, PL_PANEL_H, 26);
-  ui_gx_text(24, 28, 18, accent, "WIISPIN  //  SETUP");
-  gx_text_limited(24, 58, 24, 0xFFFFFFFF, pg->title, 470);
+  char crumb[160];
+  menu_breadcrumb(crumb, sizeof crumb);
+  gx_text_limited(24, 32, 18, accent, crumb, PL_MENU_X - 42);
   int back_hover = v->pointer_valid && in_menu_button(px, py);
   gx_button(PL_MENU_X, PL_MENU_Y, PL_MENU_W, PL_MENU_H, 11, back_hover, 0, 0, 1,
             accent);
