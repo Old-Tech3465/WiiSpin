@@ -1147,7 +1147,10 @@ static void meta_from_json(sendspin_t* ss, const cJSON* m, meta_t* out) {
   out->valid = 1;
 }
 
+static void handle_color(sendspin_t* ss, const cJSON* p);
+
 static void handle_server_state(sendspin_t* ss, const cJSON* p) {
+  handle_color(ss, p);
   const cJSON* controller = cJSON_GetObjectItem(p, "controller");
   if (ss->controller_role && cJSON_IsObject(controller)) {
     static const char* names[] = {

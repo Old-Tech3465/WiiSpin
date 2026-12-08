@@ -538,28 +538,7 @@ static void box_row(int r, const char* col, const char* fmt, ...) {
 }
 
 /* ---- themes ---- */
-static u32 pal_accent;
-static int pal_valid;
 
-/* Nearest of the seven fixed accents. Retro's console only has ANSI, so Auto
- * resolves to whichever known-good theme is closest in RGB. */
-static int nearest_theme(u32 rgba) {
-  static const u32 t[7] = {0x71F2A5FF, 0xFFC36AFF, 0x78A9FFFF, 0xFFFFFFFF,
-                           0x55E5FFFF, 0xC29BFFFF, 0xFF82A7FF};
-  int best = 0;
-  long bd = 1L << 30;
-  for (int i = 0; i < 7; i++) {
-    long dr = (long)((rgba >> 24) & 255) - (long)((t[i] >> 24) & 255);
-    long dg = (long)((rgba >> 16) & 255) - (long)((t[i] >> 16) & 255);
-    long db = (long)((rgba >> 8) & 255) - (long)((t[i] >> 8) & 255);
-    long d = dr * dr + dg * dg + db * db;
-    if (d < bd) {
-      bd = d;
-      best = i;
-    }
-  }
-  return best;
-}
 void ui_set_theme(int t) {
   if (t < 0 || t >= UI_THEME_COUNT) t = UI_THEME_GREEN;
   theme = t;
@@ -588,8 +567,6 @@ void ui_set_theme(int t) {
       ACC = "\x1b[95m";
       DIM = "\x1b[35m";
       break;
-    case UI_THEME_AUTO:
-      return "auto";
     case UI_THEME_ROSE:
       ACC = "\x1b[91m";
       DIM = "\x1b[31m";
@@ -615,10 +592,10 @@ const char* ui_theme_name(int t) {
       return "cyan";
     case UI_THEME_PURPLE:
       return "purple";
-    case UI_THEME_ROSE:
-      return "rose";
     case UI_THEME_AUTO:
       return "auto";
+    case UI_THEME_ROSE:
+      return "rose";
     default:
       return "green";
   }
@@ -636,18 +613,7 @@ int ui_theme_parse(const char* n) {
   return UI_THEME_GREEN;
 }
 void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
-void ui_set_palette(const color_t* c) {
-  if (!c || !c->valid) {
-    pal_valid = 0;
-    pal_accent = 0;
-  } else {
-    pal_accent = (c->have & SS_COL_ACCENT)    ? c->accent
-                 : (c->have & SS_COL_PRIMARY) ? c->primary
-                                              : 0;
-    pal_valid = pal_accent != 0;
-  }
-  if (theme == UI_THEME_AUTO) ui_set_theme(UI_THEME_AUTO);
-}
+
 void ui_set_retro_opts(int show_level, int show_beat, int show_album) {
   retro_show_level = show_level ? 1 : 0;
   retro_show_beat = show_beat ? 1 : 0;
