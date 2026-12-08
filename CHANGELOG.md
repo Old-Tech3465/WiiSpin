@@ -3,6 +3,7 @@
 ## v1.10.0 — unreleased
 
 ### Appearance settings
+
 - **One registry drives every knob.** A single table in `settings.c` describes
   each option's config key, storage, values and default, and generates the
   `config.txt` parser, the writer, the menu row and the value text. Adding an
@@ -21,6 +22,16 @@
   page" no longer reads as "toggles a value". Value rows keep their `-` / `+`.
 - **The page path lives in the top bar** (`WIISPIN // APPEARANCE // SPECTRUM`).
   The separate title line is gone, which gives one more visible row.
+
+### Album-derived color theming
+- **Automatic theme from album art** via the `color@v1` role. When the server
+  sends a palette derived from the current track's artwork, the Auto theme
+  uses it: the accent color follows the album, and the server guarantees WCAG
+  4.5:1 contrast against the background. Switch to Auto in either Modern or
+  Retro theme; the seven preset colors stay available for manual override.
+- **Palette transitions are smooth.** Scheduled updates cross-fade at the
+  announced timestamp instead of snapping, so track changes read as intentional
+  shifts rather than jarring jumps.
 
 ### Modern interface
 - **Spectrum styles** (`modern_spectrum`): `bars`, `mirrored`, `fat`, `dots`,
@@ -64,6 +75,9 @@
   `UI_LED_TOGGLE`) were retired. Value rows now travel through a single
   `UI_SETTING_ADJUST` bit plus `ui_setting_take()`, mirroring the existing
   controller-command path, so new options need no new bit.
+- The `color@v1` role is advertised in `client/hello` alongside the existing
+  roles. Servers that don't support it silently ignore it; the Auto theme
+  falls back to green in that case.
 - Stored but **not yet wired**: `led_source` (beat vs peak) and the richer
   `retro_spectrum` charsets (`blocks`, `peaks`, `off`). They round-trip through
   `config.txt` but have no effect this version.

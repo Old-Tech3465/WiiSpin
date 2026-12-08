@@ -180,3 +180,8 @@ Be explicit about these rather than asserting they work:
 - Tempo prediction across abrupt tempo changes: the EMA needs a beat or two to
   catch up, and the ±35 % gate plus one-beat-only rule limits the damage to a
   single slightly-early pulse.
+- `color@v1` with servers that emit sparse palettes (e.g. only `primary`, no
+  `accent` or `on_dark`). The client falls back through `accent → primary →
+  green` and logs the received `have` bitmask, but the visual quality of a
+  palette missing the contrast-guaranteed fields has not been hardware-tested
+  against a real Sendspin server that omits them.

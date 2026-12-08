@@ -7,7 +7,7 @@ clock-synced multi-room speaker, with a spectrum on the TV and the disc-slot LED
 pulsing on the beat.
 
 PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
-`visualizer@v1`, `controller@v1`, `artwork@v1`
+`visualizer@v1`, `controller@v1`, `artwork@v1`, `color@v1`
 
 > **AI-generated code, tested by me.** The code here was written with AI assistance,
 > then reviewed, built and run on two real Wiis and in Dolphin by me. It is not
@@ -27,7 +27,7 @@ PCM 48 kHz / 16-bit · mono or stereo · roles: `player@v1`, `metadata@v1`,
 Modern mode is the default: a GX-rendered player screen with blurred album art,
 playback status, transport controls and a draggable seek bar. Everything is
 driven by the Wiimote pointer or the D-pad. Choose **Retro** in
-**B → Appearance** for the original text-console interface.
+**B → Appearance → UI mode** for the original text-console interface.
 
 The pointer has three poses: **pointing** when idle, a **closed grip** while you
 hold **A**, and an **open palm** over something draggable like the playback bar.
@@ -72,7 +72,7 @@ It rotates with the remote and mirrors near the screen edges.
 
 - Encrypted Sendspin connection (Noise `KKpsk2_25519_ChaChaPoly_SHA256` inside plain `ws://`).
 - Sample-accurate playback via raw AI DMA, scheduled against a Kalman clock filter (offset + drift).
-- Modern GX interface with selectable Retro mode, seven colour themes and blurred album artwork.
+- Modern GX interface with selectable Retro mode, seven colour themes plus an **auto theme** that derives the accent from the album artwork via `color@v1`, and blurred album artwork.
 - Now playing: title / artist / album, live position bar, group and playback state.
 - Playback controls and a draggable seek bar, gated by what the server advertises.
 - **Adjustable playback buffer** so short Wi-Fi dropouts are absorbed instead of heard.
@@ -127,9 +127,22 @@ optional. Changes made in the UI are saved here automatically.
 | `latency_us` | `4000` | Wii DAC/DMA trim, 0–20000 µs |
 | `buffer_ms` | `3000` | Playback buffer, 500–10000 ms. Bigger = survives longer Wi-Fi drops. Changing it reconnects automatically ~2 s after you stop adjusting, so the new capacity is advertised |
 | `ui_mode` | `modern` | `modern` GX interface \| `retro` text-console interface |
-| `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` \| `cyan` \| `purple` \| `rose` |
-| `viz_color` | `1` | Colour bars, `0` = plain ASCII |
+| `ui_theme` | `green` | `green` \| `amber` \| `blue` \| `mono` \| `cyan` \| `purple` \| `rose` \| `auto` (album-derived via `color@v1`) |
+| `viz_color` | `1` | Retro spectrum colour, `0` = plain ASCII |
 | `disc_light` | `1` | Beat-pulse the slot LED |
+| `led_brightness` | `100` | LED PWM duty cap: `25` \| `50` \| `75` \| `100` |
+| `led_decay` | `100` | LED fade-out scale: `60` (short) \| `100` (normal) \| `160` (long) |
+| `osd_seconds` | `2` | Volume/mute/delay chip duration: `1` \| `2` \| `3` \| `5` |
+| `modern_spectrum` | `0` | Modern spectrum style: `0` bars \| `1` mirrored \| `2` fat \| `3` dots \| `4` peaks \| `5` off |
+| `modern_background` | `0` | Background: `0` art blur \| `1` art dim \| `2` solid \| `3` off |
+| `modern_panel` | `1` | Panel opacity: `0` light \| `1` normal \| `2` heavy |
+| `modern_peak_caps` | `1` | Peak caps on spectrum bars, `0` = off |
+| `modern_peak_fall` | `1` | Peak-cap fall speed: `0` slow \| `1` normal \| `2` fast |
+| `modern_show_album` | `1` | Album row on Now Playing card, `0` = hidden |
+| `modern_show_info` | `1` | Artist row on Now Playing card, `0` = hidden |
+| `retro_show_level` | `1` | Retro loudness/peak row, `0` = hidden |
+| `retro_show_beat` | `1` | Retro beat indicator, `0` = hidden |
+| `retro_show_album` | `1` | Retro album row, `0` = hidden |
 | `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep |
 | `disp_width` | `0` | TV geometry trim, −60…60. Set by Screen calibration |
 | `disp_shift_x` | `0` | Horizontal picture shift, −40…40. Set by Screen calibration |
@@ -166,8 +179,10 @@ anything.
 
 Menu pages: **Server & connection** · **Playback controls** · **Pairing** ·
 **Audio & sync** (volume, mute, output delay, Wii latency, buffer, clock) ·
-**Appearance** (UI mode, theme, spectrum colour, LED, screen sleep, LED self-test,
-screen calibration) · **Diagnostics** (+ write stats to log).
+**Appearance** (routes to Modern or Retro settings, with sub-pages for
+Background & panel, Now Playing card, and Spectrum in Modern; LED brightness
+and decay, OSD duration, screen sleep, LED self-test, screen calibration) ·
+**Diagnostics** (+ write stats to log).
 
 Screen sleep only blacks the video output; audio and networking continue. Any
 Wiimote button wakes the display.
@@ -249,8 +264,11 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
 - Client-initiated only — the Wii doesn't advertise itself or listen for servers.
 - PCM 48 kHz / 16-bit only. No Opus, FLAC or resampling.
-- No source or colour roles. Album artwork is supported for the blurred Modern
-  background; source-image selection and colour roles are not implemented.
+- No source role. Album artwork is supported for the blurred Modern background
+  and the crisp Now Playing thumbnail; source-image selection is not
+  implemented. `color@v1` is implemented — the auto theme follows the album
+  palette when the server activates the role, and falls back to green
+  otherwise.
 - `ws://` only — that's the spec; Noise inside provides the encryption.
 - Screen calibration is manual; the console cannot detect the display.
 - Untested on Wii U. No slot LED in Dolphin or on Wii Mini.
