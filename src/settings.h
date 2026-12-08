@@ -71,8 +71,24 @@ enum {
   SET_OSD_SECONDS,
   SET_VIZ_COLOR = 100,
   SET_DISC_LIGHT = 101,
-  SET_COUNT = 102
+  SET_M_PRESET = 102,
+  SET_R_PRESET = 103,
+  SET_COUNT = 104
 };
+
+/* Appearance presets. PRESET_CUSTOM is not a stored state; it is returned by
+ * the detect functions when the current knobs do not exactly match any of the
+ * three curated layouts. */
+#define PRESET_CUSTOM -1
+#define PRESET_SHOWCASE 0
+#define PRESET_CALM 1
+#define PRESET_MINIMAL 2
+#define PRESET_COUNT 3
+
+int settings_detect_modern_preset(const ui_settings_t* s);
+void settings_apply_modern_preset(ui_settings_t* s, int preset);
+int settings_detect_retro_preset(const ui_settings_t* s);
+void settings_apply_retro_preset(ui_settings_t* s, int preset);
 
 void settings_defaults(ui_settings_t* s);
 /* Format the human-readable value for any registry or pseudo-setting. Used by

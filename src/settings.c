@@ -208,3 +208,84 @@ void settings_format_value(int id, int value, char* out, size_t cap) {
       break;
   }
 }
+
+int settings_detect_modern_preset(const ui_settings_t* s) {
+  if (s->m_background == BG_ART_BLUR && s->m_panel == PANEL_NORMAL &&
+      s->m_spectrum == MSPEC_BARS && s->m_peak_caps == 1 &&
+      s->m_peak_fall == FALL_NORMAL && s->m_show_info == 1 &&
+      s->m_show_album == 1)
+    return PRESET_SHOWCASE;
+  if (s->m_background == BG_ART_DIM && s->m_panel == PANEL_HEAVY &&
+      s->m_spectrum == MSPEC_DOTS && s->m_peak_caps == 0 &&
+      s->m_peak_fall == FALL_SLOW && s->m_show_info == 1 &&
+      s->m_show_album == 1)
+    return PRESET_CALM;
+  if (s->m_background == BG_SOLID && s->m_panel == PANEL_NORMAL &&
+      s->m_spectrum == MSPEC_OFF && s->m_peak_caps == 0 &&
+      s->m_peak_fall == FALL_NORMAL && s->m_show_info == 0 &&
+      s->m_show_album == 0)
+    return PRESET_MINIMAL;
+  return PRESET_CUSTOM;
+}
+
+void settings_apply_modern_preset(ui_settings_t* s, int preset) {
+  switch (preset) {
+    case PRESET_SHOWCASE:
+      s->m_background = BG_ART_BLUR;
+      s->m_panel = PANEL_NORMAL;
+      s->m_spectrum = MSPEC_BARS;
+      s->m_peak_caps = 1;
+      s->m_peak_fall = FALL_NORMAL;
+      s->m_show_info = 1;
+      s->m_show_album = 1;
+      break;
+    case PRESET_CALM:
+      s->m_background = BG_ART_DIM;
+      s->m_panel = PANEL_HEAVY;
+      s->m_spectrum = MSPEC_DOTS;
+      s->m_peak_caps = 0;
+      s->m_peak_fall = FALL_SLOW;
+      s->m_show_info = 1;
+      s->m_show_album = 1;
+      break;
+    case PRESET_MINIMAL:
+      s->m_background = BG_SOLID;
+      s->m_panel = PANEL_NORMAL;
+      s->m_spectrum = MSPEC_OFF;
+      s->m_peak_caps = 0;
+      s->m_peak_fall = FALL_NORMAL;
+      s->m_show_info = 0;
+      s->m_show_album = 0;
+      break;
+  }
+}
+
+int settings_detect_retro_preset(const ui_settings_t* s) {
+  if (s->r_show_level == 1 && s->r_show_beat == 1 && s->r_show_album == 1)
+    return PRESET_SHOWCASE;
+  if (s->r_show_level == 0 && s->r_show_beat == 1 && s->r_show_album == 1)
+    return PRESET_CALM;
+  if (s->r_show_level == 0 && s->r_show_beat == 0 && s->r_show_album == 0)
+    return PRESET_MINIMAL;
+  return PRESET_CUSTOM;
+}
+
+void settings_apply_retro_preset(ui_settings_t* s, int preset) {
+  switch (preset) {
+    case PRESET_SHOWCASE:
+      s->r_show_level = 1;
+      s->r_show_beat = 1;
+      s->r_show_album = 1;
+      break;
+    case PRESET_CALM:
+      s->r_show_level = 0;
+      s->r_show_beat = 1;
+      s->r_show_album = 1;
+      break;
+    case PRESET_MINIMAL:
+      s->r_show_level = 0;
+      s->r_show_beat = 0;
+      s->r_show_album = 0;
+      break;
+  }
+}

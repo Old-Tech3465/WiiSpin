@@ -664,6 +664,34 @@ static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
       count = FALL_COUNT;
       label = "Peak fall";
       break;
+    case SET_M_PRESET: {
+      int p = settings_detect_modern_preset(&cfg.ui);
+      if (p < 0)
+        p = (dir > 0) ? PRESET_SHOWCASE : PRESET_MINIMAL;
+      else
+        p = (p + dir + PRESET_COUNT) % PRESET_COUNT;
+      settings_apply_modern_preset(&cfg.ui, p);
+      apply_ui_settings();
+      cfg_save_defer();
+      static const char* names[] = {"Showcase", "Calm", "Minimal"};
+      snprintf(msg, sizeof msg, "Modern preset: %s", names[p]);
+      msg_until = now_us() + osd_hold_us;
+      break;
+    }
+    case SET_R_PRESET: {
+      int p = settings_detect_retro_preset(&cfg.ui);
+      if (p < 0)
+        p = (dir > 0) ? PRESET_SHOWCASE : PRESET_MINIMAL;
+      else
+        p = (p + dir + PRESET_COUNT) % PRESET_COUNT;
+      settings_apply_retro_preset(&cfg.ui, p);
+      apply_ui_settings();
+      cfg_save_defer();
+      static const char* names[] = {"Showcase", "Calm", "Minimal"};
+      snprintf(msg, sizeof msg, "Retro preset: %s", names[p]);
+      msg_until = now_us() + osd_hold_us;
+      break;
+    }
     case SET_M_PEAK_CAPS:
       target = &cfg.ui.m_peak_caps;
       is_toggle = 1;

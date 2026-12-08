@@ -999,6 +999,22 @@ static void fmt_app_mode(char* out, size_t cap, const ui_view_t* v) {
   (void)v;
   snprintf(out, cap, "UI mode      %s", ui_mode_name(ui_mode));
 }
+static void fmt_app_m_preset(char* out, size_t cap, const ui_view_t* v) {
+  int p = settings_detect_modern_preset(v->ui);
+  const char* name = (p == PRESET_SHOWCASE)  ? "Showcase"
+                     : (p == PRESET_CALM)    ? "Calm"
+                     : (p == PRESET_MINIMAL) ? "Minimal"
+                                             : "Custom";
+  snprintf(out, cap, "Preset %s", name);
+}
+static void fmt_app_r_preset(char* out, size_t cap, const ui_view_t* v) {
+  int p = settings_detect_retro_preset(v->ui);
+  const char* name = (p == PRESET_SHOWCASE)  ? "Showcase"
+                     : (p == PRESET_CALM)    ? "Calm"
+                     : (p == PRESET_MINIMAL) ? "Minimal"
+                                             : "Custom";
+  snprintf(out, cap, "Preset %s", name);
+}
 static void fmt_app_m_theme(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
   settings_format_value(SET_M_THEME, v->ui->m_theme, val, sizeof val);
@@ -1238,6 +1254,14 @@ static const menu_item_t app_modern_items[] = {
     {.label = "Background & panel", .kind = MI_PAGE, .target = PAGE_APP_BG},
     {.label = "Now Playing card", .kind = MI_PAGE, .target = PAGE_APP_CARD},
     {.label = "Spectrum", .kind = MI_PAGE, .target = PAGE_APP_SPEC},
+    {.label = "Modern theme",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_THEME,
+     .fmt = fmt_app_m_theme},
+    {.label = "Preset",
+     .kind = MI_VALUE,
+     .setting_id = SET_M_PRESET,
+     .fmt = fmt_app_m_preset},
     {.label = "Disc-slot LED",
      .kind = MI_VALUE,
      .setting_id = SET_DISC_LIGHT,
@@ -1276,6 +1300,14 @@ static const menu_item_t app_retro_items[] = {
      .kind = MI_VALUE,
      .setting_id = SET_R_THEME,
      .fmt = fmt_app_r_theme},
+    {.label = "Retro theme",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_THEME,
+     .fmt = fmt_app_r_theme},
+    {.label = "Preset",
+     .kind = MI_VALUE,
+     .setting_id = SET_R_PRESET,
+     .fmt = fmt_app_r_preset},
     {.label = "Retro spectrum",
      .kind = MI_VALUE,
      .setting_id = SET_VIZ_COLOR,
