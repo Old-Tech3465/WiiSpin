@@ -86,6 +86,7 @@ int ui_mode_is_modern(void);
 const char* ui_mode_name(int mode);
 int ui_mode_parse(const char* name);
 int ui_set_mode(int mode);
+void ui_retheme_menu(void);
 void ui_set_theme(int theme);
 int ui_theme_get(void);
 const char* ui_theme_name(int theme);
