@@ -271,14 +271,37 @@ static int nearest_theme(u32 rgba) {
   return best;
 }
 
+/* Fallback only. accent/primary carry no contrast guarantee, so a dark album
+ * can hand us a colour that vanishes into black glass. Normalise to full scale
+ * and blend 40 % toward white: keeps the hue, guarantees a light foreground. */
+static u32 lift_for_dark(u32 rgba) {
+  u32 r = (rgba >> 24) & 0xFF, g = (rgba >> 16) & 0xFF, b = (rgba >> 8) & 0xFF;
+  u32 mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  if (mx == 0) return 0xD6DEE5FF; /* no hue at all: neutral light grey */
+  r = r * 255 / mx;
+  g = g * 255 / mx;
+  b = b * 255 / mx;
+  r += (255 - r) * 40 / 100;
+  g += (255 - g) * 40 / 100;
+  b += (255 - b) * 40 / 100;
+  return (r << 24) | (g << 16) | (b << 8) | 0xFFu;
+}
+
+/* This UI is always dark glass over artwork, so the accent must be a LIGHT
+ * foreground. on_dark is the spec's contrast-guaranteed field for exactly
+ * that; accent and primary are explicitly not contrast-adjusted. */
 void ui_set_palette(const color_t* c) {
   if (!c || !c->valid) {
     pal_valid = 0;
     pal_accent = 0;
+  } else if (c->have & SS_COL_ON_DARK) {
+    pal_accent = c->on_dark; /* guaranteed >= 4.5:1 on black - use as-is */
+    pal_valid = 1;
   } else {
-    pal_accent = (c->have & SS_COL_ACCENT)    ? c->accent
-                 : (c->have & SS_COL_PRIMARY) ? c->primary
-                                              : 0;
+    u32 raw = (c->have & SS_COL_ACCENT)    ? c->accent
+              : (c->have & SS_COL_PRIMARY) ? c->primary
+                                           : 0;
+    pal_accent = raw ? lift_for_dark(raw) : 0;
     pal_valid = pal_accent != 0;
   }
   if (theme == UI_THEME_AUTO) ui_set_theme(UI_THEME_AUTO);

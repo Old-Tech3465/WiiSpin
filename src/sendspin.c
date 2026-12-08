@@ -530,8 +530,9 @@ static void handle_color(sendspin_t* ss, const cJSON* p) {
     ss->color_cur = nc;
     memset(&ss->color_pend, 0, sizeof ss->color_pend);
     ss->color_seq++;
-    log_printf("color: applied accent=%08lX have=%02lX",
-               (unsigned long)nc.accent, (unsigned long)nc.have);
+    log_printf("color: applied on_dark=%08lX accent=%08lX have=%02lX",
+               (unsigned long)nc.on_dark, (unsigned long)nc.accent,
+               (unsigned long)nc.have);
   } else {
     ss->color_pend = nc;
     log_printf("color: scheduled in %lld ms",
