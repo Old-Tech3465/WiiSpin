@@ -1,6 +1,6 @@
 # Changelog
 
-## v1.10.0 — unreleased
+## v1.10.0 — 2026-12-08
 
 ### Appearance settings
 
