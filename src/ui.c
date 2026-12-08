@@ -1142,6 +1142,15 @@ static const menu_item_t appearance_items[] = {
      .fmt = fmt_app_cal},
 };
 
+static const menu_item_t diag_items[] = {
+    {.label = "Audio", .kind = MI_INFO, .fmt = fmt_diag_audio},
+    {.label = "Gaps", .kind = MI_INFO, .fmt = fmt_diag_gaps},
+    {.label = "Viz", .kind = MI_INFO, .fmt = fmt_diag_viz},
+    {.label = "Heap", .kind = MI_INFO, .fmt = fmt_diag_heap},
+    {.label = "Net stack", .kind = MI_INFO, .fmt = fmt_diag_stack},
+    {.label = "Write stats to log.txt", .kind = MI_ACTION, .action = UI_STATS},
+};
+
 static const menu_page_t menu_pages[PAGE_COUNT] = {
     [PAGE_ROOT] = {"SETUP", root_items, (int)ARRAY_SIZE(root_items)},
     [PAGE_SERVER] = {"SERVER & CONNECTION", server_items,
