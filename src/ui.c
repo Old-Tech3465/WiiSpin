@@ -1361,13 +1361,6 @@ static void menu_ensure_visible(void) {
   if (menu_top > n - vis) menu_top = n - vis;
   if (menu_top < 0) menu_top = 0;
 }
-/* Appearance opens on the page that matches the active UI mode, so each mode
- * only ever shows its own options. */
-static int resolve_page(int p) {
-  if (p == PAGE_APPEARANCE)
-    return ui_mode_is_modern() ? PAGE_APP_MODERN : PAGE_APP_RETRO;
-  return p;
-}
 
 static int resolve_page(int p) {
   if (p == PAGE_APPEARANCE)
