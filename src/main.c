@@ -631,14 +631,31 @@ static void apply_ui_settings(void) {
                                                     : 700000;
   viz_set_peak_fall_us(fall_us);
 }
-/* ---- action handlers: every side effect lives here, not in ui.c ---- */
-
-/* Push the shared appearance knobs into the modules that own them. Called
- * after load_config() and (from batch 3) whenever a knob changes. */
 /* One handler for every Track A appearance knob: cycle or toggle the value,
- * persist it, push it to the renderers, and name it in the OSD chip. */
+ * persist it, push it to the renderers, and name it in the OSD chip. Presets
+ * are handled up front: they apply a bundle of knobs at once, so they don't
+ * fit the single-target cycle/toggle path below. */
 static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
                                      s64* until) {
+  if (id == SET_M_PRESET || id == SET_R_PRESET) {
+    static const char* names[PRESET_COUNT] = {"Showcase", "Calm", "Minimal"};
+    int p = (id == SET_M_PRESET) ? settings_detect_modern_preset(&cfg.ui)
+                                 : settings_detect_retro_preset(&cfg.ui);
+    if (p < 0)
+      p = (dir > 0) ? PRESET_SHOWCASE : PRESET_MINIMAL;
+    else
+      p = (p + dir + PRESET_COUNT) % PRESET_COUNT;
+    if (id == SET_M_PRESET)
+      settings_apply_modern_preset(&cfg.ui, p);
+    else
+      settings_apply_retro_preset(&cfg.ui, p);
+    apply_ui_settings();
+    cfg_save_defer();
+    snprintf(msg, cap, "%s preset: %s", id == SET_M_PRESET ? "Modern" : "Retro",
+             names[p]);
+    *until = now_us() + osd_hold_us;
+    return;
+  }
   const char* label = "Appearance";
   int* target = 0;
   int count = 0;
@@ -664,34 +681,6 @@ static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
       count = FALL_COUNT;
       label = "Peak fall";
       break;
-    case SET_M_PRESET: {
-      int p = settings_detect_modern_preset(&cfg.ui);
-      if (p < 0)
-        p = (dir > 0) ? PRESET_SHOWCASE : PRESET_MINIMAL;
-      else
-        p = (p + dir + PRESET_COUNT) % PRESET_COUNT;
-      settings_apply_modern_preset(&cfg.ui, p);
-      apply_ui_settings();
-      cfg_save_defer();
-      static const char* names[] = {"Showcase", "Calm", "Minimal"};
-      snprintf(msg, sizeof msg, "Modern preset: %s", names[p]);
-      msg_until = now_us() + osd_hold_us;
-      break;
-    }
-    case SET_R_PRESET: {
-      int p = settings_detect_retro_preset(&cfg.ui);
-      if (p < 0)
-        p = (dir > 0) ? PRESET_SHOWCASE : PRESET_MINIMAL;
-      else
-        p = (p + dir + PRESET_COUNT) % PRESET_COUNT;
-      settings_apply_retro_preset(&cfg.ui, p);
-      apply_ui_settings();
-      cfg_save_defer();
-      static const char* names[] = {"Showcase", "Calm", "Minimal"};
-      snprintf(msg, sizeof msg, "Retro preset: %s", names[p]);
-      msg_until = now_us() + osd_hold_us;
-      break;
-    }
     case SET_M_PEAK_CAPS:
       target = &cfg.ui.m_peak_caps;
       is_toggle = 1;
@@ -1281,6 +1270,8 @@ int main(void) {
             snprintf(msg, sizeof msg, "Disc-slot LED %s", val_d);
             msg_until = now_us() + osd_hold_us;
             break;
+          case SET_M_PRESET:
+          case SET_R_PRESET:
           case SET_M_SPECTRUM:
           case SET_M_BACKGROUND:
           case SET_M_PANEL:
