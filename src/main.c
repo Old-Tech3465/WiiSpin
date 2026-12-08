@@ -619,6 +619,17 @@ static s64 backoff_us(int attempts) {
   return (ms + (gettick() % 500)) * 1000;
 }
 
+static void apply_ui_settings(void) {
+  disc_led_set_brightness(settings_led_percent(cfg.ui.led_brightness));
+  disc_led_set_decay(settings_decay_percent(cfg.ui.led_decay));
+  osd_hold_us = (s64)settings_osd_seconds(cfg.ui.osd_seconds) * 1000000;
+  ui_set_retro_opts(cfg.ui.r_show_level, cfg.ui.r_show_beat,
+                    cfg.ui.r_show_album);
+  s64 fall_us = (cfg.ui.m_peak_fall == FALL_SLOW)   ? 1200000
+                : (cfg.ui.m_peak_fall == FALL_FAST) ? 350000
+                                                    : 700000;
+  viz_set_peak_fall_us(fall_us);
+}
 /* ---- action handlers: every side effect lives here, not in ui.c ---- */
 
 /* Push the shared appearance knobs into the modules that own them. Called
