@@ -2759,11 +2759,13 @@ static void draw_screensaver_gx(const ui_view_t* v) {
   ui_gx_begin(theme);
   /* Heavy dim over the blurred-art backdrop drawn by ui_gx_begin. */
   ui_gx_fill(0, 0, 640, 480, 0x000000C8);
-  /* Slow drift: ~30 s and ~22 s periods, ~12 px amplitude, phase-offset so
-   * the path never repeats on a short loop. */
+  /* Wide, slow Lissajous drift. The crisp art and text are the real burn-in
+   * risk, so they sweep a large area. 47 s and 31 s are coprime, so the
+   * combined path does not repeat for ~24 minutes - no short loop for a
+   * pixel to settle on. Peak velocity stays ~5 px/s, calm to watch. */
   double t = (double)now_us() / 1000000.0;
-  int dx = (int)(12.0 * sin(t * 6.2831853 / 30.0));
-  int dy = (int)(12.0 * sin(t * 6.2831853 / 22.0 + 1.0));
+  int dx = (int)(40.0 * sin(t * 6.2831853 / 47.0));
+  int dy = (int)(30.0 * sin(t * 6.2831853 / 31.0 + 1.0));
   int cx = 320 + dx, cy = 240 + dy;
   if (ui_gx_art_ready())
     ui_gx_art_thumb(cx - 100, cy - 130, 200);
