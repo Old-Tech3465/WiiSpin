@@ -35,6 +35,7 @@
 #include "ui.h"
 
 #include <console.h>
+#include <math.h>
 #include <stdarg.h>
 #include <strings.h>
 #include <wiiuse/wpad.h>
@@ -2746,6 +2747,41 @@ static void draw_home_menu_retro(void) {
           home_sel == 1 ? ">" : " ");
   box_row(19, MUT, "  Arrows choose   A select   B resume");
   box_rule(21);
+}
+
+/* ---- screensaver ----------------------------------------------------------
+ * Shown instead of a blank screen when the sleep timer fires in Modern mode.
+ * A dimmed album-art card drifts slowly on a Lissajous path so no pixel sits
+ * still long enough to burn in. Retro blanks via VIDEO_SetBlack in main.c. */
+static void draw_screensaver_gx(const ui_view_t* v) {
+  const sendspin_t* ss = v->ss;
+  int hm = ss->meta_cur.valid;
+  ui_gx_begin(theme);
+  /* Heavy dim over the blurred-art backdrop drawn by ui_gx_begin. */
+  ui_gx_fill(0, 0, 640, 480, 0x000000C8);
+  /* Slow drift: ~30 s and ~22 s periods, ~12 px amplitude, phase-offset so
+   * the path never repeats on a short loop. */
+  double t = (double)now_us() / 1000000.0;
+  int dx = (int)(12.0 * sin(t * 6.2831853 / 30.0));
+  int dy = (int)(12.0 * sin(t * 6.2831853 / 22.0 + 1.0));
+  int cx = 320 + dx, cy = 240 + dy;
+  if (ui_gx_art_ready())
+    ui_gx_art_thumb(cx - 100, cy - 130, 200);
+  else
+    draw_disc_placeholder(cx - 100, cy - 130, 200, 16);
+  if (hm) {
+    char line[128];
+    gx_fit(line, sizeof line, 22, dash(ss->meta_cur.title), 560);
+    gx_text_centred(cx, cy + 92, 22, 0xC6D0DAFF, line);
+    gx_fit(line, sizeof line, 16, dash(ss->meta_cur.artist), 560);
+    gx_text_centred(cx, cy + 122, 16, 0x8FA3B4FF, line);
+  }
+  ui_gx_end();
+}
+
+void ui_draw_screensaver(const ui_view_t* v) {
+  if (!ui_mode_is_modern()) return;
+  draw_screensaver_gx(v);
 }
 
 void ui_draw(const ui_view_t* v) {

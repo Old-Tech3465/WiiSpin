@@ -1438,9 +1438,12 @@ int main(void) {
     }
     if (!screen_sleeping && cfg.screen_sleep_min > 0 &&
         now_us() - last_activity_us >= (s64)cfg.screen_sleep_min * 60000000) {
-      VIDEO_SetBlack(TRUE);
-      VIDEO_Flush();
       screen_sleeping = 1;
+      if (!ui_mode_is_modern()) {
+        /* Retro has no drifting art saver; blank the console outright. */
+        VIDEO_SetBlack(TRUE);
+        VIDEO_Flush();
+      }
       log_printf("display: sleeping after %d minutes of inactivity",
                  cfg.screen_sleep_min);
     }
@@ -1533,7 +1536,11 @@ int main(void) {
       view.disconnected = ss.thread_done && !user_exit;
       view.reconnect_secs =
           reconnecting ? (next_try - now_us() + 999999) / 1000000 : 0;
-      if (!screen_sleeping) ui_draw(&view);
+      if (screen_sleeping) {
+        if (ui_mode_is_modern()) ui_draw_screensaver(&view);
+      } else {
+        ui_draw(&view);
+      }
       if (!next_heartbeat_us || now_us() >= next_heartbeat_us) {
         next_heartbeat_us = now_us() + 1000000;
         log_printf(

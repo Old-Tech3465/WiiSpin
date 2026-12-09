@@ -106,6 +106,7 @@ void ui_close_menu(void);
 void ui_open_server_setup(void);
 void ui_clear(void);
 void ui_draw(const ui_view_t* v);
+void ui_draw_screensaver(const ui_view_t* v);
 int ui_edit_text(const char* title, char* value, size_t cap, int sleep_minutes);
 int ui_controller_take(int* command, int* argument);
 int ui_setting_take(int* id, int* dir);
