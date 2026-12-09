@@ -81,7 +81,8 @@ It rotates with the remote and mirrors near the screen edges.
 - 26-bin mel spectrum, loudness bar, beat indicator, dominant-frequency readout.
 - Disc-slot LED beat lighting with tempo learning, so it peaks *on* the beat.
 - Six-digit pairing code (CPace255 PAKE), saved to SD.
-- Screen sleep that blacks the display without interrupting playback.
+- Screen sleep with a drifting, beat-flashing Now Playing screensaver in
+  Modern mode (Retro blanks); playback is never interrupted.
 - Rotating SD log with a 1 Hz heartbeat for debugging.
 
 ## What you need
@@ -279,7 +280,7 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
 ---
 
-Current version: **1.10.0** — the number on the player screen, and what the Wii reports
+Current version: **1.10.1** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence

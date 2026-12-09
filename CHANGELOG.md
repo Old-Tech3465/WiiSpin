@@ -1,5 +1,34 @@
 # Changelog
 
+## v1.10.1 — 2026-12-09
+
+### Added
+- **Appearance presets.** One-tap layouts per mode: *Showcase* (the default
+  rich look), *Calm* (dimmed art, heavy panels, dot spectrum, slow peak fall)
+  and *Minimal* (solid background, spectrum off, metadata rows hidden).
+  Presets touch only the active mode's block, never the shared LED/OSD
+  settings, and the row flips to *Custom* the moment any knob is changed by
+  hand — the state is computed, never stored.
+- **Drifting screensaver.** When the screen-sleep timer fires, Modern mode
+  shows a dimmed, slowly drifting Now Playing card (album art, title, artist)
+  instead of a dead black screen; the drift path takes ~63 minutes to repeat,
+  so nothing sits still long enough to burn in. The album art carries a border
+  that swells 5→7 px and flares in the theme accent on every *other* beat —
+  interpolated fill-ins keep the alternation steady when the server skips one.
+  Retro mode still blanks the console, the burn-safe choice for CRT text.
+
+### Fixes
+- **Auto theme applies on first load.** Boot seeded the theme from the legacy
+  `ui_theme` key, so a saved Auto theme rendered green until toggled once.
+  The active mode's own theme is now applied after the mode is finalised.
+- The theme rows read **Colour theme** in both modes; the page header already
+  says which mode is active.
+
+### Notes
+- Still stored but **not wired**: `led_source` (beat vs peak) and the richer
+  `retro_spectrum` charsets (`blocks`, `peaks`, `off`). They round-trip
+  through `config.txt` but have no effect this version.
+
 ## v1.10.0 — 2026-12-08
 
 ### Appearance settings
