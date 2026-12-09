@@ -1,30 +1,31 @@
 # Changelog
 
-## v1.10.2 — unreleased
+## v1.10.2 — 2026-12-09
 
 ### Added
 - **Retro spectrum charsets** (`retro_spectrum`): `ascii`, `blocks`, `colour`,
   `peaks`, `off`. The console font has no block-drawing glyphs, so the modes
   differ by colour treatment — `blocks` is a flat accent slab, `colour` the
   existing accent-to-dim gradient, `ascii` uncoloured, `peaks` caps only.
-  This key was stored but inert before; `viz_color` is now a derived mirror
-  of it rather than a separate control.
+  `viz_color` is now a derived mirror of it rather than a separate control.
 - **Disc LED source** (`led_source` = `beat` / `peak`). `beat` keeps the
   tempo-learned pulse that peaks on the grid; `peak` fires on live energy
   onsets instead — drum hits, cymbals, attacks — with a shorter decay so fast
-  transients stay readable. Peaks are not a rhythmic grid, so peak mode
-  explicitly disarms the beat predictor rather than feeding it irregular
-  intervals; switching back re-learns the tempo. This key was stored but
-  inert before.
+  transients stay readable. Peak mode disarms the beat predictor rather than
+  feeding it irregular intervals; switching back re-learns the tempo.
 - **Album-tinted panels in Auto theme.** When `color@v1` supplies
-  `background_dark`, the glass panels take on the album's dark tone instead
-  of pure black, so the server's WCAG contrast guarantee applies to the exact
+  `background_dark`, the glass panels take on the album's dark tone instead of
+  pure black, so the server's WCAG contrast guarantee applies to the exact
   pixels drawn. Only the hue changes — opacity is untouched — and only while
   the Auto theme is active with a palette present.
 - **Screen saver style** (`saver_style` = `now_playing` / `black`). Burn-in-
   wary displays can force a pure-black sleep instead of the drifting Now
-  Playing card. Retro mode always blanks regardless, so the row appears only
-  in the Modern Appearance page.
+  Playing card. Retro always blanks regardless, so the row appears only in the
+  Modern Appearance page.
+
+### Notes
+- With this release every key in the appearance registry is wired — there are
+  no longer any `config.txt` settings that round-trip without an effect.
 
 ## v1.10.1 — 2026-12-09
 

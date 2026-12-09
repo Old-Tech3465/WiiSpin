@@ -144,6 +144,9 @@ optional. Changes made in the UI are saved here automatically.
 | `retro_show_level` | `1` | Retro loudness/peak row, `0` = hidden |
 | `retro_show_beat` | `1` | Retro beat indicator, `0` = hidden |
 | `retro_show_album` | `1` | Retro album row, `0` = hidden |
+| `led_source` | `beat` | Disc LED trigger: `beat` (tempo grid) \| `peak` (energy onsets) |
+| `retro_spectrum` | `colour` | Retro spectrum style: `ascii` \| `blocks` \| `colour` \| `peaks` \| `off` |
+| `saver_style` | `now_playing` | Screensaver when sleeping (Modern): `now_playing` \| `black` |
 | `screen_sleep_min` | `5` | Black the display after inactivity; `0` disables sleep |
 | `saver_style` | `now_playing` | Screensaver when sleeping (Modern): `now_playing` \| `black` |
 | `disp_width` | `0` | TV geometry trim, −60…60. Set by Screen calibration |
