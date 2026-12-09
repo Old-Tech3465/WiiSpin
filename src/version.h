@@ -1,4 +1,4 @@
 #ifndef WIISPIN_VERSION_H
 #define WIISPIN_VERSION_H
-#define WIISPIN_VERSION "1.10.1"
+#define WIISPIN_VERSION "1.10.2"
 #endif

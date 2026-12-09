@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.10.2 — unreleased
+
+### Added
+- **Retro spectrum charsets** (`retro_spectrum`): `ascii`, `blocks`, `colour`,
+  `peaks`, `off`. The console font has no block-drawing glyphs, so the modes
+  differ by colour treatment — `blocks` is a flat accent slab, `colour` the
+  existing accent-to-dim gradient, `ascii` uncoloured, `peaks` caps only.
+  This key was stored but inert before; `viz_color` is now a derived mirror
+  of it rather than a separate control.
+
 ## v1.10.1 — 2026-12-09
 
 ### Added

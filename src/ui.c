@@ -191,6 +191,7 @@ static int ui_mode = UI_MODE_RETRO;
 static int viz_color = 1;
 /* Track A Retro visibility toggles (set from main.c via ui_set_retro_opts). */
 static int retro_show_level = 1, retro_show_beat = 1, retro_show_album = 1;
+static int retro_spec = RSPEC_COLOUR;
 static int menu_open, page, sel;
 static int menu_top; /* first visible row (Modern scroll window) */
 static int home_menu;
@@ -638,6 +639,10 @@ int ui_theme_parse(const char* n) {
 }
 void ui_set_viz_color(int on) { viz_color = on ? 1 : 0; }
 
+void ui_set_retro_spectrum(int mode) {
+  retro_spec = (mode >= 0 && mode < RSPEC_COUNT) ? mode : RSPEC_COLOUR;
+}
+
 void ui_set_retro_opts(int show_level, int show_beat, int show_album) {
   retro_show_level = show_level ? 1 : 0;
   retro_show_beat = show_beat ? 1 : 0;
@@ -1026,10 +1031,10 @@ static void fmt_app_r_theme(char* out, size_t cap, const ui_view_t* v) {
   settings_format_value(SET_R_THEME, v->ui->r_theme, val, sizeof val);
   snprintf(out, cap, "Colour theme %s", val);
 }
-static void fmt_app_viz(char* out, size_t cap, const ui_view_t* v) {
+static void fmt_app_r_spec(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
-  settings_format_value(SET_VIZ_COLOR, v->viz_color, val, sizeof val);
-  snprintf(out, cap, "Spectrum %s", val);
+  settings_format_value(SET_R_SPECTRUM, v->ui->r_spectrum, val, sizeof val);
+  snprintf(out, cap, "Retro spectrum %s", val);
 }
 static void fmt_app_led(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
@@ -1303,8 +1308,8 @@ static const menu_item_t app_retro_items[] = {
      .fmt = fmt_app_r_preset},
     {.label = "Retro spectrum",
      .kind = MI_VALUE,
-     .setting_id = SET_VIZ_COLOR,
-     .fmt = fmt_app_viz},
+     .setting_id = SET_R_SPECTRUM,
+     .fmt = fmt_app_r_spec},
     {.label = "Retro level row",
      .kind = MI_VALUE,
      .setting_id = SET_R_SHOW_LEVEL,
@@ -1543,6 +1548,13 @@ static int slot_first(const sendspin_t* ss) {
 
 /* ---- Retro player ---- */
 static void draw_spectrum(const viz_view_t* v) {
+  if (retro_spec == RSPEC_OFF) {
+    for (int r = 0; r < SPEC_ROWS; r++) blank(SPEC_TOP + r);
+    return;
+  }
+  int colour = (retro_spec == RSPEC_COLOUR);
+  int blocks = (retro_spec == RSPEC_BLOCKS);
+  int peaks_only = (retro_spec == RSPEC_PEAKS);
   for (int r = 0; r < SPEC_ROWS; r++) {
     int from_bottom = SPEC_ROWS - r;
     printf("\x1b[%d;1H", SPEC_TOP + r);
@@ -1551,22 +1563,30 @@ static void draw_spectrum(const viz_view_t* v) {
       int pk = (i < v->n_bins) ? v->peak[i] : 0;
       int h = (val * SPEC_ROWS + 32767) / 65535;
       int ph = (pk * SPEC_ROWS + 32767) / 65535;
-      if (h >= from_bottom) {
-        if (viz_color)
+      if (!peaks_only && h >= from_bottom) {
+        /* The console font has no block glyphs, so the modes differ by
+         * colour treatment: COLOUR gradients accent->dim, BLOCKS is a flat
+         * accent slab, ASCII is uncoloured. Every cell stays 3 columns wide
+         * so the grid never shifts. */
+        if (colour)
           printf("%s## ", (from_bottom >= SPEC_ROWS) ? ACC : DIM);
+        else if (blocks)
+          printf("%s## ", ACC);
         else
           printf("## ");
       } else if (ph == from_bottom && ph > 0) {
-        if (viz_color)
+        if (colour || blocks || peaks_only)
           printf("%s-- ", TXT);
         else
           printf("-- ");
-      } else
+      } else {
         printf("   ");
+      }
     }
-    printf("%s ", viz_color ? RST : "");
+    printf("%s ", (colour || blocks || peaks_only) ? RST : "");
   }
 }
+
 static void draw_level(const viz_view_t* v) {
   char bar[24], pk[8];
   const int n = 20, pn = 5;

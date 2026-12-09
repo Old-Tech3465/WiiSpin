@@ -189,6 +189,12 @@ void settings_format_value(int id, int value, char* out, size_t cap) {
                (value >= 0 && value < PANEL_COUNT) ? n[value] : "?");
       break;
     }
+    case SET_R_SPECTRUM: {
+      static const char* n[] = {"ascii", "blocks", "colour", "peaks", "off"};
+      snprintf(out, cap, "%s",
+               (value >= 0 && value < RSPEC_COUNT) ? n[value] : "?");
+      break;
+    }
     case SET_M_PEAK_FALL: {
       static const char* n[] = {"slow", "normal", "fast"};
       snprintf(out, cap, "%s",

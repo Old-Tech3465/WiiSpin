@@ -626,6 +626,12 @@ static void apply_ui_settings(void) {
   osd_hold_us = (s64)settings_osd_seconds(cfg.ui.osd_seconds) * 1000000;
   ui_set_retro_opts(cfg.ui.r_show_level, cfg.ui.r_show_beat,
                     cfg.ui.r_show_album);
+  ui_set_retro_spectrum(cfg.ui.r_spectrum);
+  /* Legacy mirror: r_spectrum now owns the style, but cfg.viz_color stays
+   * meaningful as the colour axis for anything still reading it. */
+  cfg.viz_color =
+      (cfg.ui.r_spectrum == RSPEC_COLOUR || cfg.ui.r_spectrum == RSPEC_BLOCKS);
+  ui_set_viz_color(cfg.viz_color);
   s64 fall_us = (cfg.ui.m_peak_fall == FALL_SLOW)   ? 1200000
                 : (cfg.ui.m_peak_fall == FALL_FAST) ? 350000
                                                     : 700000;
@@ -665,6 +671,11 @@ static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
       target = &cfg.ui.m_spectrum;
       count = MSPEC_COUNT;
       label = "Modern spectrum";
+      break;
+    case SET_R_SPECTRUM:
+      target = &cfg.ui.r_spectrum;
+      count = RSPEC_COUNT;
+      label = "Retro spectrum";
       break;
     case SET_M_BACKGROUND:
       target = &cfg.ui.m_background;
@@ -1276,6 +1287,7 @@ int main(void) {
             break;
           case SET_M_PRESET:
           case SET_R_PRESET:
+          case SET_R_SPECTRUM:
           case SET_M_SPECTRUM:
           case SET_M_BACKGROUND:
           case SET_M_PANEL:

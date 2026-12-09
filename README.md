@@ -280,7 +280,7 @@ Channel package as the `WiiSpin-hbc` workflow artifact. Releases are opt-in.
 
 ---
 
-Current version: **1.10.1** — the number on the player screen, and what the Wii reports
+Current version: **1.10.2** — the number on the player screen, and what the Wii reports
 to Music Assistant as `software_version`.
 
 ## Licence
