@@ -2772,10 +2772,15 @@ static void draw_screensaver_gx(const ui_view_t* v) {
    * between beats and flares in the theme accent on the hit. Only while a
    * visualizer stream is live. */
   if (v->vv && v->vv->active) {
-    u32 alpha = 0x40 + (u32)v->vv->beat * 0xB0 / 255;
+    int beat = v->vv->beat;
+    /* Rim both brightens and swells outward (5 -> 7 px) with the beat value,
+     * which decays after each beat. Interpolated fill-ins for skipped beats
+     * drive vv->beat too, so a missed beat still pulses the rim. */
+    int rim = 5 + (beat * 2) / 255;
+    u32 alpha = 0x40 + (u32)beat * 0xB0 / 255;
     if (alpha > 0xFF) alpha = 0xFF;
-    gx_round_rect(cx - 106, cy - 136, 212, 212, 18,
-                  gx_alpha(gx_accent(), alpha));
+    gx_round_rect(cx - 100 - rim, cy - 130 - rim, 200 + 2 * rim, 200 + 2 * rim,
+                  16 + rim, gx_alpha(gx_accent(), alpha));
   }
 
   if (ui_gx_art_ready())
