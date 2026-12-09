@@ -24,6 +24,7 @@ static const char* const ledbr_names[] = {"25", "50", "75", "100"};
 static const char* const ledd_names[] = {"short", "normal", "long"};
 static const char* const leds_names[] = {"beat", "peak"};
 static const char* const osd_names[] = {"1", "2", "3", "5"};
+static const char* const saver_names[] = {"now_playing", "black"};
 
 #define OFF(f) offsetof(ui_settings_t, f)
 typedef struct {
@@ -51,6 +52,7 @@ static const setting_t registry[] = {
     {"led_decay", OFF(led_decay), ledd_names, LEDD_COUNT},
     {"led_source", OFF(led_source), leds_names, LEDS_COUNT},
     {"osd_seconds", OFF(osd_seconds), osd_names, OSD_COUNT},
+    {"saver_style", OFF(saver_style), saver_names, SAVER_COUNT},
 };
 
 /* Which keys were present in the file, so finalize can seed the rest from
@@ -90,6 +92,7 @@ void settings_defaults(ui_settings_t* s) {
   s->led_decay = LEDD_NORMAL;
   s->led_source = LEDS_BEAT;
   s->osd_seconds = OSD_2S;
+  s->saver_style = SAVER_NOW_PLAYING;
   memset(seen, 0, sizeof seen);
 }
 
@@ -189,6 +192,9 @@ void settings_format_value(int id, int value, char* out, size_t cap) {
                (value >= 0 && value < PANEL_COUNT) ? n[value] : "?");
       break;
     }
+    case SET_SAVER_STYLE:
+      snprintf(out, cap, "%s", value == SAVER_BLACK ? "black" : "now playing");
+      break;
     case SET_LED_SOURCE:
       snprintf(out, cap, "%s", value == LEDS_PEAK ? "peak" : "beat");
       break;

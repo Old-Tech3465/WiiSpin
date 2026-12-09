@@ -683,6 +683,11 @@ static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
       count = LEDS_COUNT;
       label = "LED source";
       break;
+    case SET_SAVER_STYLE:
+      target = &cfg.ui.saver_style;
+      count = SAVER_COUNT;
+      label = "Screen saver";
+      break;
     case SET_M_BACKGROUND:
       target = &cfg.ui.m_background;
       count = BG_COUNT;
@@ -1293,6 +1298,7 @@ int main(void) {
             break;
           case SET_M_PRESET:
           case SET_R_PRESET:
+          case SET_SAVER_STYLE:
           case SET_LED_SOURCE:
           case SET_R_SPECTRUM:
           case SET_M_SPECTRUM:
@@ -1458,8 +1464,9 @@ int main(void) {
     if (!screen_sleeping && cfg.screen_sleep_min > 0 &&
         now_us() - last_activity_us >= (s64)cfg.screen_sleep_min * 60000000) {
       screen_sleeping = 1;
-      if (!ui_mode_is_modern()) {
-        /* Retro has no drifting art saver; blank the console outright. */
+      if (!ui_mode_is_modern() || cfg.ui.saver_style == SAVER_BLACK) {
+        /* Retro has no art saver, and Modern can be forced to pure black for
+         * OLED; blank the output outright in both cases. */
         VIDEO_SetBlack(TRUE);
         VIDEO_Flush();
       }
@@ -1561,7 +1568,8 @@ int main(void) {
       view.reconnect_secs =
           reconnecting ? (next_try - now_us() + 999999) / 1000000 : 0;
       if (screen_sleeping) {
-        if (ui_mode_is_modern()) ui_draw_screensaver(&view);
+        if (ui_mode_is_modern() && cfg.ui.saver_style != SAVER_BLACK)
+          ui_draw_screensaver(&view);
       } else {
         ui_draw(&view);
       }

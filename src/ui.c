@@ -253,6 +253,7 @@ static void ptr_out(int dx, int dy, int w, int h, int r) {
 
 static u32 pal_accent;
 static int pal_valid;
+static u32 pal_bg;
 
 /* Nearest of the seven fixed accents, for Retro's ANSI palette. */
 static int nearest_theme(u32 rgba) {
@@ -296,15 +297,19 @@ void ui_set_palette(const color_t* c) {
   if (!c || !c->valid) {
     pal_valid = 0;
     pal_accent = 0;
-  } else if (c->have & SS_COL_ON_DARK) {
-    pal_accent = c->on_dark; /* guaranteed >= 4.5:1 on black - use as-is */
-    pal_valid = 1;
+    pal_bg = 0;
   } else {
-    u32 raw = (c->have & SS_COL_ACCENT)    ? c->accent
-              : (c->have & SS_COL_PRIMARY) ? c->primary
-                                           : 0;
-    pal_accent = raw ? lift_for_dark(raw) : 0;
-    pal_valid = pal_accent != 0;
+    pal_bg = (c->have & SS_COL_BG_DARK) ? c->bg_dark : 0;
+    if (c->have & SS_COL_ON_DARK) {
+      pal_accent = c->on_dark; /* guaranteed >= 4.5:1 on black - use as-is */
+      pal_valid = 1;
+    } else {
+      u32 raw = (c->have & SS_COL_ACCENT)    ? c->accent
+                : (c->have & SS_COL_PRIMARY) ? c->primary
+                                             : 0;
+      pal_accent = raw ? lift_for_dark(raw) : 0;
+      pal_valid = pal_accent != 0;
+    }
   }
   if (theme == UI_THEME_AUTO) ui_set_theme(UI_THEME_AUTO);
 }
@@ -1113,6 +1118,12 @@ static void fmt_app_r_show_album(char* out, size_t cap, const ui_view_t* v) {
   settings_format_value(SET_R_SHOW_ALBUM, v->ui->r_show_album, val, sizeof val);
   snprintf(out, cap, "Retro album row %s", val);
 }
+static void fmt_app_saver(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_SAVER_STYLE, v->ui->saver_style, val, sizeof val);
+  snprintf(out, cap, "Screen saver %s", val);
+}
+
 static void fmt_app_sleep(char* out, size_t cap, const ui_view_t* v) {
   if (v->screen_sleep_min == 0)
     snprintf(out, cap, "Screen sleep Never");
@@ -1295,6 +1306,10 @@ static const menu_item_t app_modern_items[] = {
      .minus = UI_SLEEP_DOWN,
      .plus = UI_SLEEP_UP,
      .fmt = fmt_app_sleep},
+    {.label = "Screen saver",
+     .kind = MI_VALUE,
+     .setting_id = SET_SAVER_STYLE,
+     .fmt = fmt_app_saver},
     {.label = "LED self-test (4 x 1 s on/off)",
      .kind = MI_ACTION,
      .action = UI_LED_TEST},
@@ -1885,11 +1900,20 @@ static void gx_text_centred(int cx, int y, int size, u32 color,
 #define PANEL_NOW_BOTTOM 0x0000008Cu
 #define PANEL_MENU_TOP 0x000000B4u
 #define PANEL_MENU_BOTTOM 0x000000E0u
+/* In Auto theme, swap the panels' black fill for the album's background_dark
+ * so the spec's contrast guarantee applies to the pixels actually drawn. The
+ * alpha is untouched, so glass depth is unchanged. No palette, no theme=Auto,
+ * or a server that omits background_dark -> pure black as before. */
+static u32 panel_tint(u32 base) {
+  if (theme != UI_THEME_AUTO || !pal_bg) return base;
+  return (pal_bg & 0xFFFFFF00u) | (base & 0xFFu);
+}
+
 static void gx_glass_panel_a(int x, int y, int width, int height, int radius,
                              u32 top, u32 bottom) {
   gx_round_rect(x, y, width, height, radius, 0xFFFFFF18);
-  ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2, top,
-                       bottom);
+  ui_gx_round_gradient(x + 2, y + 2, width - 4, height - 4, radius - 2,
+                       panel_tint(top), panel_tint(bottom));
   gx_round_rect(x + 20, y + 3, width - 40, 1, 0, 0xFFFFFF20);
 }
 static void gx_glass_panel(int x, int y, int width, int height, int radius) {
@@ -2188,8 +2212,8 @@ static void draw_vol_popup_gx(const ui_view_t* v) {
    * show through at exactly the slider's height, which read as a doubled
    * bar behind the popup. */
   gx_round_rect(VP_X, VP_Y, VP_W, VP_H, 20, 0xFFFFFF18);
-  ui_gx_round_gradient(VP_X + 2, VP_Y + 2, VP_W - 4, VP_H - 4, 18, 0x000000E4,
-                       0x000000F6);
+  ui_gx_round_gradient(VP_X + 2, VP_Y + 2, VP_W - 4, VP_H - 4, 18,
+                       panel_tint(0x000000E4), panel_tint(0x000000F6));
   gx_round_rect(VP_X + 20, VP_Y + 3, VP_W - 40, 1, 0, 0xFFFFFF20);
   ui_gx_text(VP_X + 24, VP_Y + 18, 20, accent, "GROUP VOLUME");
   gx_text_limited(VP_X + 24, VP_Y + 46, 15, 0xC6D0DAFF, dash(ss->group_name),

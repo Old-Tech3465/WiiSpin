@@ -29,6 +29,7 @@ enum {
   RSPEC_COUNT
 };
 enum { FALL_SLOW, FALL_NORMAL, FALL_FAST, FALL_COUNT };
+enum { SAVER_NOW_PLAYING = 0, SAVER_BLACK, SAVER_COUNT };
 enum { LEDB_25, LEDB_50, LEDB_75, LEDB_100, LEDB_COUNT };
 enum { LEDD_SHORT, LEDD_NORMAL, LEDD_LONG, LEDD_COUNT };
 enum { LEDS_BEAT, LEDS_PEAK, LEDS_COUNT };
@@ -44,6 +45,7 @@ typedef struct {
   int r_theme, r_spectrum, r_show_level, r_show_beat, r_show_album;
   /* Shared */
   int led_brightness, led_decay, led_source, osd_seconds;
+  int saver_style;
 } ui_settings_t;
 
 /* Registry IDs. SET_NONE = 0 so missing designated initializers in the page
@@ -73,7 +75,8 @@ enum {
   SET_DISC_LIGHT = 101,
   SET_M_PRESET = 102,
   SET_R_PRESET = 103,
-  SET_COUNT = 104
+  SET_SAVER_STYLE = 104,
+  SET_COUNT = 105
 };
 
 /* Appearance presets. PRESET_CUSTOM is not a stored state; it is returned by
