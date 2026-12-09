@@ -2759,51 +2759,36 @@ static void draw_screensaver_gx(const ui_view_t* v) {
   ui_gx_begin(theme);
   /* Heavy dim over the blurred-art backdrop drawn by ui_gx_begin. */
   ui_gx_fill(0, 0, 640, 480, 0x000000C8);
-  /* Wide, slow Lissajous drift. The crisp art, ring and text are the real
-   * burn-in risk, so they sweep a large area. 71 s and 53 s are coprime, so
-   * the combined path does not repeat for ~63 minutes. */
+  /* Wide, slow Lissajous drift. 71 s and 53 s are coprime, so the combined
+   * path does not repeat for ~63 minutes - no short loop for a pixel to
+   * settle on. */
   double t = (double)now_us() / 1000000.0;
   int dx = (int)(56.0 * sin(t * 6.2831853 / 71.0));
   int dy = (int)(42.0 * sin(t * 6.2831853 / 53.0 + 1.0));
-  int cx = 320 + dx;
-  int cy = 216 + dy; /* art centre, raised a little to clear the ring below */
-  int art = 180;
+  int cx = 320 + dx, cy = 240 + dy;
 
-  /* Album art, centred on the drift point. */
-  if (ui_gx_art_ready())
-    ui_gx_art_thumb(cx - art / 2, cy - art / 2, art);
-  else
-    draw_disc_placeholder(cx - art / 2, cy - art / 2, art, 14);
-
-  /* Radial spectrum ring around the art, in the theme accent (which follows
-   * the album palette when Auto is on). Drawn only while a visualizer stream
-   * is live; otherwise the art drifts on its own. */
+  /* Beat-flashing border, drawn UNDER the art so only the rim shows. The
+   * beat value (0-255) decays after each beat, so the rim holds a faint glow
+   * between beats and flares in the theme accent on the hit. Only while a
+   * visualizer stream is live. */
   if (v->vv && v->vv->active) {
-    u32 ring_col = gx_alpha(gx_accent(), 0xA0);
-    int r_in = art / 2 + 14; /* just outside the artwork */
-    int r_max = 40;
-    int n = v->vv->n_bins;
-    if (n > 20) n = 20;
-    if (n < 4) n = 4;
-    for (int i = 0; i < n; i++) {
-      double a = i * 6.2831853 / n - 1.5707963; /* start at 12 o'clock */
-      int mag = (i < v->vv->n_bins) ? v->vv->bins[i] : 0;
-      int len = (mag * r_max + 32767) / 65535;
-      if (len < 2) len = 2;
-      double ca = cos(a), sa = sin(a);
-      gx_line(cx + (int)(ca * r_in), cy + (int)(sa * r_in),
-              cx + (int)(ca * (r_in + len)), cy + (int)(sa * (r_in + len)), 3,
-              ring_col);
-    }
+    u32 alpha = 0x40 + (u32)v->vv->beat * 0xB0 / 255;
+    if (alpha > 0xFF) alpha = 0xFF;
+    gx_round_rect(cx - 106, cy - 136, 212, 212, 18,
+                  gx_alpha(gx_accent(), alpha));
   }
 
-  /* Title / artist below the ring, muted. */
+  if (ui_gx_art_ready())
+    ui_gx_art_thumb(cx - 100, cy - 130, 200);
+  else
+    draw_disc_placeholder(cx - 100, cy - 130, 200, 16);
+
   if (hm) {
     char line[128];
-    gx_fit(line, sizeof line, 22, dash(ss->meta_cur.title), 480);
-    gx_text_centred(cx, cy + art / 2 + 64, 22, 0xC6D0DAFF, line);
-    gx_fit(line, sizeof line, 16, dash(ss->meta_cur.artist), 480);
-    gx_text_centred(cx, cy + art / 2 + 94, 16, 0x8FA3B4FF, line);
+    gx_fit(line, sizeof line, 22, dash(ss->meta_cur.title), 560);
+    gx_text_centred(cx, cy + 92, 22, 0xC6D0DAFF, line);
+    gx_fit(line, sizeof line, 16, dash(ss->meta_cur.artist), 560);
+    gx_text_centred(cx, cy + 122, 16, 0x8FA3B4FF, line);
   }
   ui_gx_end();
 }
