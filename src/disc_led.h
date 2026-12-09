@@ -24,6 +24,9 @@
 void disc_led_init(void);
 void disc_led_shutdown(void); /* forces the LED off, joins the worker */
 void disc_led_set_enabled(int on);
+/* Energy-onset pulse for led_source = peak. Disarms the beat predictor:
+ * peaks are transients, not a tempo grid. Main-thread only. */
+void disc_led_peak(void);
 /* Appearance knobs (Track A). Main-thread only; disc_led_tick() applies them.
  * Safe before disc_led_init() - they only store values. The self-test stays
  * at full brightness so it remains a wiring check. */

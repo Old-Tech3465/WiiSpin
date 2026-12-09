@@ -29,6 +29,8 @@ static u32 rx, dropped, late;
 /* Process-wide, NOT reset by viz_reset(), so the heartbeat can diff them
  * across reconnects without underflow. applied > rx counts fill-ins. */
 static u32 beat_total, beat_rx, beat_lost;
+static u32 peak_total; /* process-wide, deliberately not reset by viz_reset() */
+static u32 peak_total;
 
 /* Beat-grid predictor. MA's beat detector skips beats on material without
  * hard percussion, so a locked grid may fill ONE gap. Everything here is
@@ -321,6 +323,7 @@ void viz_tick(viz_view_t* o) {
         if (f->t_us >= peak_us) {
           peak_us = f->t_us;
           peak_str = (u8)(f->amp & 0xFF);
+          peak_total++;
         }
         break;
     }
@@ -390,6 +393,9 @@ void viz_tick(viz_view_t* o) {
   o->beat_rx = beat_rx;
   o->beat_lost = beat_lost;
   o->beat_ts_us = beat_us;
+  o->peak_count = peak_total;
+  o->peak_count = peak_total;
+  o->peak_ts_us = peak_us;
   o->rx = rx;
   o->dropped = dropped;
   o->late = late;

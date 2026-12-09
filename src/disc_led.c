@@ -133,6 +133,22 @@ void disc_led_init(void) {
              PWM_STEPS, 1000000 / (PWM_STEPS * PWM_TICK_US), LED_STACK_SZ);
 }
 
+/* Peak-driven pulse. Peaks arrive on any transient (spec rate-limits them to
+ * ~80 ms apart), so the tempo machinery is cleared rather than fed irregular
+ * intervals - otherwise ibi_us would wander and the attack ramp would fire
+ * off-grid. Decay is 70 % of the beat decay so individual hits stay readable
+ * when they arrive fast. Switching back to beat mode re-learns the grid. */
+void disc_led_peak(void) {
+  if (!enabled || !started) return;
+  last_beat_us = -1;
+  ibi_us = 0;
+  pred_us = 0;
+  armed = 0;
+  centre_us = now_us();
+  decay_us = DECAY_US * 7 / 10;
+  pulsing = 1;
+}
+
 void disc_led_off(void) {
   test_left = 0;
   last_beat_us = -1;

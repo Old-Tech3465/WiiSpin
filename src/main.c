@@ -310,6 +310,7 @@ static void process_artwork(void) {
 
 /* Edge detector only - no on-screen beat counter. */
 static u32 beat_seen;
+static u32 peak_seen;
 
 /* Out-channel hold: while a pairing window is open the spec requires
  * suspending server-driven output. Main thread only. */
@@ -676,6 +677,11 @@ static void apply_appearance_setting(int id, int dir, char* msg, size_t cap,
       target = &cfg.ui.r_spectrum;
       count = RSPEC_COUNT;
       label = "Retro spectrum";
+      break;
+    case SET_LED_SOURCE:
+      target = &cfg.ui.led_source;
+      count = LEDS_COUNT;
+      label = "LED source";
       break;
     case SET_M_BACKGROUND:
       target = &cfg.ui.m_background;
@@ -1287,6 +1293,7 @@ int main(void) {
             break;
           case SET_M_PRESET:
           case SET_R_PRESET:
+          case SET_LED_SOURCE:
           case SET_R_SPECTRUM:
           case SET_M_SPECTRUM:
           case SET_M_BACKGROUND:
@@ -1470,7 +1477,12 @@ int main(void) {
      * (~17-20 ms) instead of the old ~50 ms tick, and the bars are sampled
      * as late as possible before the draw below. */
     viz_tick(&vv);
-    if (vv.beat_count != beat_seen) {
+    if (cfg.ui.led_source == LEDS_PEAK) {
+      if (vv.peak_count != peak_seen) {
+        peak_seen = vv.peak_count;
+        disc_led_peak();
+      }
+    } else if (vv.beat_count != beat_seen) {
       beat_seen = vv.beat_count;
       if (!pair_hold) disc_led_beat(vv.downbeat, vv.beat_ts_us);
     }

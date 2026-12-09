@@ -1047,6 +1047,12 @@ static void fmt_app_led_bright(char* out, size_t cap, const ui_view_t* v) {
                         sizeof val);
   snprintf(out, cap, "LED brightness %s", val);
 }
+static void fmt_app_led_source(char* out, size_t cap, const ui_view_t* v) {
+  char val[32];
+  settings_format_value(SET_LED_SOURCE, v->ui->led_source, val, sizeof val);
+  snprintf(out, cap, "LED source %s", val);
+}
+
 static void fmt_app_led_decay(char* out, size_t cap, const ui_view_t* v) {
   char val[32];
   settings_format_value(SET_LED_DECAY, v->ui->led_decay, val, sizeof val);
@@ -1276,6 +1282,10 @@ static const menu_item_t app_modern_items[] = {
      .kind = MI_VALUE,
      .setting_id = SET_LED_DECAY,
      .fmt = fmt_app_led_decay},
+    {.label = "LED source",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_SOURCE,
+     .fmt = fmt_app_led_source},
     {.label = "OSD duration",
      .kind = MI_VALUE,
      .setting_id = SET_OSD_SECONDS,
@@ -1334,6 +1344,10 @@ static const menu_item_t app_retro_items[] = {
      .kind = MI_VALUE,
      .setting_id = SET_LED_DECAY,
      .fmt = fmt_app_led_decay},
+    {.label = "LED source",
+     .kind = MI_VALUE,
+     .setting_id = SET_LED_SOURCE,
+     .fmt = fmt_app_led_source},
     {.label = "OSD duration",
      .kind = MI_VALUE,
      .setting_id = SET_OSD_SECONDS,

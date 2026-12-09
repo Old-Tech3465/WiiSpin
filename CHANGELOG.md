@@ -9,6 +9,13 @@
   existing accent-to-dim gradient, `ascii` uncoloured, `peaks` caps only.
   This key was stored but inert before; `viz_color` is now a derived mirror
   of it rather than a separate control.
+- **Disc LED source** (`led_source` = `beat` / `peak`). `beat` keeps the
+  tempo-learned pulse that peaks on the grid; `peak` fires on live energy
+  onsets instead — drum hits, cymbals, attacks — with a shorter decay so fast
+  transients stay readable. Peaks are not a rhythmic grid, so peak mode
+  explicitly disarms the beat predictor rather than feeding it irregular
+  intervals; switching back re-learns the tempo. This key was stored but
+  inert before.
 
 ## v1.10.1 — 2026-12-09
 

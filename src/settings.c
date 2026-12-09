@@ -189,6 +189,9 @@ void settings_format_value(int id, int value, char* out, size_t cap) {
                (value >= 0 && value < PANEL_COUNT) ? n[value] : "?");
       break;
     }
+    case SET_LED_SOURCE:
+      snprintf(out, cap, "%s", value == LEDS_PEAK ? "peak" : "beat");
+      break;
     case SET_R_SPECTRUM: {
       static const char* n[] = {"ascii", "blocks", "colour", "peaks", "off"};
       snprintf(out, cap, "%s",

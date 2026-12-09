@@ -56,6 +56,13 @@ typedef struct {
   u32 beat_rx;
   u32 beat_lost;
   s64 beat_ts_us;
+  u32 peak_count; /* monotonic applied-peak counter, for the LED edge detector
+                   */
+  /* Peak equivalents, for led_source = peak. Process-wide and monotonic for
+   * the same reason beat_count is: the heartbeat diffs them across
+   * reconnects, so they must never go backwards. */
+  u32 peak_count;
+  s64 peak_ts_us;
   u32 rx, dropped, late;
 } viz_view_t;
 
